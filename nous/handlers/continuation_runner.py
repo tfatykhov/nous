@@ -400,7 +400,7 @@ def make_propose_action_executor(
         if problems:
             return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
         cls = tool_class(tool)
-        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
+        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool, settings)) is not None:
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
@@ -2363,7 +2363,7 @@ class ContinuationRunner:
                     )
                 ).scalar_one_or_none()
                 # In the claim's transaction: a read that fails takes the claim back, and the next sweep tries again.
-                team_refusal = tool_policy.team_proposal_refusal(proposal.tool)
+                team_refusal = tool_policy.team_proposal_refusal(proposal.tool, self._settings)
                 if team_refusal is not None and not await self._is_team_root(session, proposal.root_id):
                     team_refusal = None
             await session.commit()

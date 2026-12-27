@@ -274,6 +274,37 @@ describe('Allow commands on a goal that exists', () => {
   const type = (form: HTMLElement, label: string, value: string) =>
     fireEvent.input(within(form).getByLabelText(label), { target: { value } });
 
+  it('prefills a chat draft and sends the choices shown on approval', async () => {
+    options.server = {
+      available: true, reason: null, keys: ['paint'], companies: ['Claude'], team: ['Claude'], reader: true,
+      rules: 'Rules', keys_note: 'Keys', money: 'Spend', memory: 'Memory', providers: 'Companies', stop: 'Stop',
+    };
+    const server = { keys: ['paint'], needed: ['ink'], cents: 300, memories: false, companies: [] };
+    const goal = plain({ state: 'draft', approved_at: null, deadline_at: null, actions: ['approve'],
+      chat_choices: { team: true, sandbox: true, internet: 'open', server }, updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect((screen.getByLabelText('paint') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/Still needed/) as HTMLInputElement).value).toBe('ink');
+    await fireEvent.click(screen.getByLabelText('Allow internet in the sandbox'));
+    await fireEvent.click(screen.getByLabelText('Read private memories'));
+    expect((screen.getByLabelText('Claude') as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, approve' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ revision: goal.updated_at,
+      chat_choices: { team: true, sandbox: true, internet: 'off' },
+      server: { ...server, memories: true, companies: ['Claude'] } });
+  });
+
+  it('keeps timed commands when the command account is unavailable', async () => {
+    options.server = {
+      available: false, reason: 'Separate account needed', keys: [], companies: [], reader: false,
+      rules: '', keys_note: '', money: '', memory: '', providers: '', stop: '',
+    };
+    await show(plain());
+    expect(await open()).toBeTruthy();
+  });
+
   it('shows the conditions and submits only the selected server access with the current revision', async () => {
     options.server = {
       available: true, reason: null, keys: ['paint', 'paper'], companies: ['Claude'], reader: true,

@@ -860,15 +860,34 @@ def handed_files(text: str, n: int, chars: int, lines: int) -> list[InputFile]:
     return [InputFile(text[i : i + HANDED_CHARS].encode("utf-8")) for i in range(0, len(text), HANDED_CHARS)]
 
 
-def write_copies(root_id: UUID, n: int, files: Sequence[InputFile], workspace_dir: str) -> None:
+def team_mode(parts: Sequence[str], *, directory: bool) -> int:
+    """The command account needs to traverse a session to reach an online task, never its lead's notes."""
+    normal = 0o777 if directory else 0o666
+    if not parts or parts[0] != ROOTS_DIR:
+        return normal
+    if len(parts) <= 2 or (parts[2] == TASKS_DIR and (len(parts) == 3 or parts[3:] == (SHARED_DIR,))):
+        return 0o711 if directory else 0o600
+    if parts[2] != TASKS_DIR or tuple(parts[3:5]) == (SHARED_DIR, "private"):
+        return 0o700 if directory else 0o600
+    return normal
+
+
+def write_copies(
+    root_id: UUID, n: int, files: Sequence[InputFile], workspace_dir: str, *, private: bool = True,
+) -> None:
     """Put the copies of a task's input files in its folder, whole or not at all: what an earlier try left is replaced.
     Raises PathRefused when a link is on the way to the folder."""
     workspace = Path(workspace_dir).resolve()
     parts = task_folder(root_id, n).parts
     folder = _unlinked(workspace, parts)
-    folder.mkdir(parents=True, exist_ok=True)
+    for depth in range(1, len(parts)):
+        parent = parts[:depth]
+        workspace.joinpath(*parent).mkdir(mode=team_mode(parent, directory=True), exist_ok=True)
+    folder.mkdir(mode=0o700 if private else 0o777, exist_ok=True)
+    if private:  # a retry can reuse a folder made by the previous version
+        folder.chmod(0o700, follow_symlinks=False)
     made = folder / f".{INPUTS_DIR}-{uuid4().hex}"
-    made.mkdir()
+    made.mkdir(mode=0o700 if private else 0o777)
     try:
         for number, file in enumerate(files, start=1):
             (made / input_name(number)).write_bytes(file.data)
@@ -1142,6 +1161,7 @@ class CheckedTask:
     handed: tuple[tuple[int, str], ...] = ()  # (task, digest) of what each task it waited for handed on, in order
     attachments: tuple[str, ...] = ()  # the paths of its goal's attachments, as the goal lists them
     purpose: str = "build"
+    missing_keys: tuple[str, ...] = ()
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -1488,6 +1508,9 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         closed=settings.team_closed_folders,
         attachments=record.attachments,
     )
+    if record.missing_keys:
+        block += "\n\nMissing keys: " + ", ".join(record.missing_keys)
+        block += ". Other commands can run. Keys reload on each command."
     if record.relay is not None:
         relay = await current_relay(record.relay)
         block += (

@@ -179,7 +179,9 @@ def tool(db, settings, surfaces, turn):
             if draft.server:
                 if not commands.enabled(settings):
                     raise GoalRefused(commands.NOT_ALLOWED)
-                await asyncio.to_thread(server_work.approved, draft.server, settings)
+                if draft.server.memories and "companies" not in draft.server.model_fields_set:
+                    draft.server.companies = server_work.required(settings, draft.team)
+                await asyncio.to_thread(server_work.approved, draft.server, settings, team=draft.team)
             args = draft.model_dump()
             offer = {k: args.pop(k) for k in ("team", "sandbox", "internet", "server")}
             offer.update(

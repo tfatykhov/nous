@@ -101,7 +101,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from typing import Annotated, Any, get_args
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import (
@@ -354,7 +354,14 @@ class ServerBody(_Body):
     revision: datetime
 
 
+class ChatChoices(_Body):
+    team: StrictBool
+    sandbox: StrictBool
+    internet: Literal["open", "off"]
+
+
 class ApproveGoal(_Body):
+    chat_choices: ChatChoices | None = None
     server: server_work.Request | None = None
     revision: datetime | None = None
     delivery_rule: DeliveryRule | None = None
@@ -790,7 +797,7 @@ def goal_detail(
         **({"team_formation": {"state": goal.team_formation}} if goal.team_formation else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
-        **({"server": goal.server_access} if goal.server_access else {}),
+        **({"server": goal.server_access} if server_work.current(goal) else {}),
         "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
         "approved_at": _iso(goal.approved_at),
         "finished_at": _iso(goal.finished_at),
@@ -1265,7 +1272,9 @@ def build_goal_routes(
             mode_ended=await mode_ended(goal),
             account=await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())),
         )
-        if goal.server_access:
+        if goal.state == "draft" and goal.chat_offer:
+            answer["chat_choices"] = {k: goal.chat_offer[k] for k in ("team", "sandbox", "internet", "server")}
+        if server_work.current(goal):
             from nous.goals import cost
 
             async with database.session() as session:
@@ -1738,6 +1747,7 @@ def build_goal_routes(
         return store.approve(
             goal_id,
             server=body.server,
+            chat_choices=body.chat_choices.model_dump() if body.chat_choices else None,
             revision=body.revision,
             actor=ACTOR,
             proof=proof,

@@ -86,7 +86,7 @@ async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_e
     why, error = await assign(w, task)
     assert error and server.OFF in why, why
     goal = await w.store.get(w.goal.id)
-    req = server.Request(keys=["paint"], cents=500)
+    req = server.Request(keys=["paint"], needed=["ink"], cents=500)
     active = await w.store.allow_server(goal.id, req, actor="owner", proof="proxy", revision=goal.updated_at)
     assert active.mode_until == active.deadline_at
     assert (await assign(w, task, tools=["bash", "read_file"]))[1]
@@ -107,7 +107,7 @@ async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_e
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
     try:
         prompt = await team_task.run_block(w.env.settings, run, ctx.team_task)
-        assert "demo-value" not in prompt
+        assert "Missing keys: ink" in prompt and "demo-value" not in prompt
     finally:
         team_task.set_task_loader(None)
     view = GoalToolGrants(w.db, w.env.settings, commands=True)
@@ -223,3 +223,147 @@ async def test_server_card_states_the_scope_before_start(db, released, tmp_path)
         db, w.settings, draft.chat_offer["nonce"], "start", proof="companion", session=draft.chat_offer["session"]
     )
     assert (await w.store.get(draft.id)).server_access["keys"] == ["paint"]
+
+
+async def test_missing_requested_key_can_arrive_later_and_reader_output_is_preserved(released, tmp_path, monkeypatch):
+    access = server.Request(needed=["ink"], cents=0, memories=True, companies=["Claude"]).model_dump()
+    monkeypatch.setattr(
+        server.utils,
+        "agent_command_env",
+        lambda: {
+            "PGUSER": "nous",
+            "PGDATABASE": "notes",
+            "PGHOST": "local",
+            "PGPORT": "5432",
+            "PGPASSWORD": "reader-demo",
+        },
+    )
+
+    async def command():
+        return str(
+            await bash_tool(
+                'echo "$PGUSER $PGDATABASE $PGHOST $PGPORT $PGPASSWORD $INK_KEY"',
+                _lineage=True,
+                _goal_commands=True,
+                _server_access=access,
+                _workspace_dir=str(tmp_path),
+            )
+        )
+
+    assert "nous notes local 5432 [redacted]" in await command()
+    (released / "ink.env").write_text("INK_KEY=new-demo")
+    assert "5432 [redacted] [redacted]" in await command()
+    (released / "ink.env").write_text("BAD=private-demo")
+    message = await command()
+    assert "ink" in message and "private-demo" not in message
+    (released / "ink.env").write_text("INK_KEY=new-demo\nBad entry !")
+    assert "ink" in await command()
+    (released / "ink.env").unlink()
+    (released / "ink.env").symlink_to(released / "absent.env")
+    assert "ink" in await command()
+
+
+def test_server_refusals_follow_command_setting():
+    from nous.api import tool_policy
+
+    for on in (True, False):
+        settings = SimpleNamespace(goal_commands_enabled=on)
+        for message in (tool_policy.server_path(settings), tool_policy.team_proposal_refusal("bash", settings)):
+            assert ("goal page" in message) is on
+            assert ("does not allow" in message) is not on
+
+
+async def test_private_folders_and_lead_notes_are_closed_to_server_programs(tmp_path):
+    from uuid import uuid4
+
+    from nous import team_task
+    from nous.api.builtin_tools import write_file_tool
+
+    root = uuid4()
+    private = team_task.task_folder(root, 1)
+    online = team_task.task_folder(root, 2)
+    session = team_task.session_folder(root)
+    shared = team_task.shared_folder(root, "private")
+    team_task.write_copies(root, 1, [team_task.InputFile(b"notes")], str(tmp_path))
+    team_task.write_copies(root, 2, [], str(tmp_path), private=False)
+    for folder in (private, session, shared):
+        await write_file_tool(folder.path + "/note", "notes", _workspace_dir=str(tmp_path), _folder=folder)
+        assert (tmp_path / folder.path / "note").read_text() == "notes"
+    for folder in (private, shared):
+        assert (tmp_path / folder.path).stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / session.path / "note").stat().st_mode & 0o077 == 0
+    assert (tmp_path / session.path).stat().st_mode & 0o066 == 0
+    assert (tmp_path / online.path).stat().st_mode & 0o050 == 0o050
+
+
+@pytest.mark.postgres_only
+async def test_chat_draft_on_goal_page_uses_reviewed_settings_and_old_contained_update(db, released, tmp_path):
+    from test_goal_chat_drafts import PLAN, chat
+    from test_goal_commands_routes import _env
+
+    from nous.goals import chat_drafts
+
+    w = _env(db, workspace_dir=str(tmp_path), companion_chat_enabled=True, subtask_hardening_enabled=True)
+    w.settings._coordinator_mode = w.settings._worker_options_mode = "on"
+    prepare = await chat(db, w)
+    result, error = await prepare(
+        **PLAN, team=True, sandbox=True, internet="open", server={"keys": ["paint"], "cents": 50}
+    )
+    assert not error, result
+    [draft] = await w.store.list()
+    await chat_drafts.choose(
+        db, w.settings, draft.chat_offer["nonce"], "later", proof="companion", session=draft.chat_offer["session"]
+    )
+    path = f"/goals/{draft.id}"
+    detail = (await w.call("GET", path)).json()
+    choices = detail["chat_choices"]
+    assert choices["team"] and choices["sandbox"] and choices["internet"] == "open"
+    server_body = choices.pop("server")
+    assert server_body["keys"] == ["paint"] and draft.chat_offer["nonce"] not in str(detail)
+    server_body["cents"] = 100
+    choices["internet"] = "off"
+    data = dict(chat_choices=choices, revision=detail["updated_at"], server=server_body)
+    assert (
+        await w.call("POST", path + "/approve", json={**data, "revision": draft.updated_at.isoformat()})
+    ).status_code == 409
+    response = await w.call("POST", path + "/approve", json=data)
+    assert response.status_code == 200, response.text
+    goal = await w.store.get(draft.id)
+    assert goal.team and goal.sandbox_net == "off" and goal.server_access["cents"] == 100
+    with pytest.raises(GoalRefused):
+        await w.store.extend_deadline(goal.id, actor="agent", days=1)
+    extended = await w.store.extend_deadline(goal.id, actor="owner", days=1)
+    assert extended.mode_until == extended.deadline_at > goal.deadline_at
+    async with db.session() as s:
+        await s.execute(
+            update(Goal).where(Goal.id == goal.id).values(mode="contained", mode_until=None, mode_hours=None)
+        )
+        await s.commit()
+    assert "server" not in (await w.call("GET", path)).json()
+
+
+@pytest.mark.postgres_only
+async def test_draft_defaults_and_rechecks_model_companies(db, released, tmp_path, monkeypatch):
+    from test_goal_chat_drafts import PLAN, chat
+    from test_goal_commands_routes import _env
+
+    w = _env(db, workspace_dir=str(tmp_path), companion_chat_enabled=True, subtask_hardening_enabled=True)
+    w.settings._coordinator_mode = w.settings._worker_options_mode = "on"
+    monkeypatch.setenv("NOUS_READER_DB_PASSWORD", "reader-demo")
+    monkeypatch.setattr(server, "override", lambda s, job, default: "Lead/model")
+    monkeypatch.setattr(server.worker_options, "model_for", lambda s, difficulty: "claude-example")
+    prepare = await chat(db, w)
+    result, error = await prepare(**PLAN, team=True, server={"memories": True, "cents": 0})
+    assert not error, result
+    [draft] = await w.store.list()
+    assert draft.chat_offer["server"]["companies"] == ["Claude", "Lead"] == server.options(w.settings)["team"]
+    for company, missing in [("Claude", "Lead"), ("Lead", "Claude")]:
+        with pytest.raises(GoalRefused, match=missing):
+            await w.store.approve(
+                draft.id,
+                actor="owner",
+                proof="proxy",
+                revision=draft.updated_at,
+                chat_choices={"team": True, "sandbox": False, "internet": "off"},
+                server=server.Request(memories=True, companies=[company], cents=0),
+            )

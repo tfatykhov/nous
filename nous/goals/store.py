@@ -589,7 +589,9 @@ class GoalStore:
         if chat_offer is not None:
             if proposed_by != "agent" or telegram_message_id or team or sandbox or commands or tools:
                 raise GoalRefused("A chat suggestion can only create a draft.")
-            channel = (f"telegram:{self._settings.telegram_chat_id}" if chat_offer["origin"] == "telegram"
+            owner = str(self._settings.telegram_chat_id or "").strip()
+            # A Telegram reply is matched to the actual channel and push message ID.
+            channel = (f"telegram:{owner}" if owner.isdigit() and self._settings.telegram_bot_token
                        else f"owner-chat:{chat_offer['session']}")
         elif channel is not None:
             kind, colon, chat = channel.partition(":")
@@ -704,7 +706,7 @@ class GoalStore:
     async def approve(
         self, ref: GoalRef, *, actor: str, proof: str | None = None, delivery_rule: dict | None = None,
         server: server_work.Request | None = None, revision: datetime | None = None,
-        chat_nonce: str | None = None,
+        chat_nonce: str | None = None, chat_choices: dict | None = None,
     ) -> Goal:
         """``draft`` to ``active``: the deadline runs from now and the first session may start now. Refused when
         the goal has nowhere to ask the owner (no origin channel and no default chat): its questions and reports
@@ -732,25 +734,32 @@ class GoalStore:
                 "deadline_at": deadline,
                 "next_wake_at": now,
             }
+            if chat_choices is not None and (not goal.chat_offer or revision != goal.updated_at):
+                raise GoalRefused("Check this chat draft again before starting.")
+            if goal.chat_offer and not chat_nonce and chat_choices is None:
+                raise GoalRefused("Review the chat draft's settings on the goal page before starting.")
             if chat_nonce:
                 from nous.goals.chat_drafts import validate
                 offer = validate(goal, chat_nonce, now)
                 if proof != offer["proof"]:
                     raise GoalRefused("Check this draft in its original conversation.")
-                if offer["team"]:
+                server = server_work.Request(**offer["server"]) if offer["server"] else None
+                chat_choices = offer
+            if chat_choices is not None:
+                if chat_choices["team"]:
                     if why := goal_team.off(self._settings):
                         raise GoalRefused(why)
                     values.update(team=True, **goal_team.starting(self._settings))
-                if offer["sandbox"]:
-                    box = GoalSandbox(on=True, home_open=False, net=offer["internet"])
-                    if why := goal_sandbox.goal_problem(box, team=offer["team"], mixes=False):
+                if chat_choices["sandbox"]:
+                    box = GoalSandbox(on=True, home_open=False, net=chat_choices["internet"])
+                    if why := goal_sandbox.goal_problem(box, team=chat_choices["team"], mixes=False):
                         raise GoalRefused(why)
                     values.update(box.columns())
-                server = server_work.Request(**offer["server"]) if offer["server"] else None
-                values["chat_offer"] = {**offer, "state": "started"}
+                values["chat_offer"] = {**goal.chat_offer, "state": "started"}
+            team = values.get("team", goal.team)
             selected = delivery_rule if delivery_rule is not None else goal.delivery_rule
             if selected is not None:
-                values["delivery_rule"] = self._delivery_rule(selected, team=goal.team, actor=actor, proof=proof)
+                values["delivery_rule"] = self._delivery_rule(selected, team=team, actor=actor, proof=proof)
             note = f"Approved: active until {deadline:%Y-%m-%d %H:%M} UTC."
             then: list[tuple[str, str, list[str]]] = []
             if selected is not None:
@@ -758,7 +767,7 @@ class GoalStore:
             if revision is not None and revision != goal.updated_at:
                 raise GoalRefused("This draft changed. Check it again before starting.")
             if server is not None:
-                values.update(await self._server(s, goal, now, deadline, server, actor, proof))
+                values.update(await self._server(s, goal, now, deadline, server, actor, proof, team=team))
                 then.append((actor, "Allowed server work until the deadline.", mode_refs("on", via=proof)))
             elif goal.mode != MODE_CONTAINED:
                 if not goal_commands.enabled(self._settings):
@@ -774,7 +783,7 @@ class GoalStore:
 
     async def _server(
         self, s: AsyncSession, goal: Goal, now: datetime, deadline: datetime | None, request: server_work.Request,
-        actor: str, proof: str | None,
+        actor: str, proof: str | None, *, team: bool | None = None,
     ) -> dict[str, Any]:
         if actor != "owner" or proof not in {"owner", "proxy", "companion", "telegram"}:
             raise GoalRefused("Only the owner can allow server work.")
@@ -782,8 +791,15 @@ class GoalStore:
             raise GoalRefused(goal_commands.NOT_ALLOWED)
         if goal.mode != MODE_CONTAINED or goal.pending_request or deadline is None or deadline <= now:
             raise GoalRefused("Check the goal's state and deadline before allowing server work.")
+        team = goal.team if team is None else team
+        lead = None
+        if team and request.memories:
+            lead = await s.scalar(
+                select(Subtask.model).join(GoalSession, GoalSession.first_subtask_id == Subtask.id)
+                .where(GoalSession.goal_id == goal.id, GoalSession.ended_at.is_(None))
+            )
         try:
-            access = await asyncio.to_thread(server_work.approved, request, self._settings)
+            access = await asyncio.to_thread(server_work.approved, request, self._settings, team=team, lead=lead)
         except ValueError as exc:
             raise GoalRefused(str(exc)) from exc
         await self._one_at_a_time(s, goal, now, server=True)
@@ -864,6 +880,7 @@ class GoalStore:
                 )
                 .values(
                     mode=MODE_COMMANDS,
+                    server_access=None,
                     mode_hours=request.hours,
                     mode_until=until,
                     updated_at=func.clock_timestamp(),
@@ -1837,6 +1854,8 @@ class GoalStore:
                         f"{deadline:%Y-%m-%d %H:%M} UTC is further"
                     )
                 values = {"deadline_at": deadline}
+                if server_work.current(goal) and goal.mode_until and goal.mode_until > now:
+                    values["mode_until"] = deadline
                 note = f"Deadline extended by {days} days, to {deadline:%Y-%m-%d %H:%M} UTC."
             return await self._apply(s, goal, LIVE_STATES, values, actor=actor, note=note)
 

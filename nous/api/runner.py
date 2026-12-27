@@ -1410,7 +1410,8 @@ class AgentRunner:
                 },
                 session_id=session_id,
             )
-            return Refusal(tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name), "internal_only")
+            text = tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name, path=tool_policy.server_path(self._settings))
+            return Refusal(text, "internal_only")
         # F099 section 4.4: an internal_only turn, and an approved_action call, are
         # enforced here FIRST, whatever the two mode settings say. The modes are for
         # tuning the ordinary rules; this is a security floor. For both, a call to a

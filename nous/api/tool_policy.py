@@ -574,9 +574,16 @@ SERVER_PATH = (
     "For approved server work, give each step to a member using task_assign with type Server. "
     "Otherwise ask the owner to allow server work on the goal page."
 )
+SERVER_OFF = "This server does not allow server work. Give other steps to a member."
+
+
+def server_path(settings):
+    return SERVER_PATH if getattr(settings, "goal_commands_enabled", False) is True else SERVER_OFF
+
+
 COORDINATOR_REFUSAL = (
     "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. "
-    + SERVER_PATH
+    + "{path}"
 )
 
 
@@ -595,29 +602,25 @@ def coordinator_allows(name: str) -> bool:
 # How a proposal a goal with a team may not make is refused (``team_proposal_refusal``), in words per kind.
 TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
-TEAM_SHELL_TEXT = (
-    "A coordinator cannot run commands. With sandbox approval its members run them in the sandbox. " + SERVER_PATH
-)
+TEAM_SHELL_TEXT = "A coordinator cannot run commands. With sandbox approval its members run them in the sandbox. "
 TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
-TEAM_MEMBER_TEXT = (
-    "A coordinator cannot propose {tool}. For online research give this to a member with web tools. "
-    + SERVER_PATH
-)
+TEAM_MEMBER_HINT = "A coordinator cannot propose {tool}. For online research give this to a member with web tools. "
+TEAM_MEMBER_TEXT = TEAM_MEMBER_HINT + SERVER_OFF
 TEAM_OTHER_TEXT = "in a goal with a team {tool} is not proposed: only a call that acts outside Nous is"
 
 
-def team_proposal_refusal(name: str) -> str | None:
+def team_proposal_refusal(name: str, settings=None) -> str | None:
     """None when a goal with a team may have a call of ``name`` proposed and, once approved, run: exactly the tools a
     goal may be given (``grant_refusal``), which act outside Nous. Else why not."""
     refusal = grant_refusal(name)
     if refusal is None:
         return None
     if name in TEAM_SHELL_TOOLS:
-        return TEAM_SHELL_TEXT
+        return TEAM_SHELL_TEXT + server_path(settings)
     if name in TEAM_LATER_TOOLS:
         return TEAM_LATER_TEXT
     if is_spawn_tool(name) or (refusal == "not_outward" and not coordinator_allows(name)):
-        return TEAM_MEMBER_TEXT.format(tool=name)
+        return TEAM_MEMBER_HINT.format(tool=name) + server_path(settings)
     return TEAM_OTHER_TEXT.format(tool=name)
 
 

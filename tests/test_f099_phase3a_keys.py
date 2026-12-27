@@ -128,6 +128,7 @@ def test_only_the_orchestrator_may_pass_reserved_key_ok():
     assert users == {
         "a2ui/service.py",
         "dag/orchestrator.py",
+        "goals/chat_drafts.py",  # owner-only Start card, with its own reserved namespace
         "handlers/continuation_publisher.py",
         "handlers/continuation_runner.py",
     }

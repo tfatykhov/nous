@@ -35,7 +35,7 @@ from nous.cancel_provenance import describe_job_cancellation, parse_runner_call,
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
-from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
+from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders, team_mode
 from nous.utils import agent_command_env, command_start, command_user, kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -259,6 +259,8 @@ async def bash_tool(
 
             try:
                 extra = await asyncio.to_thread(server_work.environment, _workspace_dir, _server_access)
+            except server_work.KeyUnavailable as exc:
+                return _tool_error(str(exc))
             except Exception:
                 return _tool_error("Server work needs its command account and selected keys. Check the goal page.")
             env = {**_lineage_env(True), **extra}
@@ -302,7 +304,8 @@ async def bash_tool(
         stdout_text = stdout.decode("utf-8", errors="replace")
         stderr_text = stderr.decode("utf-8", errors="replace")
 
-        for value in sorted(set(extra.values()), key=len, reverse=True):
+        secrets = {v for k, v in extra.items() if not k.startswith("PG") or k == "PGPASSWORD"}
+        for value in sorted(secrets, key=len, reverse=True):
             if value:
                 stdout_text = stdout_text.replace(value, "[redacted]")
                 stderr_text = stderr_text.replace(value, "[redacted]")
@@ -751,12 +754,12 @@ def _open_parent_beneath(root: Path, target: Path, *, create: bool) -> int:
                 if not create:
                     raise _ParentMissing(part) from None
                 try:
-                    os.mkdir(part, dir_fd=fd)
+                    os.mkdir(part, team_mode(parts[: depth + 1], directory=True), dir_fd=fd)
                     made = True
                 except FileExistsError:
                     pass
                 nxt = os.open(part, dir_flags, dir_fd=fd)
-            if made and depth == 0:
+            if made and depth == 0 and team_mode(parts[:1], directory=True) == 0o777:
                 _hand_over(nxt)
             os.close(fd)
             fd = nxt
@@ -889,7 +892,7 @@ def atomic_replace_bytes(
             fd: int | None = os.open(
                 tmp,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW,
-                0o666 if mode is None else 0o600,
+                team_mode(target.relative_to(root).parts, directory=False) if mode is None else 0o600,
                 dir_fd=dfd,
             )
             try:
@@ -1086,7 +1089,8 @@ def _write_text_in_place(target: Path, content: str, root: Path) -> None:
                     except FileNotFoundError:
                         pass
                     try:
-                        fd = os.open(name, flags | os.O_EXCL, 0o666, dir_fd=dfd)
+                        mode = team_mode(target.relative_to(root).parts, directory=False)
+                        fd = os.open(name, flags | os.O_EXCL, mode, dir_fd=dfd)
                     except FileExistsError:  # made by another writer in between
                         return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
                     if target.parent == root:

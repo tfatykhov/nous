@@ -1,19 +1,26 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { ServerOptions, ServerChoice } from '../../lib/goals';
 
-  let { options, choice = $bindable(null), disabled = false }: {
+  let { options, team = false, initial = null, choice = $bindable(null), disabled = false }: {
+    team?: boolean; initial?: ServerChoice | null;
     options: ServerOptions; choice: ServerChoice | null; disabled?: boolean;
   } = $props();
-  let dollars = $state('0');
-  let needed = $state('');
-  let enabled = $state(false);
-  let memories = $state(false);
-  let companies = $state<string[]>([]);
-  let keys = $state<string[]>([]);
+  const draft = untrack(() => initial);
+  let dollars = $state(String((draft?.cents ?? 0) / 100));
+  let needed = $state(draft?.needed.filter(k => !options.keys.includes(k)).join(', ') ?? '');
+  let enabled = $state(!!draft);
+  let memories = $state(draft?.memories ?? false);
+  const required = $derived((team ? options.team : options.solo) ?? []);
+  let companies = $derived<string[]>(draft?.memories ? [...draft.companies] : [...required]);
+  let keys = $state([...(draft?.keys ?? []), ...(draft?.needed.filter(k => options.keys.includes(k)) ?? [])]);
   const missing = $derived(needed.trim().split(/[ ,]+/).filter(Boolean));
   const cents = $derived(Math.round(Number(dollars) * 100));
   const problem = $derived(!/^\d+(\.\d{1,2})?$/.test(dollars) || cents > 100000000
     ? 'Enter a dollar amount from zero to one million, with up to two decimal places.'
+    : keys.some(name => !options.keys.includes(name)) ? 'A selected key is no longer released. Uncheck it or ask for it below.'
+    : memories && !options.reader ? 'The read-only memory login is unavailable.'
+    : memories && required.some(name => !companies.includes(name)) ? 'Include the companies for this goal: ' + required.join(', ')
     : missing.some(name => !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name) || options.keys.includes(name))
       ? 'Enter only missing names. Choose released keys from the list.'
       : memories && !companies.length ? 'Choose which companies can receive private text.' : '');
@@ -31,7 +38,7 @@
     <p>{options.rules}</p>
     <p>{options.stop}</p>
     <h4>Keys for programs</h4>
-    {#each options.keys as key}
+    {#each [...new Set([...options.keys, ...keys])] as key}
       <label><input type="checkbox" value={key} bind:group={keys} /> {key}</label>
     {:else}
       <p>No keys are released for scripts.</p>
@@ -40,7 +47,7 @@
     <label class="field">Still needed, names only<input type="text" bind:value={needed} autocomplete="off" /></label>
     <label class="field">Outside spending for the whole goal in dollars<input type="text" inputmode="decimal" bind:value={dollars} /></label>
     <p>{options.money}</p>
-    <label><input type="checkbox" bind:checked={memories} disabled={!options.reader || !options.companies.length}/> Read private memories</label>
+    <label><input type="checkbox" bind:checked={memories} disabled={!memories && (!options.reader || !options.companies.length)}/> Read private memories</label>
     {#if memories}
       <p>{options.memory}</p>
       <h4>Companies that may receive private text</h4>

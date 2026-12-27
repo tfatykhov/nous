@@ -94,7 +94,10 @@
   let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'
     && !(held && goal.pause_reason === 'waiting_for_owner' && a === 'resume')));
   let server = $state<ServerChoice | null>(null);
-  let modeWords = $derived(options.server && (goal.mode === 'contained' || goal.server) ? null : options.commands?.words ?? null);
+  let chatTeam = $state(false);
+  let chatBox = $state(false);
+  let chatOnline = $state(false);
+  let modeWords = $derived(options.server?.available && (goal.mode === 'contained' || goal.server) ? null : options.commands?.words ?? null);
   let modeShown = $derived(modeWords !== null || goal.commands.state !== 'off');
   /** With the folding page, a goal in the mode (on, or set on a draft) or that can return to contained keeps the full
    * card under the header; any other goal says what the card would say in one line after what it is doing, with Allow
@@ -111,7 +114,7 @@
 
   // Allow commands: the hours and the sentence as typed, checked as the server checks them. The form stays open, with
   // what was typed, after a refusal and while the server does not offer it (another goal took the place).
-  let cmd = $derived(options.server ? null : options.commands ?? null);
+  let cmd = $derived(options.server?.available ? null : options.commands ?? null);
   let allowing = $state(false);
   let allowHours = $state('');
   let allowTyped = $state('');
@@ -183,7 +186,12 @@
 
   async function press(action: Action) {
     if (busy) return;
-    if (action === 'approve') deliveryRule = null;
+    if (action === 'approve') {
+      deliveryRule = null;
+      chatTeam = goal.chat_choices?.team ?? false;
+      chatBox = goal.chat_choices?.sandbox ?? false;
+      chatOnline = goal.chat_choices?.internet === 'open';
+    }
     if (action === 'budget') {
       total = String(goal.total_budget);
       day = String(goal.day_budget);
@@ -271,7 +279,10 @@
       if (newDay !== goal.day_budget) body.day = newDay;
       return run('budget', body);
     }
-    if (action === 'approve' && (server || deliveryRule)) return run('approve', {
+    if (action === 'approve' && (server || deliveryRule || goal.chat_choices)) return run('approve', {
+      ...(goal.chat_choices && { revision: goal.updated_at, chat_choices: {
+        team: chatTeam, sandbox: chatTeam && chatBox, internet: chatTeam && chatBox && chatOnline ? 'open' : 'off',
+      } }),
       ...(deliveryRule && { delivery_rule: deliveryRule }), ...(server && serverBody(server, goal.updated_at)),
     });
     if (action === 'deadline') return run('deadline', { days: newDays });
@@ -600,6 +611,7 @@
             <label for="goal-e.{goal.ref}">More days</label>
             <input id="goal-e.{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={days} disabled={busy !== null} />
           </div>
+          {#if goal.server}<p>Server work also extends to the new deadline.</p>{/if}
           <p id={sentenceId()} tabindex="-1" class:wrong={!deadlineReady}>{deadlineReady ? confirmText('deadline', goal, { driverRunning, days: newDays, now }) : deadlineWrong}</p>
         {:else if action === 'sessions'}
           <!-- Fixed-width columns, inputs in line; sessions per day last, so hiding it for once a day moves no other field. -->
@@ -667,8 +679,22 @@
           <p id={sentenceId()} tabindex="-1" class:wrong={!sessionsReady && sessionsWrong !== SESSIONS_UNCHANGED_TEXT}>
             {sessionsReady ? sessionsNote(sessions, sessionsStart, goal.actions.includes('run-now')) : sessionsWrong}</p>
         {:else}
+          {#if action === 'approve' && goal.chat_choices}
+            <fieldset disabled={busy !== null}>
+              <legend>From your chat</legend>
+              <label><input type="checkbox" bind:checked={chatTeam} /> Work with a team</label>
+              {#if chatTeam}
+                <label><input type="checkbox" bind:checked={chatBox} /> Run commands in the sandbox</label>
+                {#if chatBox}
+                  <label><input type="checkbox" bind:checked={chatOnline} /> Allow internet in the sandbox</label>
+                  <p>The home network stays closed.</p>
+                {/if}
+              {/if}
+              {#if goal.chat_choices.server && !options.server?.available}<p>Server work is unavailable and will stay off.</p>{/if}
+            </fieldset>
+          {/if}
           {#if action === 'approve' && options.server && goal.mode === 'contained'}
-            <GoalServer options={options.server} bind:choice={server} disabled={busy !== null} />
+            <GoalServer options={options.server} initial={goal.chat_choices?.server} team={goal.chat_choices ? chatTeam : goal.team} bind:choice={server} disabled={busy !== null} />
           {/if}
           {#if action === 'approve' && goal.team && options.team?.delivery_available && !goal.delivery_rule}
             <GoalDeliveryRule bind:rule={deliveryRule} />
@@ -692,7 +718,7 @@
 
   {#if options.server && goal.mode === 'contained' && (goal.state === 'active' || goal.state === 'paused')}
     <div class="card">
-      <GoalServer options={options.server} bind:choice={server} disabled={busy !== null} />
+      <GoalServer options={options.server} team={goal.team} bind:choice={server} disabled={busy !== null} />
       {#if server}
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !!server.problem}
           onclick={() => server && run('commands', serverBody(server, goal.updated_at))}>Allow server work</Button>

@@ -39,7 +39,15 @@ from nous.brain import continuation
 from nous.config import auto_approval_on
 from nous.heart.owner_updates import WRITE_TIMEOUT, mute_telegram
 from nous.owner_actions import ACTION_APPROVE, ACTION_REJECT, callback_data
-from nous.storage.models import Intention, IntentionArrival, IntentionProposal, OwnerUpdate, ResultInbox
+from nous.storage.models import (
+    Goal,
+    GoalSession,
+    Intention,
+    IntentionArrival,
+    IntentionProposal,
+    OwnerUpdate,
+    ResultInbox,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -169,12 +177,21 @@ class OwnerPublisher:
         """Send up to ``limit`` due rows; the number sent. Stored reports may also settle without Telegram."""
         settings = self._settings
         token = getattr(settings, "telegram_bot_token", "") or ""
-        if not continuation.enabled(settings) or (not token and not mute_telegram(settings, "report")):
+        chat = getattr(settings, "companion_chat_enabled", False) is True
+        if not continuation.enabled(settings) or not (token or chat or mute_telegram(settings, "report")):
             return 0
         async with self._lock:
             now = now or datetime.now(UTC)
             since = now - timedelta(hours=settings.result_inbox_max_age_hours)
             async with self._db.session() as session:
+                routes = []
+                if token or mute_telegram(settings, "report"):
+                    routes.append(and_(
+                        ResultInbox.channel.like("telegram:%"),
+                        self._due_kinds() if token else ResultInbox.msg_type == continuation.MSG_REPORT,
+                    ))
+                if chat:
+                    routes.append(and_(ResultInbox.channel.like("owner-chat:%"), self._due_kinds()))
                 rows = (
                     (
                         await session.execute(
@@ -182,11 +199,10 @@ class OwnerPublisher:
                             .where(
                                 ResultInbox.agent_id == settings.agent_id,
                                 ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
-                                self._due_kinds() if token else ResultInbox.msg_type == continuation.MSG_REPORT,
+                                or_(*routes),
                                 ResultInbox.pushed_at.is_(None),
                                 ResultInbox.push_after.is_not(None),
                                 ResultInbox.push_after <= now,
-                                ResultInbox.channel.like("telegram:%"),
                                 ResultInbox.created_at > since,
                             )
                             .order_by(ResultInbox.push_after, ResultInbox.id)
@@ -201,8 +217,16 @@ class OwnerPublisher:
             for row in rows:
                 proposal = proposals.get(row.proposal_id) if row.proposal_id is not None else None
                 note = notes.get(proposal.arrival_id) if proposal is not None else None
-                await self._push_card(row, proposal, note, now)  # Phase 3a: BEFORE the Telegram send, never raises
-                if (
+                part = await self._push_card(row, proposal, note, now)
+                mirrored = False
+                if chat and row.msg_type != continuation.MSG_REPORT:
+                    mirrored = await self._chat_request(row, proposal, part)
+                if row.channel.startswith("owner-chat:"):
+                    stored = row.msg_type == continuation.MSG_REPORT and await self._in_updates(row)
+                    if not (mirrored or part or stored):
+                        continue
+                    result, message_id = SENT, None
+                elif (
                     row.msg_type == continuation.MSG_REPORT
                     and mute_telegram(settings, "report")
                     and await self._in_updates(row)
@@ -254,7 +278,35 @@ class OwnerPublisher:
             )
         return proposals, notes
 
-    async def _push_card(self, row: ResultInbox, proposal: Any, note: str | None, now: datetime) -> None:
+    async def _chat_request(self, row, proposal, part) -> bool:
+        """Only the conversation that created this goal. An inbox channel alone is not proof of origin."""
+        try:
+            async with self._db.session() as session:
+                updates = session.info.get("owner_updates")
+                if not updates or not updates.chat or not updates.chat.enabled:
+                    return False
+                session_id = await session.scalar(
+                    select(Goal.chat_offer["session"].astext)
+                    .join(GoalSession, GoalSession.goal_id == Goal.id)
+                    .join(IntentionArrival, IntentionArrival.root_id == GoalSession.root_id)
+                    .where(Goal.agent_id == row.agent_id, IntentionArrival.id == row.arrival_id)
+                )
+            if not session_id:
+                return False
+            if row.msg_type == continuation.MSG_PROPOSAL:
+                if not proposal or proposal.state != continuation.PROPOSAL_PENDING:
+                    return True
+                text = f"Your goal needs approval for {proposal.tool}."
+            else:
+                text = row.body
+            parts = [{"type": "text", "text": text + " Open Goals to respond."}] if not part else [part]
+            await updates.chat.background(row.agent_id, f"goal-request:{row.id}", parts, session_id)
+            return True
+        except Exception as exc:
+            logger.warning("Could not mirror a goal request (%s)", type(exc).__name__)
+            return False
+
+    async def _push_card(self, row: ResultInbox, proposal: Any, note: str | None, now: datetime) -> dict | None:
         """Phase 3a: the companion card of a PROPOSAL or QUESTION row, pushed BEFORE its Telegram send. The card leg
         alerts the phone through FCM (``notify=True``, fixed ``notify_text``) and sends NO ``[companion]`` Telegram
         ping (``telegram_ping=False``): the message ``_send`` posts next IS the Telegram alert, and the fallback when
@@ -272,7 +324,7 @@ class OwnerPublisher:
             if card is None:
                 return
             built, dedup_key, notify_text = card
-            await service.push_built(
+            sid = await service.push_built(
                 built,
                 dedup_key=dedup_key,
                 notify=True,
@@ -280,6 +332,7 @@ class OwnerPublisher:
                 reserved_key_ok=True,
                 telegram_ping=False,
             )
+            return {"type": "surface", "surface_id": sid, "title": built.title, "kind": built.kind}
         except Exception as exc:  # never the message: it may carry model text
             why = exc.reason if isinstance(exc, CardNotBuilt) else type(exc).__name__  # a fixed word either way
             logger.warning(

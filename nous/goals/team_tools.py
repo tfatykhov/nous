@@ -1366,13 +1366,13 @@ class TeamTools:
         """What a coordinator that asked for a shell can do."""
         async with self._db.session() as s:
             goal = await s.get(Goal, self._ref.goal_id)
-        if goal is not None and goal.server_access and goal.state == "active":
+        if goal and commands.enabled(self._settings) and server_work.current(goal) and goal.state == "active":
             return server_work.GUIDE
         if goal is not None and self._box_refusal(goal, ("box_run",)) is None:
             return f"Give it {worker_options.SET_PREFIX}box: it runs its commands in the sandbox with box_run"
         if commands.enabled(self._settings):
             return server_work.OFF
-        return "Commands are only for a goal that has the sandbox"
+        return "Commands are only for a goal that has the sandbox. " + commands.NOT_ALLOWED
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
         """The answer to an assignment an earlier try of this step made already. None for a new one."""
@@ -1536,7 +1536,7 @@ class TeamTools:
             raise _Refused("the owner has asked for this goal to stop")
         if "bash" in asked.tools:
             now = await s.scalar(select(func.clock_timestamp()))
-            if (not goal.server_access or asked.tools != server_work.TOOLS or asked.side != "out"
+            if (not server_work.current(goal) or asked.tools != server_work.TOOLS or asked.side != "out"
                     or commands.not_usable(goal, now=now, settings=self._settings) or not server_work.account()):
                 raise _Refused(server_work.OFF)
             if (goal.server_access["memories"]
@@ -2086,7 +2086,9 @@ class TeamTools:
                 # its copy left in inputs/.
                 root_id = self._ref.root_id
                 copies = [*files, *(file for _n, file in handed)]
-                await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
+                await asyncio.to_thread(
+                    team_task.write_copies, root_id, task.n, copies, settings.workspace_dir, private=not asked.out,
+                )
                 if pending:  # decided under the locks, from the rows they hold
                     return await self._waiting(s, row, goal, asked, task, pending) + dropped
                 if asked.artifact_paths and not asked.artifacts:
@@ -3119,7 +3121,7 @@ class TeamTools:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
         lines.append(left)
-        if goal.server_access:
+        if server_work.current(goal):
             lines += [server_work.GUIDE, server_work.instructions(goal.server_access)]
         if types := worker_options.member_types(self._settings):
             lines.append("Member types, for task_assign type (each: its tools, then what it is for):")

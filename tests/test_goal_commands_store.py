@@ -510,6 +510,7 @@ async def test_the_owners_cancel_of_a_contained_goals_chain_writes_no_mode_row(d
 # it is listed here.
 WRITES_MODE = {"allow_server", "create", "allow_commands", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
 WRITES_MODE.add("finish_goal")
+WRITES_MODE.add("extend_deadline")  # an active server grant follows an owner extension
 WRITES_MODE.update({"verify_delivery", "reconcile_deliveries", "check_after_delivery_change"})
 WRITES_MODE.add("finish_confirmed")  # a team's done claim a check confirmed: the goal ends, and its mode with it
 NO_MODE = {
@@ -528,7 +529,6 @@ NO_MODE = {
     "change_sandbox",
     "add_made_repository",
     "change_sessions",
-    "extend_deadline",
     "add_note",
     "grant_tool",
     "revoke_tool",

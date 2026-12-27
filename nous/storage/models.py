@@ -674,8 +674,7 @@ class Goal(Base):
             name="chk_goals_team",
         ),
         CheckConstraint(
-            "(server_access IS NULL AND NOT (team AND mode = 'commands')) OR "
-            "(server_access IS NOT NULL AND mode = 'commands' AND server_access ? 'generation')",
+            "NOT (team AND mode = 'commands') OR COALESCE(server_access ? 'generation', FALSE)",
             name="chk_goals_team_mode",
         ),
         CheckConstraint(

@@ -163,11 +163,13 @@ class OwnerUpdates:
             return None  # already durable, do not repeat a notification
         return True
 
-    async def report(self, s, agent_id, row_id, channel, intention_id, title, body):
+    async def report(self, s, agent_id, row_id, channel, intention_id, title, body, goal_chat=None):
         """Mirror a public-to-owner REPORT in its own savepoint inside the inbox transaction."""
         if not self.settings.companion_chat_enabled or agent_id != self.settings.agent_id:
             return
-        chat = channel.removeprefix("owner-chat:") if channel.startswith("owner-chat:") else None
+        chat = goal_chat
+        if not chat and channel and channel.startswith("owner-chat:"):
+            chat = channel.removeprefix("owner-chat:")
         if not chat and channel != f"telegram:{str(self.settings.telegram_chat_id or '').strip()}":
             return
         try:

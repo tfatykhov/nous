@@ -89,7 +89,7 @@
   const chosenRows = $derived((pick?.available ?? []).filter((o) => chosen.includes(o.tool)));
 
   let server = $state<ServerChoice | null>(null);
-  const cmd = $derived(options.server ? null : options.commands ?? null);
+  const cmd = $derived(options.server?.available ? null : options.commands ?? null);
   let commandsOn = $state(false);
   /** The hours a new goal starts with: a day, or less where the server allows less. */
   const startHours = () => String(Math.min(24, options.commands?.max_hours ?? 24));
@@ -362,7 +362,7 @@
     {/if}
 
     {#if options.server}
-      <GoalServer options={options.server} bind:choice={server} disabled={sending} />
+      <GoalServer options={options.server} team={withTeam} bind:choice={server} disabled={sending} />
     {/if}
     {#if cmd && withTeam}<p class="hint">{TEAM_NO_COMMANDS}</p>{/if}
     {#if cmd && !withTeam}

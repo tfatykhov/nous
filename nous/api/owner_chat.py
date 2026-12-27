@@ -284,19 +284,26 @@ class OwnerChat:
 
     async def result(self, row: OwnerUpdate) -> None:
         """A link in the thread, never a turn or a session boundary."""
+        label = "Did not finish" if row.kind == "warning" else "Finished"
+        await self.background(row.agent_id, f"result:{row.id}", [
+            {"type": "text", "text": f"{label}: {row.title}", "update": row.id},
+        ])
+
+    async def background(self, agent_id, key, parts, session_id=None):
+        """One durable message even when a background push is retried after the chat turn ended."""
         async with self._accept, self._db.session() as s:
-            if not self.enabled or row.agent_id != self._settings.agent_id:
+            if not self.enabled or agent_id != self._settings.agent_id:
                 return
-            label = "Did not finish" if row.kind == "warning" else "Finished"
             await s.execute(
                 insert(ChatMessage)
                 .values(
-                    agent_id=row.agent_id,
-                    role="result",
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    role="assistant" if session_id else "result",
                     status="done",
                     origin="background",
-                    client_key=f"result:{row.id}",
-                    parts=[{"type": "text", "text": f"{label}: {row.title}", "update": row.id}],
+                    client_key=key,
+                    parts=parts,
                 )
                 .on_conflict_do_nothing(index_elements=["agent_id", "client_key"])
             )

@@ -12,12 +12,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from sqlalchemy import func, select
 
 from nous import utils, worker_options
 from nous.llm.capabilities import provider_name
+from nous.llm.jobs import override
 from nous.storage.models import Goal, GoalSession, Subtask, TeamMessage, TeamTask
 
 TOOLS = ("bash", "read_goal_file", "read_skill", "write_file")
@@ -78,8 +79,24 @@ def released(workspace: str, uid: int) -> list[str]:
     return sorted(names)
 
 
+def required(settings, team: bool, lead: str | None = None) -> list[str]:
+    if team:
+        models = [
+            lead or override(settings, "team_lead", settings.model),
+            worker_options.model_for(settings, "standard"),
+        ]
+    else:
+        models = [settings.background_model, override(settings, "continuation", settings.background_model)]
+    return sorted({provider_name(m) for m in models if m})
+
+
 def companies(settings):
-    return sorted({provider_name(m) for m in worker_options.model_list(settings)} - {"Other"})
+    names = {provider_name(m) for m in worker_options.model_list(settings)}
+    return sorted((names | set(required(settings, True)) | set(required(settings, False))) - {"Other"})
+
+
+def current(goal):
+    return getattr(goal, "server_access", None) if getattr(goal, "mode", None) == "commands" else None
 
 
 def options(settings: Any) -> dict:
@@ -89,6 +106,8 @@ def options(settings: Any) -> dict:
         "reason": None if user else ACCOUNT,
         "keys": released(settings.workspace_dir, user.pw_uid) if user else [],
         "companies": companies(settings) if user else [],
+        "team": required(settings, True) if user else [],
+        "solo": required(settings, False) if user else [],
         "reader": bool(os.getenv("NOUS_READER_DB_PASSWORD")),
         "rules": RULES,
         "keys_note": KEYS,
@@ -99,18 +118,26 @@ def options(settings: Any) -> dict:
     }
 
 
-def approved(request: Request, settings: Any) -> dict:
+def approved(request: Request, settings: Any, *, team: bool = False, lead: str | None = None) -> dict:
     offer = options(settings)
     if not offer["available"]:
         raise ValueError(ACCOUNT)
     names = request.keys + request.needed
     if len(names) != len(set(names)) or set(request.keys) - set(offer["keys"]):
         raise ValueError("Check the released key names again.")
+    if request.memories:
+        missing = set(required(settings, team, lead)) - set(request.companies)
+        if missing:
+            raise ValueError("Include the companies for the goal's lead and work: " + ", ".join(sorted(missing)) + ".")
     if request.memories != bool(request.companies) or set(request.companies) - set(offer["companies"]):
         raise ValueError("Choose the model companies for private memories.")
     if request.memories and not offer["reader"]:
         raise ValueError("The read-only memory login is not available.")
     return {**request.model_dump(), "generation": str(uuid.uuid4())}
+
+
+class KeyUnavailable(OSError):
+    """A key file failed validation. Only the selected name can be shown."""
 
 
 def environment(workspace: str, access: dict) -> dict[str, str]:
@@ -122,28 +149,38 @@ def environment(workspace: str, access: dict) -> dict[str, str]:
     for name in [*access["keys"], *access["needed"]]:
         if not re.fullmatch(NAME, name):
             raise ValueError("Invalid key name.")
-        with _folder(workspace) as folder:
-            fd = os.open(name + ".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-            with io.FileIO(fd) as stream:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != user.pw_uid or info.st_size > 65536:
-                    raise ValueError("Key file is unavailable.")
-                data = stream.read(65537)
-        if len(data) > 65536:
-            raise ValueError("Key file is too large.")
-        values = dotenv_values(stream=io.StringIO(data.decode()), interpolate=False)
-        if not values:
-            raise ValueError("Empty key file.")
-        for key, value in values.items():
-            if (
-                not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)", key)
-                or key.startswith(("NOUS_", "PG", "DB_", "LD_", "BASH_"))
-                or key in env
-                or not value
-                or "\x00" in value
-            ):
-                raise ValueError("Invalid or repeated variable in the key files.")
-            env[key] = value
+        try:
+            with _folder(workspace) as folder:
+                fd = os.open(name + ".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                with io.FileIO(fd) as stream:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != user.pw_uid or info.st_size > 65536:
+                        raise ValueError("Key file is unavailable.")
+                    data = stream.read(65537)
+            if len(data) > 65536:
+                raise ValueError("Key file is too large.")
+            before = len(env)
+            for binding in parse_stream(io.StringIO(data.decode())):
+                if binding.error:
+                    raise ValueError("Invalid key file.")
+                key, value = binding.key, binding.value
+                if key is None:
+                    continue
+                if (
+                    not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)", key)
+                    or key.startswith(("NOUS_", "PG", "DB_", "LD_", "BASH_"))
+                    or key in env
+                    or not value
+                    or "\x00" in value
+                ):
+                    raise ValueError("Invalid or repeated variable in the key files.")
+                env[key] = value
+            if len(env) == before:
+                raise ValueError("Empty key file.")
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, FileNotFoundError) and name in access["needed"]:
+                continue
+            raise KeyUnavailable(f"Check the key file for {name}.") from None
     if access["memories"]:
         reader = {k: v for k, v in utils.agent_command_env().items() if k.startswith("PG")}
         if not reader.get("PGPASSWORD"):
@@ -153,10 +190,11 @@ def environment(workspace: str, access: dict) -> dict[str, str]:
 
 
 def instructions(access: dict) -> str:
-    keys = ", ".join(access["keys"] + access["needed"]) or "none"
+    keys = ", ".join(access["keys"]) or "none"
+    needed = ", ".join(access["needed"]) or "none"
     providers = ", ".join(access["companies"]) or "none"
     return (
-        f"Server work. Released key names: {keys}. Never print credentials. "
+        f"Server work. Released key names: {keys}. Requested as still needed: {needed}. Never print credentials. "
         f"Outside spending across this goal must stay within ${access['cents'] / 100:.2f}. "
         f"Private memory destinations: {providers}. Ask before publishing, buying, sending except to the owner, "
         "deleting existing work, exceeding the budget, changing live Nous or merging outside the delivery rule. "

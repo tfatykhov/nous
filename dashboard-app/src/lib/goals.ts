@@ -120,6 +120,7 @@ export interface PlanStep { text?: string; status?: string; evidence?: string[];
 
 export interface ServerOptions {
   available: boolean; reason: string | null; keys: string[]; companies: string[]; reader: boolean;
+  solo?: string[]; team?: string[];
   rules: string; keys_note: string; money: string; memory: string; providers: string; stop: string;
 }
 export interface ServerChoice {
@@ -129,6 +130,7 @@ export const serverBody = (choice: ServerChoice, revision: string | null) =>
   ({ server: { ...choice, problem: undefined }, revision });
 
 export interface GoalDetail extends GoalRow {
+  chat_choices?: { team: boolean; sandbox: boolean; internet: 'off' | 'open'; server: ServerChoice | null };
   server?: ServerChoice & { generation: string };
   server_cost?: { known: number; incomplete: boolean };
   enabled: true;

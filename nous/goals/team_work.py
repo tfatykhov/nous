@@ -925,7 +925,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
                 await s.execute(
                     select(
                         TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments,
-                        Subtask.status, Goal.sandbox_net, Goal.server_access,
+                        Subtask.status, Goal.sandbox_net, Goal.server_access, Goal.mode,
                     )
                     .join(Goal, Goal.id == TeamTask.goal_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
@@ -934,14 +934,18 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when, goal_state, attached, run_status, net, access = found
+            task, goal_title, goal_done_when, goal_state, attached, run_status, net, access, mode = found
             extra = ""
+            missing = ()
             if "bash" in task.tools:
-                if (not task.server_run or not access or goal_state != "active"
+                if (mode != "commands" or not task.server_run or not access or goal_state != "active"
                         or task.server_run["generation"] != access["generation"] or task.side != "out"
                         or tuple(task.tools) != server_work.TOOLS):
                     raise team_task.TeamTaskError(server_work.OFF)
                 extra = "\n" + server_work.instructions(access)
+                if access["needed"] and (user := server_work.account()):
+                    available = await asyncio.to_thread(server_work.released, settings.workspace_dir, user.pw_uid)
+                    missing = tuple(name for name in access["needed"] if name not in available)
             if net == "off" and (task.relay or any("-svc__" in name for name in task.tools)):
                 raise team_task.TeamTaskError(sandbox.OFFLINE)
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
@@ -970,6 +974,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             input_digests=tuple(item["digest"] for item in task.inputs if "kind" not in item),
             text_hash=task.text_hash,
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when) + extra,
+            missing_keys=missing,
             bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
             artifacts=artifacts,
             service_run_live=goal_state == "active" and run_status == "running",

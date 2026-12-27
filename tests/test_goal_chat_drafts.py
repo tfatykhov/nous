@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from f099_support import env_factory, runner_env  # noqa: F401
 from goal_routes_support import OWNER, PACING_ON, PROXY, make_env
+from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select
 from test_a2ui_actions import JSON, _body
 from test_telegram_goal_intake import fields, signed
@@ -137,3 +139,82 @@ async def test_telegram_only_the_owner_tap_for_this_chat(db, monkeypatch):
     assert (await post(OWNER | proof)).status_code == 200
     assert (await post(OWNER | proof)).status_code == 409
     assert (await w.store.get(goal.id)).state == "active"
+
+
+@pytest.mark.parametrize("telegram", [True, False])
+async def test_app_goal_question_and_answer_wake_the_same_goal(db, runner_env, telegram):  # noqa: F811
+    from f099_cards_support import CARDS, ask, card_row, fake_http, tap, wake
+    from f099_support import claim, commit_ask, stage
+    from goals_support import started, world
+
+    from nous.a2ui.intention_keys import proposal_key, question_key
+    from nous.api.owner_chat import OwnerChat
+    from nous.goals.owner_message import tell_owner
+    from nous.handlers.continuation_publisher import OwnerPublisher
+    from nous.heart.owner_updates import OwnerUpdates
+
+    w = await world(
+        runner_env,
+        **CARDS,
+        companion_chat_enabled=True,
+        a2ui_enabled=True,
+        telegram_bot_token="test-bot" if telegram else "",
+        telegram_chat_id="42" if telegram else "",
+    )
+    env = w.env
+    room = str(uuid4())
+    prepare = await chat(db, env, "companion", room)
+    result, error = await prepare(**PLAN)
+    assert not error, result
+    [draft] = await w.store.list()
+    await chat_drafts.choose(db, env.settings, draft.chat_offer["nonce"], "start", proof="companion", session=room)
+    root, _ = await started(w, await w.store.get(draft.id))
+    http = fake_http()
+    service = SurfaceService(db, env.settings, heart=env.heart)
+    publisher = OwnerPublisher(database=db, settings=env.settings, http_client=http, surface_service=service)
+    updates = OwnerUpdates(db, env.settings)
+    updates.chat = OwnerChat(database=db, settings=env.settings, runner=env.runner, guard=None, surfaces=service)
+    try:
+        _, qid, _ = await ask(env, root)
+        assert await publisher.push_due() == 1
+        assert await publisher.push_due() == 0
+        if telegram:
+            assert http.post.await_args.kwargs["json"]["chat_id"] == "42"
+        else:
+            http.post.assert_not_called()
+        card = await card_row(env, question_key(qid))
+        async with db.session() as s:
+            message = await s.scalar(
+                select(ChatMessage).where(ChatMessage.session_id == room, ChatMessage.origin == "background")
+            )
+            assert message.role == "assistant" and message.parts[0]["surface_id"] == card.surface_id
+        env.router = ActionRouter(db, env.settings, service, heart=env.heart, continuation_runner=w.cont)
+        status, body = await tap(env, card.surface_id, "intention.answer", {"questionId": str(qid), "text": "Friday"})
+        assert status == 200 and body["resolved"], body
+        await wake(env)
+        got = await claim(env, root.id)
+        assert got is not None
+        proposal = await stage(env, got)
+        await commit_ask(env, got)
+        assert await publisher.push_due() == 1
+        approval = await card_row(env, proposal_key(proposal))
+        async with db.session() as s:
+            latest = await s.scalar(
+                select(ChatMessage).where(ChatMessage.session_id == room).order_by(ChatMessage.id.desc()).limit(1)
+            )
+            assert latest.parts[0]["surface_id"] == approval.surface_id
+            await tell_owner(s, env.agent, env.settings, goal=draft, source_id=uuid4(), title="Done", body="Results")
+            await s.commit()
+        import asyncio
+
+        await asyncio.gather(*updates._tasks)
+        async with db.session() as s:
+            assert await s.scalar(
+                select(ChatMessage.id).where(
+                    ChatMessage.agent_id == env.agent,
+                    ChatMessage.role == "result",
+                )
+            )
+    finally:
+        await updates.close()
+        db.session_factory.configure(info={})

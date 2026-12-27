@@ -188,8 +188,9 @@ def tools_section(
 
 def commands_line(until: Any, goal: Any = None) -> str:
     """``COMMANDS_LINE`` for the end ``until``."""
-    if access := getattr(goal, "server_access", None):
-        from nous.goals import server_work
+    from nous.goals import server_work
+
+    if access := server_work.current(goal):
         guide = server_work.GUIDE + " " if goal.team else ""
         return guide + server_work.instructions(access)
     return COMMANDS_LINE.format(until=f"{until:%Y-%m-%d %H:%M}")

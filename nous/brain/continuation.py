@@ -287,6 +287,7 @@ async def insert_inbox_row(
     push_after: datetime | None = None,
     delivered_at: datetime | None = None,
     delivered_session_id: str | None = None,
+    goal_chat: str | None = None,
 ) -> UUID | None:
     """The one INSERT into ``heart.result_inbox``, in the caller's transaction.
 
@@ -326,7 +327,7 @@ async def insert_inbox_row(
     if msg_type == MSG_REPORT and source_kind == SOURCE_INTENTION_REPORT:
         updates = session.info.get("owner_updates")
         if updates is not None:
-            await updates.report(session, agent_id, row_id, channel, intention_id, title, body)
+            await updates.report(session, agent_id, row_id, channel, intention_id, title, body, goal_chat)
     return row_id
 
 
