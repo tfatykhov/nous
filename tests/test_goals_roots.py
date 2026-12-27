@@ -112,5 +112,8 @@ def test_only_the_goal_routes_import_the_goal_package():
         if goals_dir not in path.parents
         and any(_imports_goals(node) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
     ]
-    assert importers == ["api/goal_routes.py", "api/rest.py", "main.py"]
+    # These import it only inside the branch of a goal draft's card, a goal's server command and the chat's
+    # goal tool (offered with goals on only).
+    lazy = ["a2ui/actions.py", "api/builtin_tools.py", "api/owner_chat.py"]
+    assert importers == sorted(["api/goal_routes.py", "api/rest.py", "main.py", *lazy])
     assert not (goals_dir / "__main__.py").exists()

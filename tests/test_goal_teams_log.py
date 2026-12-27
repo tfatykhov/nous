@@ -547,7 +547,8 @@ async def test_a_refusal_the_record_of_calls_kept_is_copied(runner_env):  # noqa
     await copy(w)
     [limit] = await lines(w, "limit")
     assert limit.body == (
-        'Not given: "Run commands" cannot be given to a member. Commands are only for a goal that has the sandbox.'
+        'Not given: "Run commands" cannot be given to a member. Commands are only for a goal that has the sandbox. '
+        "Running any command is not allowed on this server."
     )
 
 
