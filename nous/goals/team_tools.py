@@ -2237,7 +2237,7 @@ class TeamTools:
             if cycle is None or not cycle.current:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":
-                raise _Refused("the review of this work is held for the owner, who decides what comes next")
+                raise _Refused(review_flow.HELD_FOR_OWNER)
             session_n = row.n if session_n is None else session_n
             found_task = next(
                 (
@@ -2318,7 +2318,7 @@ class TeamTools:
             if cycle is None or not cycle.current:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":
-                raise _Refused("the review of this work is held for the owner, who decides what comes next")
+                raise _Refused(review_flow.HELD_FOR_OWNER)
             _confirmed(cycle)
             tasks = await review_flow.cycle_tasks(s, cycle)
             self._unready(tasks, row.n)
@@ -2491,7 +2491,7 @@ class TeamTools:
         if cycle is None or not cycle.current:
             raise _Refused("the review cycle moved on while the work was frozen: call ready_for_review again")
         if cycle.state == "held":
-            raise _Refused("the review of this work is held for the owner, who decides what comes next")
+            raise _Refused(review_flow.HELD_FOR_OWNER)
         _confirmed(cycle)
         if review_flow.intent_hash(goal) != criteria:
             raise _Refused("the goal's words changed while the work was frozen: call ready_for_review again")

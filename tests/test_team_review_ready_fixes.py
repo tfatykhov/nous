@@ -342,7 +342,8 @@ async def test_a_link_on_the_way_to_the_copies_is_never_followed(runner_env, tmp
     rel = await built(w)
     outside = Path(tmp_path.parent, f"{tmp_path.name}-outside")
     outside.mkdir()
-    Path(tmp_path, review_flow.REVIEWS_DIR).mkdir()
+    # Match the private directory the review creates, regardless of the test process umask.
+    Path(tmp_path, review_flow.REVIEWS_DIR).mkdir(mode=0o700)
     try:
         os.symlink(outside, Path(tmp_path, review_flow.REVIEWS_DIR, str(w.goal.id)), target_is_directory=True)
     except OSError:

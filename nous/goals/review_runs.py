@@ -2434,7 +2434,12 @@ async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalRevie
     if goal.daily_at_minute is not None:
         then = "it runs again on its next day; you can pause or finish it on the Goals screen"
     elif restart_refusal(goal, cycle, await restart_used(s, cycle)) is None:
-        then = "on the Goals screen, restart the fixing, confirm it done or cancel it"
+        then = (
+            "open this goal on the Goals screen and choose Restart fixing. "
+            "A reply cannot restart a review"
+        )
+        if goal.state == "paused" and goal.pause_reason != "waiting_for_owner":
+            then += ". The goal will stay paused until you resume it"
     else:  # the one restart of a quality hold is used
         then = "on the Goals screen, confirm it done or cancel it"
     written = await owner_message.tell_owner(
@@ -2444,8 +2449,7 @@ async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalRevie
         goal=goal,
         source_id=cycle.notice_key,
         title=f"Goal {ref} is held after its review",
-        body=f"Goal {ref} {owner_message.quoted_title(goal)} is held: {why}. Nothing more is done until you act: "
-        f"{then}.",
+        body=f"Goal {ref} {owner_message.quoted_title(goal)} is held: {why}. Next, {then}.",
     )
     # False is also "written already" (a retry): then the row is there. None of these: no channel, try next tick.
     if written or continuation.owner_channel(settings, goal.origin_channel) is not None:

@@ -1207,6 +1207,17 @@ describe('Goals: the review of a team\'s work on its goal', () => {
     return (await pane(goal.title)).querySelector('[data-section="goal-review"]');
   };
 
+  it('offers Restart fixing instead of a resume that would leave the review held', async () => {
+    const cycle: ReviewCycle = { ...CYCLE, phase: 'held', held_reason: 'unresolved', can_restart: true };
+    const part = await block({
+      state: 'paused', pause_reason: 'waiting_for_owner', actions: ['resume', 'cancel'],
+      review: { enabled: true, model: 'auto', cycle },
+    });
+    expect(part?.textContent).toContain('Answering a question does not restart this review.');
+    expect(screen.getByRole('button', { name: 'Restart fixing' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  });
+
   it('is shown for a team goal with a cycle, with its phase in words', async () => {
     const part = await block({ review: { enabled: true, model: 'auto', cycle: { ...CYCLE } } });
     expect(part?.textContent).toContain('Being reviewed');

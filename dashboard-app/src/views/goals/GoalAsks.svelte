@@ -38,7 +38,7 @@
   } = $props();
 
   type Item = { kind: 'proposal'; item: AwaitingProposal } | { kind: 'question'; item: AwaitingQuestion };
-  type Press = 'approve' | 'reject' | 'send';
+  type Press = 'approve' | 'reject' | 'send' | 'resume';
 
   /** Every item seen since the pane opened, in the order first seen, each as last read. */
   let seen = $state<Item[]>([]);
@@ -109,15 +109,18 @@
     if (!outcome.lost) void onChanged();
   }
 
-  async function send(q: AwaitingQuestion) {
+  async function send(q: AwaitingQuestion, resume = false) {
     const text = drafts[q.id] ?? '';
     if (busy[q.id] !== undefined || !text.trim()) return;
-    busy[q.id] = 'send';
+    busy[q.id] = resume ? 'resume' : 'send';
     delete outcomes[q.id];
     let outcome: AskOutcome;
     try {
-      await answerQuestion(q.id, text);
-      outcome = { text: ANSWER_RECORDED_TEXT, ok: true, final: true, lost: false };
+      const result = await answerQuestion(q.id, text, resume ? q.resume_pause : undefined);
+      const message = !resume ? ANSWER_RECORDED_TEXT : result?.resumed
+        ? 'Answer recorded. Goal resumed.'
+        : 'Answer recorded. Check the current goal status before resuming.';
+      outcome = { text: message, ok: !resume || !!result?.resumed, final: true, lost: false };
       delete drafts[q.id];
     } catch (err) {
       outcome = askRefusal('question', err);
@@ -215,10 +218,19 @@
                     oninput={(e) => { drafts[q.id] = e.currentTarget.value; typed[q.id] = true; }}></textarea>
                 </div>
                 {#if answerHint(q.id)}<p class="hint">{answerHint(q.id)}</p>{/if}
+                {#if q.resume_pause}
+                  <p class="hint">You paused this goal. Resuming lets it start new sessions and use its budget.</p>
+                {/if}
                 <div class="actions">
-                  <Button id={partId(s, 'send')} size="sm" class="max-md:min-h-11 max-md:px-4"
+                  {#if q.resume_pause}
+                    <Button id={partId(s, 'resume')} size="sm" class="max-md:min-h-11 max-md:px-4"
+                      disabled={pressed !== undefined || !(drafts[q.id] ?? '').trim()} onclick={() => void send(q, true)}>
+                      {pressed === 'resume' ? 'Sending…' : 'Answer and resume'}
+                    </Button>
+                  {/if}
+                  <Button id={partId(s, 'send')} variant={q.resume_pause ? 'outline' : 'default'} size="sm" class="max-md:min-h-11 max-md:px-4"
                     disabled={pressed !== undefined || !(drafts[q.id] ?? '').trim()} onclick={() => void send(q)}>
-                    {pressed === 'send' ? 'Sending…' : 'Send'}
+                    {pressed === 'send' ? 'Sending…' : q.resume_pause ? 'Answer only' : 'Send'}
                   </Button>
                 </div>
               {:else if (drafts[q.id] ?? '').trim()}

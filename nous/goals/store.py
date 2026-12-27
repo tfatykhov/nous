@@ -95,6 +95,7 @@ ENDINGS = {
     "fresh": ("goal session had no room left for the owner's answer", "goal:harness"),
 }
 # How the owner's ``state`` row of a resume begins (``resume``): goal pacing reads when a goal was last resumed from it.
+PAUSED_TEXT = "Paused."
 RESUMED_TEXT = "Resumed (it was paused: "
 MAX_DEADLINE_DAYS = 90
 ACTORS: frozenset[str] = frozenset({"owner", "host", "chain", "harness"})
@@ -828,7 +829,7 @@ class GoalStore:
             if goal.state != "active":
                 raise GoalRefused(f"{describe(goal)}: only an active goal can be paused")
             values = {"state": "paused", "pause_reason": "owner", "next_wake_at": None, **_NO_REQUEST}
-            return await self._apply(s, goal, ("active",), values, actor=actor, note="Paused.")
+            return await self._apply(s, goal, ("active",), values, actor=actor, note=PAUSED_TEXT, created_at=now)
 
     async def resume(self, ref: GoalRef, *, actor: str) -> Goal:
         """``paused`` to ``active``, any request cleared. Refused while the reason still holds: a goal paused for
@@ -850,9 +851,24 @@ class GoalStore:
                     f"{describe(goal)}: the deadline has passed ({goal.deadline_at:%Y-%m-%d %H:%M} UTC); "
                     "extend it first"
                 )
-            values = {"state": "active", "pause_reason": None, "next_wake_at": now, **_NO_REQUEST}
-            note = f"{RESUMED_TEXT}{goal.pause_reason})."
-            return await self._apply(s, goal, ("paused",), values, actor=actor, note=note)
+            await self.stage_resume(s, goal, now, actor=actor)
+            return await self._commit_read(s, goal)
+
+    async def stage_resume(self, s: AsyncSession, goal: Goal, now: datetime, *, actor: str) -> None:
+        """Resume a locked, checked goal in the caller's transaction, optionally alongside its owner's answer."""
+        _owner_only(actor, "resume a goal")
+        note = f"{RESUMED_TEXT}{goal.pause_reason})."
+        changed = await s.execute(
+            update(Goal)
+            .where(Goal.id == goal.id, Goal.agent_id == self.agent_id, Goal.state == "paused")
+            .values(
+                state="active", pause_reason=None, next_wake_at=now, updated_at=func.clock_timestamp(), **_NO_REQUEST
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if changed.rowcount != 1:
+            raise GoalRefused(f"{describe(goal)} changed meanwhile; nothing was done")
+        self.add_journal_row(s, goal.id, "state", note, actor=actor)
 
     async def confirm_done(self, ref: GoalRef, *, actor: str) -> Goal:
         """``paused (waiting_for_owner)`` to ``done``: only the owner's confirmation finishes a goal. A goal that runs
@@ -1917,6 +1933,7 @@ class GoalStore:
         session_n: int | None = None,
         evidence: Sequence[str] = (),
         then: Sequence[tuple[str, str, Sequence[str]]] = (),
+        created_at: datetime | None = None,
     ) -> Goal:
         """The targeted UPDATE (guarded by ``from_states``) and its ``state`` journal row, committed together; then
         each ``(actor, text, evidence)`` of ``then`` as one more ``state`` row (a change of the goal's mode)."""
@@ -1928,7 +1945,9 @@ class GoalStore:
         )
         if result.rowcount != 1:
             raise GoalRefused(f"{describe(goal)} changed meanwhile; nothing was done")
-        self.add_journal_row(s, goal.id, "state", note, actor=actor, session_n=session_n, evidence=evidence)
+        self.add_journal_row(
+            s, goal.id, "state", note, actor=actor, session_n=session_n, evidence=evidence, created_at=created_at
+        )
         for row_actor, text, refs in then:
             self.add_journal_row(s, goal.id, "state", text, actor=row_actor, session_n=session_n, evidence=refs)
         return await self._commit_read(s, goal)

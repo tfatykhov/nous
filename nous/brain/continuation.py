@@ -3400,6 +3400,7 @@ class AnswerRecorded:
     arrival_id: UUID
     intention_ids: tuple[UUID, ...]
     woke_arrival: bool
+    resumed: bool = False
 
 
 async def _lock_root(session: AsyncSession, agent_id: str, root_id: UUID) -> None:

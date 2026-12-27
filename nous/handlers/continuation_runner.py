@@ -51,6 +51,7 @@ from nous.resource_link_privacy import remember_resource_links, resource_link_sc
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
+    GoalReviewCycle,
     GoalSession,
     Intention,
     IntentionArrival,
@@ -2111,6 +2112,22 @@ class ContinuationRunner:
             more_proposals=len(proposals) > OBSERVED_PROPOSALS_SHOWN,
         )
 
+    async def _review_holds_question(self, session, claim: continuation.Claim) -> bool:
+        held = select(GoalReviewCycle.n).join(GoalSession, GoalSession.goal_id == GoalReviewCycle.goal_id).where(
+            GoalSession.agent_id == self._agent_id,
+            GoalSession.root_id == claim.root_id,
+            GoalSession.team.is_(True),
+            GoalReviewCycle.agent_id == self._agent_id,
+            GoalReviewCycle.current.is_(True),
+            GoalReviewCycle.state == "held",
+            ~exists().where(
+                IntentionProposal.agent_id == self._agent_id,
+                IntentionProposal.claim_token == claim.claim_token,
+                IntentionProposal.state == continuation.PROPOSAL_STAGED,
+            ),
+        )
+        return await session.scalar(held) is not None
+
     async def _commit(
         self,
         claim: continuation.Claim,
@@ -2134,6 +2151,12 @@ class ContinuationRunner:
         is for those alone (R5), so a gate arrival, a fallback and the zero-row drop pass ``brain=None``."""
         try:
             async with self._db.session() as session:
+                # A held review has its own owner notice and versioned controls. Do not create
+                # another wait on a free-text answer that cannot change the cycle. Staged calls
+                # still need their actual decision and are never acknowledged here.
+                if resolution.decision == "ask" and await self._review_holds_question(session, claim):
+                    resolution = Resolution("drop", "The held review awaits a decision on the Goals screen.", False, 1)
+                    model_decision = False
                 done = await continuation.commit_arrival(
                     session,
                     self._agent_id,
@@ -2442,14 +2465,18 @@ class ContinuationRunner:
             self.wake()
         return outcome
 
-    async def answer_question(self, question_id: UUID, *, text: str, actor: str) -> continuation.AnswerRecorded:
+    async def answer_question(
+        self, question_id: UUID, *, text: str, actor: str, resume_pause: UUID | None = None
+    ) -> continuation.AnswerRecorded:
         """The owner's answer to a question, recorded as the next result of every intention of the asking arrival.
         Raises ``continuation.QuestionNotFound`` or ``continuation.AnswerRefused`` (answered, expired or ended:
-        nothing written). A goal session's question whose session has no room left is the goal driver's to record
-        (``GoalDriver.answer_to_spent_session``): the old chain is ended without being woken, and a fresh session takes
+        nothing written). A request to resume or a session with no room left is the goal driver's to record
+        (``GoalDriver.answer_to_session``): the old chain is ended without being woken, and a fresh session takes
         the answer, now or at the goal's next start."""
         if self._goals is not None:
-            taken = await self._goals.answer_to_spent_session(question_id, text=text, actor=actor)
+            taken = await self._goals.answer_to_session(
+                question_id, text=text, actor=actor, resume_pause=resume_pause
+            )
             if taken is not None:
                 return taken
         async with self._db.session() as session:

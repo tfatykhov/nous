@@ -265,6 +265,7 @@ export interface AwaitingQuestion {
   short_id: string;
   text: string;
   expires_at: string;
+  resume_pause?: string;
 }
 export interface Awaiting { proposals: AwaitingProposal[]; questions: AwaitingQuestion[] }
 
@@ -1508,9 +1509,10 @@ export const decideProposal = (id: string, approve: boolean) =>
     decision: approve ? 'approve' : 'reject',
     actor: 'dashboard',
   });
-export const answerQuestion = (id: string, text: string) =>
+export const answerQuestion = (id: string, text: string, resume_pause?: string) =>
   timed((signal) =>
-    apiRequest<unknown>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST', { text, actor: 'dashboard' }, signal),
+    apiRequest<{ resumed?: boolean }>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST',
+      { text, actor: 'dashboard', resume_pause }, signal),
   );
 
 /** The longest answer the server takes (continuation.ANSWER_MAX_CHARS). */

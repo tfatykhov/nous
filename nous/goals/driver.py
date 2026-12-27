@@ -57,7 +57,18 @@ from nous.autonomy import sandbox_files, tool_guard
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
-from nous.goals import charter, cost, default_prompt, owner_message, pacing, review_flow, review_runs, roots, spend
+from nous.goals import (
+    awaiting,
+    charter,
+    cost,
+    default_prompt,
+    owner_message,
+    pacing,
+    review_flow,
+    review_runs,
+    roots,
+    spend,
+)
 from nous.goals import commands as goal_commands
 from nous.goals import team as goal_team
 from nous.goals.store import (
@@ -596,15 +607,16 @@ class GoalDriver:
 
     # ---- the owner's answer to a session with no room left -----------------------------------------------------
 
-    async def answer_to_spent_session(
-        self, question_id: UUID, *, text: str, actor: str
+    async def answer_to_session(
+        self, question_id: UUID, *, text: str, actor: str, resume_pause: UUID | None
     ) -> continuation.AnswerRecorded | None:
-        """The owner's answer to a question of an open goal session that can give out no more work (``_no_room``) and
+        """Take an explicit answer and resume, or an open session that can give out no more work (``_no_room``) and
         has nothing else open: None, and nothing done, for any other question (the continuation runner records it as
         before). Holds the tick's lock, so it never interleaves with a tick or a start.
 
-        The answer is recorded, the ending row (``fresh``) written and the old root cancelled in one transaction, so no
-        turn of the old chain ever reads the answer (the refusals are ``record_answer``'s: nothing written); the
+        A matching Pause ends in the answer transaction. With room left the usual arrival wakes.
+        For a spent session, record the answer, write the ending row (``fresh``) and cancel the old root together.
+        No turn of the old chain ever reads the answer (the refusals are ``record_answer``'s: nothing written); the
         session is closed (its question and the answer journalled at their own times), and a fresh session is started
         as the owner's run-now starts one (``_start_session``, ``run_now``), whose first task reads the answer in the
         journal. When none may start now (the goal is paused, a limit holds), a harness row and a message to the owner
@@ -613,7 +625,7 @@ class GoalDriver:
         if not self._enabled():
             return None
         async with self._tick_lock:
-            found = await self._spent_session(question_id)
+            found = await self._answer_session(question_id, resume_pause)
             if found is None:
                 return None
             row, no_room = found
@@ -633,12 +645,24 @@ class GoalDriver:
                 )
                 if still_open is None:
                     return None  # closed meanwhile: the answer is recorded as any other
-                await s.execute(
-                    select(Goal.id).where(Goal.id == row.goal_id, Goal.agent_id == self._agent_id).with_for_update()
+                goal = await s.scalar(
+                    select(Goal).where(Goal.id == row.goal_id, Goal.agent_id == self._agent_id).with_for_update()
                 )
                 recorded = await continuation.record_answer(
                     s, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
                 )
+                if resume_pause is not None and goal is not None:
+                    now = await s.scalar(select(func.clock_timestamp()))
+                    offers = await awaiting.resume_offers(s, goal, [question_id], now)
+                    if offers.get(question_id) == resume_pause:
+                        await self._store.stage_resume(s, goal, now, actor="owner")
+                        recorded = dataclasses.replace(recorded, resumed=True)
+                        sandbox_files.goals_change_with(s)
+                if no_room is None:
+                    await s.commit()
+                    if recorded.woke_arrival:
+                        self._runner.wake()
+                    return recorded
                 try:  # the cancel rolls back only to its own savepoint: the answer is written either way
                     cancelled = await continuation.cancel_root(s, self._agent_id, row.root_id, reason=reason, actor=by)
                 except continuation.CancelRefused:
@@ -672,13 +696,15 @@ class GoalDriver:
             logger.info("Goal %s: session %d had no room for the owner's answer (%s)", row.goal_id, row.n, no_room)
             return dataclasses.replace(recorded, woke_arrival=False)
 
-    async def _spent_session(self, question_id: UUID) -> tuple[GoalSession, str] | None:
+    async def _answer_session(
+        self, question_id: UUID, resume_pause: UUID | None
+    ) -> tuple[GoalSession, str | None] | None:
         """The open goal session whose root asked ``question_id``, with why it has no room left, when its only open
-        intentions await the owner (nothing of its chain still works); else None."""
+        intentions await the owner. Also take a normal session when asked to resume it."""
         async with self._db.session() as s:
-            row = (
+            found = (
                 await s.execute(
-                    select(GoalSession)
+                    select(GoalSession, self._awaits_owner_only())
                     .join(
                         IntentionArrival,
                         and_(
@@ -696,14 +722,14 @@ class GoalDriver:
                         ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
                         ResultInbox.source_id == question_id,
                         ResultInbox.msg_type == continuation.MSG_QUESTION,
-                        self._awaits_owner_only(),
                     )
                 )
-            ).scalar_one_or_none()
-            if row is None:
+            ).one_or_none()
+            if found is None:
                 return None
-            no_room = await self._no_room(s, row, await s.get(Goal, row.goal_id))
-        return None if no_room is None else (row, no_room)
+            row, only_owner = found
+            no_room = await self._no_room(s, row, await s.get(Goal, row.goal_id)) if only_owner else None
+        return None if no_room is None and resume_pause is None else (row, no_room)
 
     async def _no_room(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str | None:
         """Why an open session can give out no more work, or None: its chain's next turn would be stopped by a limit

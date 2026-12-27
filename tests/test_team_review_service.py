@@ -268,12 +268,12 @@ async def test_the_hold_notice_offers_restart_only_while_a_restart_is_allowed(ru
         return message.body
 
     await _hold(w, 1, "unresolved")
-    assert "restart the fixing" in await notice(1)
+    assert "Restart fixing" in (first := await notice(1)) and "A reply cannot restart a review" in first
     await restart(w)  # the one restart of a quality hold
     await _hold(w, 2, "unresolved")
-    assert "restart the fixing" not in (body := await notice(2)) and "confirm it done or cancel it" in body
+    assert "Restart fixing" not in (body := await notice(2)) and "confirm it done or cancel it" in body
     await _hold(w, 2, "reviewer_unavailable")  # its own means: free again
-    assert "restart the fixing" in await notice(2)
+    assert "Restart fixing" in await notice(2)
 
 
 async def test_restart_never_shows_a_secret_a_finding_quoted(runner_env, tmp_path):  # noqa: F811
@@ -300,3 +300,37 @@ async def test_restart_does_not_carry_notes_as_findings(runner_env, tmp_path):  
     await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
     kept = (await view(w))["cycle"]["findings"]
     assert len(kept) == 1 and kept[0].startswith("E1 (P1)")
+
+
+@pytest.mark.parametrize(("held", "proposal"), [(True, False), (False, False), (True, True)])
+async def test_held_review_replaces_plain_asks_but_not_proposals(runner_env, tmp_path, held, proposal):  # noqa: F811
+    from f099_support import claim, record, stage
+
+    from nous.brain import continuation
+    from nous.storage.models import IntentionArrival, ResultInbox
+
+    w = await ready(runner_env, tmp_path)
+    if held:
+        await _hold(w, 1, "unresolved")
+    await record(w.env, w.root)
+    got = await claim(w.env, w.root.id)
+    if proposal:
+        pid = await stage(w.env, got)
+    done = await w.cont._commit(
+        got,
+        resolution=continuation.Resolution("ask", "Should I restart fixing?", False, 0.8),
+        outcome=continuation.OUTCOME_RESOLVED,
+    )
+    async with w.db.session() as s:
+        arrival = await s.get(IntentionArrival, done.arrival_id)
+        question = await s.scalar(select(ResultInbox).where(
+            ResultInbox.arrival_id == done.arrival_id, ResultInbox.msg_type == continuation.MSG_QUESTION
+        ))
+        assert arrival.decision == ("drop" if held and not proposal else "ask")
+        assert (question is None) == held
+        if proposal:
+            assert done.proposals[0][0] == pid
+    if held:
+        assert (await view(w))["cycle"]["can_restart"]
+        await restart(w)
+        assert (await cycle_now(w)).state == "open"

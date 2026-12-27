@@ -13,8 +13,8 @@
   // asks first: the first click keeps the goal, cycle and version shown, and the question is withdrawn as soon as any
   // of them changes or the cycle stops being restartable, so Yes sends only what the owner saw. The pane shows this
   // block only for a goal with a cycle.
-  let { ref, review, cycle, onChanged }: {
-    ref: string; review: GoalReview; cycle: ReviewCycle; onChanged: () => Promise<void>;
+  let { ref, review, cycle, onChanged, staysPaused = false }: {
+    ref: string; review: GoalReview; cycle: ReviewCycle; staysPaused?: boolean; onChanged: () => Promise<void>;
   } = $props();
 
   let word = $derived(phaseWords(cycle));
@@ -36,7 +36,7 @@
     result = null;
     try {
       const answer = await restartFixing(sent.ref, sent);
-      result = { text: restartedText(answer.n), ok: true };
+      result = { text: staysPaused ? `Cycle ${answer.n} started. The goal stays paused.` : restartedText(answer.n), ok: true };
     } catch (err) {
       result = { text: refusalText(err), ok: false };
     }
@@ -59,6 +59,32 @@
     <p class="held">{HELD_REASON_WORDS[cycle.held_reason]}</p>
   {/if}
   {#if cycle.phase === 'held' && cycle.held_why}<p class="line">{cycle.held_why}</p>{/if}
+
+  {#if cycle.phase === 'held'}
+    <p class="line">Answering a question does not restart this review.</p>
+  {/if}
+  {#if cycle.can_restart}
+    {#if staysPaused}
+      <p class="line">Restarting carries the findings into a new cycle. The goal stays paused until you resume it.</p>
+    {:else}
+      <p class="line">{review.enabled ? RESTART_TEXT : RESTART_OFF_TEXT}</p>
+    {/if}
+    <div class="actions">
+      {#if confirming}
+        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => void restart()}>
+          {busy ? 'Working…' : RESTART_CONFIRM_LABEL}
+        </Button>
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asked = null; }}>Cancel</Button>
+      {:else}
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version }; result = null; }}>
+          {RESTART_LABEL}
+        </Button>
+      {/if}
+    </div>
+  {/if}
+  {#if result}
+    <p class="note" class:note-err={!result.ok} id="goal-v.{ref}.result" tabindex="-1" role={result.ok ? 'status' : 'alert'}>{result.text}</p>
+  {/if}
 
   {#if cycle.findings.length}
     <h4>{REVIEW_FINDINGS_TITLE}</h4>
@@ -92,25 +118,6 @@
       {/each}
     </ul>
     {#if shownOfText(cycle.checks.length, cycle.checks_total)}<p class="line">{shownOfText(cycle.checks.length, cycle.checks_total)}</p>{/if}
-  {/if}
-
-  {#if cycle.can_restart}
-    <p class="line">{review.enabled ? RESTART_TEXT : RESTART_OFF_TEXT}</p>
-    <div class="actions">
-      {#if confirming}
-        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => void restart()}>
-          {busy ? 'Working…' : RESTART_CONFIRM_LABEL}
-        </Button>
-        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asked = null; }}>Cancel</Button>
-      {:else}
-        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version }; result = null; }}>
-          {RESTART_LABEL}
-        </Button>
-      {/if}
-    </div>
-  {/if}
-  {#if result}
-    <p class="note" class:note-err={!result.ok} id="goal-v.{ref}.result" tabindex="-1" role={result.ok ? 'status' : 'alert'}>{result.text}</p>
   {/if}
 </div>
 

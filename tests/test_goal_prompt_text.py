@@ -114,6 +114,13 @@ def test_the_built_in_text_is_within_the_limit_with_no_number_and_no_carriage_re
     assert "\r" not in DEFAULT_GOAL_PROMPT and DEFAULT_GOAL_PROMPT == DEFAULT_GOAL_PROMPT.strip()
 
 
+def test_the_first_session_groups_needs_and_starts_independent_work_before_asking():
+    assert "whole plan" in DEFAULT_GOAL_PROMPT and "one question" in DEFAULT_GOAL_PROMPT
+    assert "reversible choices" in DEFAULT_GOAL_PROMPT and "Within the approval" in DEFAULT_GOAL_PROMPT
+    assert "start independent steps in this same turn" in DEFAULT_GOAL_PROMPT
+    assert "task_assign" in DEFAULT_GOAL_PROMPT
+
+
 def test_every_tool_the_built_in_text_names_is_a_tool_of_the_follow_up_turn():
     for name in ("spawn_task", "dag_create"):
         assert name in DEFAULT_GOAL_PROMPT and name in tool_policy.CONTEXT_POLICY["continuation"].spawn

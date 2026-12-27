@@ -93,6 +93,12 @@ def session_day(settings: Any) -> Any:
     return func.coalesce(GoalSession.sched_date, cast(started, Date))
 
 
+HELD_FOR_OWNER = (
+    "The review is held for the owner. Only the Goals screen can restart fixing when available. "
+    "Do not ask for a reply. Record other needs in a goal note and end this turn."
+)
+
+
 async def current_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReviewCycle | None:
     """The goal's current cycle, locked."""
     return await s.scalar(
@@ -1152,7 +1158,7 @@ async def current_pass(
     if day is not None and day != pacing.session_day(settings, now):
         return None, "the day of this work is over; its review does not count for another day"
     if cycle.state == "held":
-        return None, "the review is held for the owner; do not claim done"
+        return None, HELD_FOR_OWNER + " Do not claim done."
     if cycle.state != "open":  # cleared (the day was confirmed) or closed: no PASS for more work
         return None, NOT_REVIEWED
     if await unbound_work(s, settings, goal, day):
