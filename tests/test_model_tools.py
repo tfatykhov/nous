@@ -1,6 +1,7 @@
 """Chat Completions over an in-process transport. No tokens or live servers."""
 
 import json
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import httpx
@@ -127,11 +128,32 @@ async def test_invalid_parallel_call_releases_no_tools(name, args, mock_server):
     api, ctx = mock_server(
         lambda req: sse(event({"tool_calls": [tool(0, "paint", '{"color":"red"}'), tool(1, name, args)]}, "tool_calls"))
     )
+    ctx = replace(ctx, turn_model=None)
     seen = []
     with pytest.raises(openai_compat.ProviderError):
         async for ev in api.stream(PAYLOAD, call_context=ctx):
             seen.append(ev)
     assert not seen
+
+
+@pytest.mark.parametrize("args", [{}, {"color": None}, {"color": 123}])
+async def test_a_turn_lets_dispatch_answer_imperfect_arguments(args, mock_server):
+    api, ctx = mock_server(lambda req: sse(event({"tool_calls": [tool(0, "paint", json.dumps(args))]}, "tool_calls")))
+    result = await api.call_streaming_aggregated(PAYLOAD, call_context=ctx)
+    assert result.stop_reason == "tool_use" and result.content[0]["input"] == args
+    forced = {**PAYLOAD, "tool_choice": {"type": "tool", "name": "paint"}}
+    with pytest.raises(openai_compat.ProviderError):
+        await api.call_streaming_aggregated(forced, call_context=ctx)
+
+
+@pytest.mark.parametrize(
+    "name,args,why",
+    [("other", "{}", "Model called a tool it was not given"), ("paint", "{", "Model sent broken tool arguments")],
+)
+async def test_a_turn_still_refuses_unknown_tools_and_broken_json(name, args, why, mock_server):
+    api, ctx = mock_server(lambda req: sse(event({"tool_calls": [tool(0, name, args)]}, "tool_calls")))
+    with pytest.raises(openai_compat.ProviderError, match=why):
+        await api.call_streaming_aggregated(PAYLOAD, call_context=ctx)
 
 
 async def test_length_never_executes_even_complete_json(mock_server):
@@ -231,7 +253,7 @@ async def test_retry_rechecks_network_and_only_relaxes_schema(mock_server):
     schema = {"type": "object", "properties": {"colors": {"type": "array", "maxItems": 1}}}
     payload = {**PAYLOAD, "tools": [{"name": "paint", "input_schema": schema}]}
     with pytest.raises(openai_compat.ProviderError):
-        await api.call_streaming_aggregated(payload, call_context=ctx)
+        await api.call_streaming_aggregated(payload, call_context=replace(ctx, turn_model=None))
     assert len(calls) == 3 and calls[1]["max_completion_tokens"] == 64
     assert "maxItems" not in str(calls[2]["tools"]) and "maxItems" in str(schema)
 
@@ -328,7 +350,7 @@ async def test_bill_rejected_reply_and_backup_separately(db, mock_server, stream
 
     def respond(req):
         first = req.url.host == "192.168.1.4"
-        block = {"tool_calls": [tool(0, "paint", "{}")]} if first else {"content": "done"}
+        block = {"tool_calls": [tool(0, "paint", "{")]} if first else {"content": "done"}
         stop = "tool_calls" if first else "stop"
         if streaming:
             return sse(event(block, stop), {"choices": [], "usage": USAGE})

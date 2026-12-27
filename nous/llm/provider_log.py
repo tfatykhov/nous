@@ -27,6 +27,8 @@ _REASONS = {
     "Invalid token counts",
     "Invalid function",
     "Incomplete or invalid model reply",
+    "Model called a tool it was not given",
+    "Model sent broken tool arguments",
     "Answer did not fit the request",
     "Choose a saved, enabled server.",
     "Choose a home server for embeddings.",

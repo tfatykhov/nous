@@ -6,6 +6,7 @@ All notable changes to Nous. Release notes for each version also live on the [Gi
 
 - Existing model profiles now apply saved default and group choices to chat and tasks on the first start after upgrading.
 - Choose a default effort and one per job on Models. The change applies from the next turn, without a restart.
+- A small mistake in a tool call no longer ends a task on ChatGPT, Gemini or a home model. Nous repairs it or tells the model what to correct, as with Claude.
 - The usual effort is now Medium instead of High. Set `NOUS_EFFORT=high` or choose High on Models to keep the old level.
 
 # v1.7.0 — Chat on the Web and Android
