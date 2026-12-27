@@ -108,6 +108,14 @@ describe('GoalReview', () => {
     expect(card).not.toMatch(/reviewed again|Review is on|before the lead delivers/);
   });
 
+  it('keeps a separate pause clear before and after restarting', async () => {
+    render(GoalReview, { ref: 'G-0007', review: view(HELD, {}), cycle: HELD, onChanged, staysPaused: true });
+    expect(screen.getByText(/stays paused until you resume/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, restart' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Cycle 2 started. The goal stays paused.');
+  });
+
   it('promises no pass when it offers a restart', () => {
     show();
     const text = screen.getByText(/^Starts a new cycle/).textContent ?? '';

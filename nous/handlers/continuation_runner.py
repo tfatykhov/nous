@@ -51,6 +51,7 @@ from nous.resource_link_privacy import remember_resource_links, resource_link_sc
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
+    GoalReviewCycle,
     GoalSession,
     Intention,
     IntentionArrival,
@@ -2111,6 +2112,22 @@ class ContinuationRunner:
             more_proposals=len(proposals) > OBSERVED_PROPOSALS_SHOWN,
         )
 
+    async def _review_holds_question(self, session, claim: continuation.Claim) -> bool:
+        held = select(GoalReviewCycle.n).join(GoalSession, GoalSession.goal_id == GoalReviewCycle.goal_id).where(
+            GoalSession.agent_id == self._agent_id,
+            GoalSession.root_id == claim.root_id,
+            GoalSession.team.is_(True),
+            GoalReviewCycle.agent_id == self._agent_id,
+            GoalReviewCycle.current.is_(True),
+            GoalReviewCycle.state == "held",
+            ~exists().where(
+                IntentionProposal.agent_id == self._agent_id,
+                IntentionProposal.claim_token == claim.claim_token,
+                IntentionProposal.state == continuation.PROPOSAL_STAGED,
+            ),
+        )
+        return await session.scalar(held) is not None
+
     async def _commit(
         self,
         claim: continuation.Claim,
@@ -2134,6 +2151,12 @@ class ContinuationRunner:
         is for those alone (R5), so a gate arrival, a fallback and the zero-row drop pass ``brain=None``."""
         try:
             async with self._db.session() as session:
+                # A held review has its own owner notice and versioned controls. Do not create
+                # another wait on a free-text answer that cannot change the cycle. Staged calls
+                # still need their actual decision and are never acknowledged here.
+                if resolution.decision == "ask" and await self._review_holds_question(session, claim):
+                    resolution = Resolution("drop", "The held review awaits a decision on the Goals screen.", False, 1)
+                    model_decision = False
                 done = await continuation.commit_arrival(
                     session,
                     self._agent_id,

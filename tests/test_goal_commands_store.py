@@ -522,6 +522,7 @@ NO_MODE = {
     "journal_tail",
     "pause",
     "resume",
+    "stage_resume",
     "request_run_now",
     "raise_budget",
     "change_sandbox",

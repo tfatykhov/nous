@@ -88,7 +88,9 @@
 
   let driverRunning = $derived(options.driver_running === true);
   let word = $derived(stateWord(goal, driverRunning));
-  let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'));
+  let held = $derived(goal.team && goal.review?.cycle?.phase === 'held');
+  let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'
+    && !(held && goal.pause_reason === 'waiting_for_owner' && a === 'resume')));
   let modeWords = $derived(options.commands?.words ?? null);
   let modeShown = $derived(modeWords !== null || goal.commands.state !== 'off');
   /** With the folding page, a goal in the mode (on, or set on a draft) or that can return to contained keeps the full
@@ -533,6 +535,10 @@
 {/snippet}
 
 <section class="goal" aria-labelledby="goal-h.{goal.ref}">
+  {#if held && goal.review?.cycle}
+    <GoalReview ref={goal.ref} review={goal.review} cycle={goal.review.cycle} {onChanged}
+      staysPaused={goal.state === 'paused' && goal.pause_reason !== 'waiting_for_owner'} />
+  {/if}
   <GoalAsks {goal} {onChanged} />
   <div class="card">
     <div class="goal-head">
@@ -702,7 +708,7 @@
   {/if}
 
   <!-- A team's goal: whether review is active, and its cycle under review, right after what the owner can do. -->
-  {#if goal.team && goal.review?.cycle}<GoalReview ref={goal.ref} review={goal.review} cycle={goal.review.cycle} {onChanged} />{/if}
+  {#if !held && goal.team && goal.review?.cycle}<GoalReview ref={goal.ref} review={goal.review} cycle={goal.review.cycle} {onChanged} />{/if}
 
   {#if folding}
     <GoalActivity {goal} {now} tick={pollTick} />
