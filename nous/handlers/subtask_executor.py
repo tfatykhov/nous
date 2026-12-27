@@ -577,7 +577,9 @@ async def execute_hardened(
                 files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
                 facts = evidence.report(total_in + total_out, files)  # what the member's own words may leave out
                 member_details = {
-                    **{key: facts[key] for key in ("files", "tokens", "cap", "calls")}, **member_details, "status": "partial",
+                    **{key: facts[key] for key in ("files", "tokens", "cap", "calls")},
+                    **member_details,
+                    "status": "partial",
                 }
                 partial_cap = True
                 last_result = ValidationResult.incomplete(team_task.PARTIAL_CAP, last_result.report)
