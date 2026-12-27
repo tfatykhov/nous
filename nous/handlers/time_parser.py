@@ -7,15 +7,12 @@ Provides two functions:
 
 from __future__ import annotations
 
-import logging
 import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
 from dateutil import parser as dateutil_parser
-
-logger = logging.getLogger(__name__)
 
 # Common US timezone abbreviations → IANA zones. Abbreviations are inherently
 # ambiguous (EST vs EDT), so we resolve to the IANA zone and let ZoneInfo pick
@@ -28,42 +25,6 @@ _TZ_ABBREV: dict[str, str] = {
     "PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles",
 }
 
-
-def _local_hour_to_utc(hour24: int, tz_token: str | None) -> int:
-    """Convert a wall-clock hour in ``tz_token`` to the UTC hour for a cron.
-
-    Audit HD-5 (2026-06-09): the daily pattern captured a timezone token then
-    discarded it, so "daily at 9am EST" generated ``0 9 * * *`` and fired at
-    09:00 UTC. The scheduler evaluates crons in UTC, so we bake the conversion
-    here. Returns ``hour24`` unchanged when the token is absent, UTC, or
-    unrecognized (safe — preserves prior behavior).
-
-    Limitation: a fixed-hour cron baked from the current offset drifts by one
-    hour across a DST transition until the schedule is re-created. True
-    DST-stable firing requires a timezone-aware scheduler (deferred).
-    """
-    if not tz_token:
-        return hour24
-    zone_name = _TZ_ABBREV.get(tz_token.strip().upper())
-    if zone_name is None:
-        zone_name = tz_token  # maybe a full IANA name, e.g. "America/New_York"
-    if zone_name == "UTC":
-        return hour24
-    try:
-        tz = ZoneInfo(zone_name)
-    except (ZoneInfoNotFoundError, ValueError, ModuleNotFoundError):
-        logger.warning(
-            "Unrecognized timezone %r in schedule; treating hour as UTC", tz_token
-        )
-        return hour24
-    local_dt = datetime.now(tz).replace(
-        hour=hour24, minute=0, second=0, microsecond=0
-    )
-    return local_dt.astimezone(UTC).hour
-
-# ---------------------------------------------------------------------------
-# Regex patterns
-# ---------------------------------------------------------------------------
 
 # Relative time: "in N hours/minutes/days/weeks"
 _RELATIVE_RE = re.compile(
@@ -80,20 +41,6 @@ _UNIT_SECONDS = {
 # Simple interval: "N hours/minutes/days"
 _INTERVAL_RE = re.compile(
     r"^(\d+)\s+(minute|hour|day|week)s?$", re.IGNORECASE
-)
-
-# "daily at 8am", "daily at 9am EST", "daily at 2pm UTC"
-_DAILY_RE = re.compile(
-    r"daily\s+at\s+(\d{1,2})\s*(am|pm)(?:\s+([\w/]+))?", re.IGNORECASE
-)
-
-# "every monday at 10am", "every friday at 3pm EST"
-# Audit HD-5 (review follow-up): weekly schedules accept an optional timezone
-# token too (group 4), routed through _local_hour_to_utc like the daily path.
-_WEEKLY_RE = re.compile(
-    r"every\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
-    r"\s+at\s+(\d{1,2})\s*(am|pm)(?:\s+([\w/]+))?",
-    re.IGNORECASE,
 )
 
 _DOW_MAP = {
@@ -161,71 +108,128 @@ def parse_when(when: str) -> datetime:
 # ---------------------------------------------------------------------------
 
 
-def _to_24h(hour: int, ampm: str) -> int:
-    """Convert 12-hour time to 24-hour."""
-    ampm = ampm.lower()
-    if ampm == "am":
-        return 0 if hour == 12 else hour
-    else:  # pm
-        return hour if hour == 12 else hour + 12
+_TIME = re.compile(
+    r"(daily|weekdays|every\s+[\w ,]+?)\s+at\s+([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)?(?:\s+(\S+))?",
+    re.IGNORECASE,
+)
+_INVALID = "Cannot parse recurring schedule. Try 'daily at 14:45 UTC' or 'every Monday at 9:30am'."
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(_TZ_ABBREV.get(name.upper(), name))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise ValueError(_INVALID) from None
+
+
+def next_fire_text(when: datetime | None, owner_zone: str) -> str:
+    """A display preference never changes the scheduled instant or invalidates a successful create."""
+    if when is None:
+        return "N/A"
+    utc = when.astimezone(UTC)
+    text = f"{utc.isoformat()} UTC"
+    if owner_zone and owner_zone.upper() not in ("UTC", "GMT", "Z"):
+        try:
+            local = utc.astimezone(_zone(owner_zone))
+        except ValueError:
+            return text
+        text += f" ({local.isoformat()} {owner_zone})"
+    return text
+
+
+def _weekdays(words: str) -> str:
+    words = " ".join(words.lower().split())
+    if words in ("daily", "every day"):
+        return "*"
+    if words in ("weekdays", "every weekday"):
+        return "1-5"
+    names = re.split(r"\s*,\s*(?:and )?| and ", words.removeprefix("every "))
+    if any(name not in _DOW_MAP for name in names):
+        raise ValueError(_INVALID)
+    return ",".join(str(day) for day in sorted({_DOW_MAP[name] for name in names}))
+
+
+def _field(values: set[int], size: int) -> str:
+    if len(values) == size:
+        return "*"
+    if len(values) > 2 and max(values) - min(values) + 1 == len(values):
+        return f"{min(values)}-{max(values)}"
+    return ",".join(map(str, sorted(values)))
+
+
+def _utc_cron(fields: list[str], zone: str | None) -> str:
+    """Use today's fixed offset. Local firing time can drift by an hour when daylight saving changes."""
+    expr = " ".join(fields)
+    # Only numbers, operators and three-letter month or weekday names. Croniter also
+    # supports random times and special calendar rules that cannot simply be shifted.
+    if len(expr) > 200 or not all(re.fullmatch(r"(?:[0-9*/,-]|[a-zA-Z]{3})+", field) for field in fields):
+        raise ValueError(_INVALID)
+    try:
+        cron = croniter(expr, datetime.now(UTC))
+        cron.get_next(datetime)  # also reject impossible dates before staging a proposal
+    except (ValueError, OverflowError, KeyError):
+        raise ValueError(_INVALID) from None
+    if not zone:
+        return expr
+    offset = datetime.now(_zone(zone)).utcoffset() // timedelta(minutes=1)
+    if not offset:
+        return expr
+
+    mins, hours, dates, months, days = cron.expanded
+    # A single cron represents a Cartesian product. Refuse a shift that would add unintended runs.
+    times = {
+        divmod(h * 60 + m - offset, 1440)
+        for h in (range(24) if hours == ["*"] else hours)
+        for m in (range(60) if mins == ["*"] else mins)
+    }
+    shifts = {shift for shift, _ in times}
+    utc_hours = {minute // 60 for _, minute in times}
+    utc_mins = {minute % 60 for _, minute in times}
+    if len(utc_hours) * len(utc_mins) != len(times):
+        raise ValueError(_INVALID)
+    fields[0], fields[1] = _field(utc_mins, 60), _field(utc_hours, 24)
+    if shifts != {0}:
+        if len(shifts) > 1 and (dates, months, days) != (["*"], ["*"], ["*"]):
+            raise ValueError(_INVALID)
+        shift = min(shifts)
+        if dates != ["*"] or months != ["*"]:
+            # A month boundary can change which dates exist. Never guess the next calendar date.
+            if days != ["*"] or dates == ["*"] or not all(1 <= d <= 28 and 1 <= d + shift <= 28 for d in dates):
+                raise ValueError(_INVALID)
+            fields[2] = ",".join(str(d + shift) for d in dates)
+        if days != ["*"]:
+            fields[4] = _field({(day + shift) % 7 for day in days}, 7)
+    result = " ".join(fields)
+    if len(result) > 200:
+        raise ValueError(_INVALID)
+    return result
 
 
 def parse_every(every: str) -> tuple[int | None, str | None]:
-    """Parse a recurring schedule string.
-
-    Returns (interval_seconds, cron_expr) — one or both populated.
-
-    Supported formats:
-    - Simple intervals: "30 minutes" -> (1800, None)
-    - Daily patterns: "daily at 8am" -> (None, "0 8 * * *")
-    - Weekly patterns: "every monday at 10am" -> (None, "0 10 * * 1")
-
-    Raises:
-        ValueError: If the string cannot be parsed.
-    """
+    """Return a positive whole-minute interval or one five-field UTC cron."""
+    if not isinstance(every, str):
+        raise ValueError(_INVALID)
     every = every.strip()
+    if m := _INTERVAL_RE.fullmatch(every):
+        seconds = int(m[1]) * _UNIT_SECONDS[m[2].lower()]
+        if seconds <= 0:
+            raise ValueError("Interval must be positive. " + _INVALID)
+        return seconds, None
 
-    # Try weekly pattern first (more specific)
-    m = _WEEKLY_RE.match(every)
-    if m:
-        day_name = m.group(1).lower()
-        hour = int(m.group(2))
-        ampm = m.group(3)
-        tz_token = m.group(4)
-        # HD-5 (review follow-up): convert the wall-clock hour in the named tz
-        # to UTC, same as the daily path. The day-of-week is NOT shifted across
-        # midnight here — a tz offset that pushes the time past midnight would
-        # also move the weekday; this is an accepted v1 limitation (documented).
-        h24 = _local_hour_to_utc(_to_24h(hour, ampm), tz_token)
-        dow = _DOW_MAP[day_name]
-        cron = f"0 {h24} * * {dow}"
-        if not croniter.is_valid(cron):
-            raise ValueError(f"Generated invalid cron: {cron!r}")
-        return (None, cron)
+    if m := _TIME.fullmatch(every):
+        days, hour, minute, meridiem, zone = m.groups()
+        h, mins = int(hour), int(minute or 0)
+        if meridiem:
+            if not 1 <= h <= 12:
+                raise ValueError(_INVALID)
+            h = h % 12 + (12 if meridiem.lower() == "pm" else 0)
+        elif minute is None or h > 23:
+            raise ValueError(_INVALID)
+        if mins > 59:
+            raise ValueError(_INVALID)
+        return None, _utc_cron([str(mins), str(h), "*", "*", _weekdays(days)], zone)
 
-    # Try daily pattern
-    m = _DAILY_RE.match(every)
-    if m:
-        hour = int(m.group(1))
-        ampm = m.group(2)
-        tz_token = m.group(3)
-        # Audit HD-5: convert the wall-clock hour in the named timezone to UTC
-        # (the scheduler evaluates crons in UTC). Previously the tz token was
-        # discarded, so "daily at 9am EST" fired at 09:00 UTC.
-        h24 = _local_hour_to_utc(_to_24h(hour, ampm), tz_token)
-        cron = f"0 {h24} * * *"
-        if not croniter.is_valid(cron):
-            raise ValueError(f"Generated invalid cron: {cron!r}")
-        return (None, cron)
-
-    # Try simple interval: "30 minutes", "6 hours"
-    m = _INTERVAL_RE.match(every)
-    if m:
-        amount = int(m.group(1))
-        unit = m.group(2).lower()
-        if amount <= 0:
-            raise ValueError(f"Interval must be positive: {every!r}")
-        seconds = amount * _UNIT_SECONDS[unit]
-        return (seconds, None)
-
-    raise ValueError(f"Cannot parse recurring schedule: {every!r}")
+    parts = every.split()
+    if len(parts) not in (5, 6):
+        raise ValueError(_INVALID)
+    return None, _utc_cron(parts[:5], parts[5] if len(parts) == 6 else None)

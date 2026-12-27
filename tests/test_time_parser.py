@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nous.handlers.time_parser import parse_every, parse_when
+from nous.handlers.time_parser import next_fire_text, parse_every, parse_when
 
 
 # ---------------------------------------------------------------------------
@@ -247,10 +247,9 @@ class TestParseEveryDaily:
         hour = int(cron.split()[1])
         assert hour in (16, 17)  # PDT=UTC-7, PST=UTC-8
 
-    def test_daily_with_unknown_timezone_falls_back_to_utc(self) -> None:
-        """An unrecognized token is treated as UTC (safe, preserves behavior)."""
-        interval, cron = parse_every("daily at 9am ZZZ")
-        assert cron == "0 9 * * *"
+    def test_daily_with_unknown_timezone_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="Cannot parse"):
+            parse_every("daily at 9am ZZZ")
 
 
 # ---------------------------------------------------------------------------
@@ -350,3 +349,56 @@ class TestEdgeCases:
         """'IN 2 HOURS' works case-insensitively."""
         result = parse_when("IN 2 HOURS")
         assert result.tzinfo is not None
+
+
+@pytest.mark.parametrize(("text", "cron"), [
+    ("daily at 10:00 UTC", "0 10 * * *"),
+    ("daily at 12:00", "0 12 * * *"),
+    ("daily at 2:45pm", "45 14 * * *"),
+    ("daily at 21:20", "20 21 * * *"),
+    ("every friday at 10:00 UTC", "0 10 * * 5"),
+    ("every weekday at 21:20 UTC", "20 21 * * 1-5"),
+    ("weekdays at 8am UTC", "0 8 * * 1-5"),
+    ("every day at 12:30 AM", "30 0 * * *"),
+    ("every monday and thursday at 9:30", "30 9 * * 1,4"),
+    ("Every Monday, Wednesday, and Friday at 12:45 PM", "45 12 * * 1,3,5"),
+    ("0 15 * * *", "0 15 * * *"),
+    ("0 15 * * 6", "0 15 * * 6"),
+    ("0 8 * * 1-5", "0 8 * * 1-5"),
+    ("0 15 * * 6 UTC", "0 15 * * 6"),
+    ("*/10 8-10 * * MON-FRI", "*/10 8-10 * * MON-FRI"),
+    ("* * * * *", "* * * * *"),
+    ("* * * * * Asia/Kolkata", "* * * * *"),
+    ("every Monday at 00:10 Asia/Kolkata", "40 18 * * 0"),
+    ("every Saturday at 8:10pm Pacific/Honolulu", "10 6 * * 0"),
+    ("every Sunday at 1:30 Asia/Kathmandu", "45 19 * * 6"),
+    ("daily at 12pm Asia/Kolkata", "30 6 * * *"),
+    ("weekdays at 04:20 Asia/Kolkata", "50 22 * * 0-4"),
+    ("0 2 * * 1-5 Asia/Kolkata", "30 20 * * 0-4"),
+    ("0 20 * * SAT Pacific/Honolulu", "0 6 * * 0"),
+    ("0,30 10-11 * * * Asia/Dhaka", "0,30 4,5 * * *"),
+    ("0 0 15 * * Asia/Kolkata", "30 18 14 * *"),
+])
+def test_recurring_times(text, cron):
+    assert parse_every(text) == (None, cron)
+
+
+@pytest.mark.parametrize("text", [
+    "daily at 8am and 8pm", "daily at 8am UTC extra", "daily at 8am Nowhere/Unknown",
+    "every Friday at 10:00 ZZZ", "0 15 * * 6 ZZZ", "0 15 * * 6 UTC extra",
+    "every Monday and someday at 10:00", "every monday and at 08:00", "daily at 24:00",
+    "daily at 00:30pm", "daily at 13pm", "daily at 8:60", "daily at 8:1", "daily at 09",
+    "0 minutes", "30 minutes extra", "* * * * * *", "61 * * * *", "0 0 31 2 *", "R * * * *",
+    "0 0 L * * Asia/Kolkata", "0 0 * * L1 Asia/Kolkata",
+    "0 0 1 * * Asia/Kolkata", "0 1,12 * * 1 Asia/Kolkata", "0,45 3 * * * Asia/Kolkata",
+])
+def test_bad_or_ambiguous_recurrence_has_two_examples(text):
+    with pytest.raises(ValueError, match="daily at 14:45 UTC.*every Monday at 9:30am"):
+        parse_every(text)
+
+
+def test_display_zone_is_optional_and_cannot_hide_a_success():
+    when = datetime(2026, 7, 5, 22, 10, tzinfo=UTC)
+    for zone in ("", "UTC", "Bad/Zone"):
+        assert next_fire_text(when, zone) == "2026-07-05T22:10:00+00:00 UTC"
+    assert "2026-07-06T03:40:00+05:30 Asia/Kolkata" in next_fire_text(when, "Asia/Kolkata")

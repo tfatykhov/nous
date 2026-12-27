@@ -4624,7 +4624,7 @@ def create_subtask_tools(
                     settings,
                 )
 
-            from nous.handlers.time_parser import parse_every, parse_when
+            from nous.handlers.time_parser import next_fire_text, parse_every, parse_when
 
             # F101: validated by ScheduleManager.create (a ValueError names the bad one).
             policies = {
@@ -4664,7 +4664,7 @@ def create_subtask_tools(
                     **intentions.intention_kwargs(spec),
                 )
 
-            next_fire = schedule.next_fire_at.isoformat() if schedule.next_fire_at else "N/A"
+            next_fire = next_fire_text(schedule.next_fire_at, getattr(settings, "goals_timezone", ""))
             return {
                 "content": [
                     {
@@ -5101,7 +5101,12 @@ _SCHEDULE_TASK_SCHEMA: dict[str, Any] = {
         },
         "every": {
             "type": "string",
-            "description": "Recurring pattern: 'daily at 8am', '30 minutes', 'every monday at 10am'",
+            "description": (
+                "Positive whole minutes, hours, days or weeks (e.g. '30 minutes'), or daily, every day, "
+                "weekdays, every weekday or named days at one time (e.g. 'daily at 2:45pm', "
+                "'every Monday and Thursday at 21:20'), or five-field cron ('0 8 * * 1-5'). "
+                "Times and cron default to UTC. Append a zone such as ET or Asia/Kolkata for a fixed UTC conversion."
+            ),
         },
         "notify": {
             "type": "boolean",

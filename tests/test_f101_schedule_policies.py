@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
@@ -569,6 +570,15 @@ async def test_schedule_task_stores_the_policies(heart, settings):
         "enqueue_missed_with_cap",
         2,
     )
+
+
+async def test_schedule_result_repeats_utc_and_configured_local_time(heart, settings):
+    settings.goals_timezone = "Asia/Kolkata"
+    result = await _tools(heart, settings)["schedule_task"](task="Check the report", every="weekdays at 21:20")
+    [saved] = await heart.schedules.list()
+    assert saved.cron_expr == "20 21 * * 1-5"
+    assert f"{saved.next_fire_at.astimezone(UTC).isoformat()} UTC" in _text(result)
+    assert f"{saved.next_fire_at.astimezone(ZoneInfo('Asia/Kolkata')).isoformat()} Asia/Kolkata" in _text(result)
 
 
 async def test_schedule_task_defaults_the_policies(heart, settings):
