@@ -354,6 +354,7 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "original context"),
     ("nous/llm/router.py", "Router.route", "client.call"): (1, "the selected request or its grouped fallback"),
     ("nous/llm/router.py", "Router.stream", "self.claude.stream"): (1, "stream passthrough with original context"),
+    ("nous/llm/router.py", "Router._goal_stream", "self.claude.stream"): (1, "same passthrough after the goal check"),
     ("nous/llm/router.py", "Router.call_streaming_aggregated", "self.claude.call_streaming_aggregated"): (
         1, "aggregated passthrough with original context"
     ),

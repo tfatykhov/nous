@@ -31,7 +31,10 @@ RULES = (
     "Nous checks its tools against your approval. For programs, rules about sending, publishing, buying, deleting, "
     "merging and changing Nous are instructions except where the system account prevents the action."
 )
-KEYS = "Only chosen keys are passed in, but programs can read other files owned by the command user."
+KEYS = (
+    "Only chosen keys are passed in, but programs can read other files owned by the command user and the files Nous, "
+    "this goal and other goals keep in the workspace, also from private work."
+)
 MONEY = "For programs the dollar limit is an instruction. Use a separate key with a limit at the provider."
 MEMORY = "Programs of this goal can then read your memories and also use the internet."
 PROVIDERS = "Nous checks its own model calls. For programs the company list is an instruction."

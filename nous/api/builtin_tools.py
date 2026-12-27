@@ -35,7 +35,7 @@ from nous.cancel_provenance import describe_job_cancellation, parse_runner_call,
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
-from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders, team_mode
+from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
 from nous.utils import agent_command_env, command_start, command_user, kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -754,12 +754,12 @@ def _open_parent_beneath(root: Path, target: Path, *, create: bool) -> int:
                 if not create:
                     raise _ParentMissing(part) from None
                 try:
-                    os.mkdir(part, team_mode(parts[: depth + 1], directory=True), dir_fd=fd)
+                    os.mkdir(part, dir_fd=fd)
                     made = True
                 except FileExistsError:
                     pass
                 nxt = os.open(part, dir_flags, dir_fd=fd)
-            if made and depth == 0 and team_mode(parts[:1], directory=True) == 0o777:
+            if made and depth == 0:
                 _hand_over(nxt)
             os.close(fd)
             fd = nxt
@@ -892,7 +892,7 @@ def atomic_replace_bytes(
             fd: int | None = os.open(
                 tmp,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW,
-                team_mode(target.relative_to(root).parts, directory=False) if mode is None else 0o600,
+                0o666 if mode is None else 0o600,
                 dir_fd=dfd,
             )
             try:
@@ -1089,8 +1089,7 @@ def _write_text_in_place(target: Path, content: str, root: Path) -> None:
                     except FileNotFoundError:
                         pass
                     try:
-                        mode = team_mode(target.relative_to(root).parts, directory=False)
-                        fd = os.open(name, flags | os.O_EXCL, mode, dir_fd=dfd)
+                        fd = os.open(name, flags | os.O_EXCL, 0o666, dir_fd=dfd)
                     except FileExistsError:  # made by another writer in between
                         return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
                     if target.parent == root:

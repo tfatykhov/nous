@@ -334,6 +334,7 @@ AUTONOMY_ROUTE_SET = {
     ("DELETE", "/autonomy/settings/{key}"),
 }
 GOAL_ROUTE_SET = {
+    ("POST", "/goals/telegram-choice"),
     ("POST", "/goals/telegram-intake"),
     ("GET", "/goals"),
     ("GET", "/goals/options"),
@@ -641,7 +642,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         for method in route.methods - {"HEAD"}
     }
     assert chat_guarded == CHAT_ROUTE_SET
-    assert len(GOAL_ROUTE_SET) == 33
+    assert len(GOAL_ROUTE_SET) == 34
     assert len(AUTONOMY_ROUTE_SET) == 17
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2

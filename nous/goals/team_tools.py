@@ -2086,9 +2086,7 @@ class TeamTools:
                 # its copy left in inputs/.
                 root_id = self._ref.root_id
                 copies = [*files, *(file for _n, file in handed)]
-                await asyncio.to_thread(
-                    team_task.write_copies, root_id, task.n, copies, settings.workspace_dir, private=not asked.out,
-                )
+                await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
                     return await self._waiting(s, row, goal, asked, task, pending) + dropped
                 if asked.artifact_paths and not asked.artifacts:

@@ -273,29 +273,6 @@ def test_server_refusals_follow_command_setting():
             assert ("does not allow" in message) is not on
 
 
-async def test_private_folders_and_lead_notes_are_closed_to_server_programs(tmp_path):
-    from uuid import uuid4
-
-    from nous import team_task
-    from nous.api.builtin_tools import write_file_tool
-
-    root = uuid4()
-    private = team_task.task_folder(root, 1)
-    online = team_task.task_folder(root, 2)
-    session = team_task.session_folder(root)
-    shared = team_task.shared_folder(root, "private")
-    team_task.write_copies(root, 1, [team_task.InputFile(b"notes")], str(tmp_path))
-    team_task.write_copies(root, 2, [], str(tmp_path), private=False)
-    for folder in (private, session, shared):
-        await write_file_tool(folder.path + "/note", "notes", _workspace_dir=str(tmp_path), _folder=folder)
-        assert (tmp_path / folder.path / "note").read_text() == "notes"
-    for folder in (private, shared):
-        assert (tmp_path / folder.path).stat().st_mode & 0o777 == 0o700
-    assert (tmp_path / session.path / "note").stat().st_mode & 0o077 == 0
-    assert (tmp_path / session.path).stat().st_mode & 0o066 == 0
-    assert (tmp_path / online.path).stat().st_mode & 0o050 == 0o050
-
-
 @pytest.mark.postgres_only
 async def test_chat_draft_on_goal_page_uses_reviewed_settings_and_old_contained_update(db, released, tmp_path):
     from test_goal_chat_drafts import PLAN, chat
