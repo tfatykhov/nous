@@ -250,6 +250,9 @@ class CapEvidence:
     calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
     text: str = ""
     stopped_at: int | None = None
+    plain_answer: str = ""
+    corrections_seen: int = 0
+    corrections: list[str] = field(default_factory=list)
     box_inputs: set[str] = field(default_factory=set)
 
     def collect(self, results: Sequence[Any]) -> None:
@@ -1142,6 +1145,8 @@ class CheckedTask:
     handed: tuple[tuple[int, str], ...] = ()  # (task, digest) of what each task it waited for handed on, in order
     attachments: tuple[str, ...] = ()  # the paths of its goal's attachments, as the goal lists them
     purpose: str = "build"
+    page: str = ""
+    missing_keys: tuple[str, ...] = ()
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -1488,6 +1493,12 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         closed=settings.team_closed_folders,
         attachments=record.attachments,
     )
+    if _metadata(subtask).get("reduced_allowance"):
+        block += f"\nReduced allowance: {task.cap:,} tokens including inputs. Record progress before it runs out."
+    block += record.page
+    if record.missing_keys:
+        block += "\n\nMissing keys: " + ", ".join(record.missing_keys)
+        block += ". Other commands can run. Keys reload on each command."
     if record.relay is not None:
         relay = await current_relay(record.relay)
         block += (

@@ -19,6 +19,7 @@ writes starts it. A yes that came when it could not start leaves the task to be 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -33,7 +34,7 @@ from typing import Any
 from sqlalchemy import Text, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous import team_task, worker_options
+from nous import team_handoff, team_task, worker_options
 from nous.api.execution_context import OutsideMark
 from nous.api.tool_classes import (
     BOX_TOOLS,
@@ -49,7 +50,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import review, review_flow, review_runs, spend
+from nous.goals import commands, review, review_flow, review_runs, server_work, spend
 from nous.goals.store import FinishMoved, GoalStore, format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -59,6 +60,7 @@ from nous.goals.team_work import (
     WAITING,
     TaskView,
     check_artifact_sources,
+    shares,
     skill_lines,
     task_files,
     task_text,
@@ -68,11 +70,12 @@ from nous.goals.team_work import (
 )
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused, delivery_step_ids
 from nous.heart.censor_actions import CENSOR_REJECTION, gate_subtask_task
-from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
+from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull, corrections, queue_correction
 from nous.judge import brief_judge, instructions
 from nous.storage.database import Database
 from nous.storage.models import (
     Goal,
+    GoalJournal,
     GoalReview,
     GoalReviewCycle,
     GoalSession,
@@ -189,7 +192,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "name": "task_assign",
     "description": (
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
-        "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
+        "Answer a question with continues and your answer in the brief. It receives the prior report on the same side. "
+        "Put what the member needs in the brief, "
         "and nothing else. Give the member a type from team_status, or its tools, and a role it lists (persona) when "
         "one fits the work. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
@@ -283,6 +287,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
                 "code, and the service decodes it from base64.",
             },
+            "resume": {
+                "type": "integer", "minimum": 1,
+                "description": "Use alone to give a task that reached its cap another allowance on the same work.",
+            },
             "continues": {
                 "type": "integer",
                 "description": "Redo or follow up task N. Omit after or use null to inherit its inputs. A failed "
@@ -319,7 +327,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "description": f"With task: why a detail is needed, at most {JUSTIFY_MAX}. The check reads it.",
             },
         },
-        "required": ["title", "brief", "done_when"],
+        "required": [],
     },
 }
 TEAM_STATUS_SCHEMA: dict[str, Any] = {
@@ -453,6 +461,7 @@ class Asked:
     continues: int | None
     retry: int | None
     justify: str | None
+    resume_run: uuid.UUID | None = None
     redo_of: tuple[str, int] | None = None  # original verb and number, stable as the chain grows
     tokens: Mapping[str, str] = field(default_factory=dict)
     guidance: str = ""
@@ -468,6 +477,7 @@ class Asked:
     token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type, difficulty or escalated: where ``model`` came from
+    help_id: uuid.UUID | None = None
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
 
     @property
@@ -490,6 +500,8 @@ class Numbers:
     left: int
     needed: int
     goal_left: int
+    day_left: int
+    review: int
     open_members: tuple[str, ...]
     tasks: int
     pending: int
@@ -806,12 +818,20 @@ def _describe(match: re.Match[str] | None, text: str) -> str:
     return f"{after}a {len(value)}-character value ({kind})"
 
 
-def secret_found(text: str) -> str | None:
+def secret_found(text: str, *, locate: bool = False) -> str | None:
     """What a team's text holds that looks like a password or a key, told safely (``_describe``): None for nothing.
     The first stretch ``_not_a_secret`` does not let through."""
     for match in secret_matches(text):
         if not _not_a_secret(match, text):
-            return _describe(match, text)
+            description = _describe(match, text)
+            if locate and match is not None:
+                offset = match.end(1) if match.re.groups else match.start()
+                while offset < len(text) and text[offset] in " :=\t":
+                    offset += 1
+                line = text.count("\n", 0, offset) + 1
+                words = re.findall(r"\S+", text[text.rfind("\n", 0, offset) + 1:offset + 1])
+                description += f" at line {line}, word {len(words)}"
+            return description
     return None
 
 
@@ -861,7 +881,45 @@ def _artifact_items(asked: Asked) -> list[dict[str, Any]]:
     return [{"kind": "artifact", "path": path} for path in asked.artifact_paths]
 
 
-async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> tuple[int, int]:
+class _NextSession(_Refused):
+    """A valid assignment would have too little room to do useful work."""
+
+
+class _NextDay(_NextSession):
+    """The daily allowance must reset before the task can run."""
+
+
+class _TotalShort(_Refused):
+    """Only a change to the total or the assignment can make this fit."""
+
+
+def review_reserve(settings: Any, goal: Goal) -> int:
+    if not review_flow.enabled(settings):
+        return 0
+    # One reviewer and one critic. On small sessions keep at least half for building.
+    share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
+    useful = max(20_000, (goal.task_token_cap + 1) // 2)
+    return min(
+        2 * review_runs.review_task_cap(goal, settings),
+        max(0, goal.session_budget - share) // 2,
+        goal.day_budget // 2,
+        max(0, goal.day_budget - useful),
+    )
+
+
+GUIDED = "\n\n"  # between a correction and the guidance a rule adds to it
+
+
+def _queued(text: str, queued: list[str]) -> bool:
+    return any(item == text or item.startswith(text + GUIDED) for item in queued)
+
+
+def _day_room(goal: Goal, day_left: int, reserve: int) -> int:
+    """A day smaller than a session is for building: a review short of the day goes on by itself on the next one."""
+    return day_left - (reserve if goal.day_budget >= goal.session_budget else 0)
+
+
+async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> tuple[int, int, int]:
     now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
     spent = (await spend.session_spent(s, goal.agent_id, [row.root_id])).get(row.root_id, 0)
     reserved = sum(v.reserved(now) for v in views)
@@ -873,10 +931,12 @@ async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[Ta
         ).where(TeamCheck.agent_id == goal.agent_id, TeamCheck.session_id == row.id)
     )
     share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
-    total, _today = await spend.goal_spent(s, goal.agent_id, goal.id)
+    total, today = await spend.goal_spent(s, goal.agent_id, goal.id, now=now)
+    unsettled = max(0, spent - int(row.spent or 0)) + reserved + int(checks or 0)
     return (
         int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
-        int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
+        int(goal.total_budget) - total - unsettled,
+        int(goal.day_budget) - today - unsettled,
     )
 
 
@@ -917,13 +977,13 @@ async def extend_task(
         )
         if task is None or task.token_cap != stamp.cap or (task.extended_to or task.token_cap) != current:
             return None
-        left, goal_left = await _budgets(s, row, goal, views)
+        room = min(await _budgets(s, row, goal, views))
         step = round(stamp.cap * settings.team_task_extension_pct / 100)
         new = current + step
         if (
             settings.team_task_extension_mode != "auto"
             or step <= 0
-            or step > min(left, goal_left)
+            or step > room - (review_reserve(settings, goal) if task.purpose == "build" else 0)
             or new > min(2_000_000, goal.task_token_cap * settings.team_task_cap_ceiling_x)
         ):
             return None
@@ -970,6 +1030,8 @@ class TeamTools:
         self._arrival_n = arrival_n
         self._deadline = deadline
         self._client = client
+        self.dispatcher = None
+        self.help_key = None
         self._outside = outside if outside is not None else OutsideMark()
         self._clock = clock
         self._parent_id = parent  # of a start outside a turn: the intention that asked for it
@@ -990,6 +1052,70 @@ class TeamTools:
 
     # ---- task_assign -------------------------------------------------------------------------------------------
 
+    async def ask_nous(self, **kwargs: Any) -> tuple[str, bool]:
+        from nous.goals import assistance
+
+        try:
+            return await assistance.ask(self, kwargs)
+        except Exception as exc:
+            logger.warning("Goal consultation failed (%s)", type(exc).__name__)
+            return "Nous could not check this step. Continue independent work.", True
+
+    async def correct(self, number: int, text: str) -> str:
+        """Check the amendment as part of the brief. Bind delivery to this run, never to a replacement."""
+        if type(number) is not int or not 0 < number <= 10000 or not text or len(text) > 500:
+            raise _Refused("Give one task number and a correction up to 500 characters")
+        if found := secret_found(text):
+            raise _Refused(f"Remove a possible key from the correction ({found})")
+        async with self._db.session() as s:
+            task = await self._task(s, number)
+            if task is None or task.purpose == "review" or task.run_id is None or task.dropped_at:
+                raise _Refused("Choose a running member task in this session")
+            goal = await s.get(Goal, task.goal_id)
+            run = await s.get(Subtask, task.run_id)
+            if not run or run.status not in ("pending", "running"):
+                raise _Refused("The task has ended. Use continues to give the answer")
+            previous = corrections(run)
+            if _queued(text, previous):
+                return f"Already queued for task {number}."
+            if len(previous) >= 4:
+                raise _Refused("This run already has four corrections")
+            run_id, original = task.run_id, task.text_hash
+            known = (run.metadata_ or {}).get(team_task.GUIDANCE_KEY)
+        try:
+            asked = await self._stood(task)
+            amended = replace(asked, brief="\n".join([asked.brief, *previous, text]), approved=False)
+            amended = await self._gated(amended)
+            if amended.out:
+                digest = "correction:" + self._digest(goal, amended, [])
+                verdict = await self._checked(goal, amended, (), digest, 1)
+                if verdict and verdict.blocks:
+                    raise _Refused("The online check refused this correction. Remove private or unnecessary details")
+        except _REFUSALS as exc:
+            raise _Refused(_why_refused(exc)) from exc
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            _runs(row, goal)
+            task = await self._task(s, number)
+            run = await s.get(Subtask, run_id, with_for_update=True)
+            if (not task or task.run_id != run_id or task.text_hash != original or task.dropped_at or not run
+                    or run.agent_id != self._agent_id or run.status not in ("pending", "running")):
+                raise _Refused("The task changed or ended. Check team_status")
+            pending = corrections(run)
+            if _queued(text, pending):
+                return f"Already queued for task {number}."
+            # Guidance of a rule that the run was not given at its start goes with the correction that brought it.
+            fresh = amended.guidance if amended.guidance != known else ""
+            if not queue_correction(run, previous, f"{text}{GUIDED}{fresh}" if fresh else text):
+                raise _Refused("The brief changed. Check the latest correction first")
+            s.add(TeamMessage(
+                agent_id=self._agent_id, goal_id=goal.id, session_id=row.id, task_id=task.id,
+                at=func.clock_timestamp(), sender="Coordinator", recipient=task.member, kind="note",
+                body=redact_output(text), source_key=f"correction:{run.id}:{hashlib.sha256(text.encode()).hexdigest()}",
+            ))
+            await s.commit()
+        return f"Queued for task {number} if it makes another call."
+
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
         if "review" in kwargs:  # a review is the harness's, never a builder's; before the hooks below
             return "Error: task_assign has no argument named review. Nothing was started.", True
@@ -1009,11 +1135,92 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
+        if "resume" in kwargs:
+            n = _number(kwargs, "resume")
+            if not n or len(kwargs) != 1:
+                raise _Refused("give only resume with the number of the partly done task")
+            async with self._db.session() as s:
+                task = await self._task(s, n)
+                if not task or not task.run_id or task.help_id or task.purpose == "review":
+                    raise _Refused(f"task {n} cannot be resumed here")
+                run = await s.get(Subtask, task.run_id)
+                if run and (run.metadata_ or {}).get("resume_key") == self._key:
+                    return self._say_repeated(task, n, True)
+            try:
+                goal, asked, files = await self._judged(task, resume_run=task.run_id)
+                return await self._start(goal, await self._gated(asked), files, task.text_hash, checked=False)
+            except (_NextSession, _TotalShort) as short:
+                return await self._plan_next(task, short)
         asked = await self._asked(kwargs)
         if isinstance(asked, str):  # the answer to a replay
             return asked
-        answer = await self._assigned(asked)
+        try:
+            answer = await self._assigned(asked)
+        except _NextSession as short:
+            return await self._plan_next(asked, short)
         return f"{answer}\n{asked.note}" if asked.note else answer
+
+    async def _plan_next(self, work: Asked | TeamTask, short: _Refused) -> str:
+        # Session-local numbers and grants cannot be replayed as authority in a new session.
+        # Keep the plan as data. Each assignment still goes through the full set of checks.
+        resume = isinstance(work, TeamTask)
+        marker = f"next-task:{self._key}" + (f":resume:{work.n}" if resume else "")
+        daily = isinstance(short, _NextDay)
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            _runs(row, goal)
+            if await s.scalar(select(GoalJournal.seq).where(
+                GoalJournal.agent_id == goal.agent_id, GoalJournal.goal_id == goal.id,
+                GoalJournal.session_n == row.n, GoalJournal.evidence.contains([marker]),
+            )):
+                return "Already planned for next session. No run started."
+            plan = [work]
+            location = ""
+            if resume:
+                views = await tasks_of(s, self._agent_id, row.id)
+                source = next((v for v in views if v.task.id == work.id), None)
+                if (not source or not source.partial_cap or source.task.run_id != work.run_id
+                        or source.run.status != "completed" or review_flow.dropped(source.task)):
+                    raise _Refused(f"task {work.n} is no longer paused at its cap")
+                now = await s.scalar(select(func.clock_timestamp()))
+                plan = [source.task]
+                affected = {work.n}
+                # Tasks are ordered by number and can depend only on earlier tasks.
+                for view in views:
+                    task = view.task
+                    if task.not_started == WAITING and affected.intersection(task.after):
+                        task.not_started = DROPPED
+                        affected.add(task.n)
+                        plan.append(task)
+                for task in plan:
+                    task.dropped_at = task.updated_at = now
+                    task.dropped_why = f"Cannot resume task {work.n}: {short}. Planned for next session."
+                if review_flow.enabled(self._settings):
+                    cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
+                    if cycle and any(t.purpose == "build" and t.cycle_n == cycle.n for t in plan):
+                        await review_flow.bump_rev(s, cycle, now)
+                folder = team_task.task_folder(row.root_id, work.n).path
+                location = f"Continue from {folder}/ and the report of run {work.run_id} (task {work.n}).\n"
+            for index, task in enumerate(plan):
+                evidence = [marker]
+                if daily:
+                    evidence.append("wait-for-day")
+                title = "First task next session" if not index else f"After {task.after} of session {row.n}"
+                self._store.add_journal_row(
+                    s, goal.id, "progress",
+                    f"{title}: {task.title}. {task.brief[:1800]}\n"
+                    f"{location if not index else ''}Done when: {task.done_when[:600]}",
+                    actor="chain", session_n=row.n, evidence=evidence,
+                )
+            await s.commit()
+        if not resume:
+            self._position += 1
+        reason = f"Cannot resume task {work.n}. Ended {len(plan) - 1} dependent waits. " if resume else ""
+        when = " after the UTC day resets" if daily else ""
+        return (
+            f"{reason}{short}. Planned first next session{when}. No run started. "
+            "End this session after outstanding work."
+        )
 
     async def _assigned(self, asked: Asked) -> str:
         async with self._db.session() as s:
@@ -1047,7 +1254,78 @@ class TeamTools:
             return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
-    async def _asked(self, kwargs: dict[str, Any]) -> Asked | str:
+    async def _form(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Collect independent argument errors before any check spends money or starts work."""
+        problems = []
+        try:
+            args = dict(await self._typed(kwargs))
+        except _REFUSALS as exc:
+            args = dict(kwargs)
+            problems.append(_why_refused(exc))
+        for key, limit in (("brief", BRIEF_MAX), ("title", TITLE_MAX), ("done_when", DONE_WHEN_MAX),
+                           ("justify", JUSTIFY_MAX), ("member", 30)):
+            if key == "title" and args.get(key) is None:
+                brief = args.get("brief")
+                if isinstance(brief, str):
+                    args[key] = " ".join(args["brief"].split())[:TITLE_MAX]
+                continue
+            if key in ("justify", "member") and args.get(key) is None:
+                continue
+            if key == "member" and isinstance(args[key], str) and not args[key].strip():
+                args.pop(key)
+                continue
+            try:
+                args[key] = _member(args) if key == "member" else _text(args, key, limit, line=key == "title")
+                if found := secret_found(args[key], locate=True):
+                    problems.append(
+                        f"{key} holds what looks like a password or a key; a task is never given one. "
+                        f"It holds {found}. Name a variable as $NAME, never its value; give a provider job by "
+                        "its handle from team_status"
+                    )
+            except _Refused as exc:
+                problems.append(str(exc))
+        for key in ("task", "continues"):
+            try:
+                _number(args, key)
+            except _Refused as exc:
+                problems.append(str(exc))
+        after = [] if args.get("after") is None else args["after"]
+        if (not isinstance(after, list) or not all(type(n) is int for n in after)
+                or len(after) > AFTER_MAX or len(set(after)) != len(after)):
+            problems.append(f"after must be a list of at most {AFTER_MAX} different task numbers")
+        if after and args.get("task") is not None:
+            problems.append("after is for a new task: a task tried again waits on what it waited on before")
+        for key in ("inputs", "artifacts"):
+            paths = args.get(key, [])
+            if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+                problems.append(f"{key} must be a list of file paths")
+            elif key == "artifacts" and (len(paths) > team_task.ARTIFACTS_MAX or len(set(paths)) != len(paths)):
+                problems.append(f"give at most {team_task.ARTIFACTS_MAX} distinct artifacts to a member")
+        if not isinstance(args.get("purpose", "build"), str) or args.get("purpose", "build") not in PURPOSES:
+            problems.append("purpose is build or delivery")
+        if args.get("model") is not None and not isinstance(args["model"], str):
+            problems.append("model must be a model id")
+        if args.get("difficulty") is not None and (
+            not isinstance(args["difficulty"], str) or args["difficulty"] not in worker_options.DIFFICULTIES
+        ):
+            problems.append(DIFFICULTY_MISSING)
+        if args.get("persona") is not None and not isinstance(args["persona"], str):
+            problems.append("persona must be the name of a role")
+        if problems:
+            names = args.get("tools")
+            if isinstance(names, str):
+                names = [names]
+            if not args.get("type"):
+                try:
+                    worker_options.resolve_tools(names, self._settings.worker_tool_sets, box=True)
+                except worker_options.WorkerOptionsError as exc:
+                    problems.append(_why_refused(exc))
+            raise _Refused(". ".join(problems))
+        return args
+
+    async def _asked(
+        self, kwargs: dict[str, Any], *, helper_service: str = "", once: str | None = None,
+    ) -> Asked | str:
         """The call checked, or the answer to it when it is a replay of this step. The checks of the call itself come
         first, as a refused call takes no key; then the replay; then the rules of the model, which the owner may have
         changed since the call was first made."""
@@ -1056,42 +1334,36 @@ class TeamTools:
             raise _Refused(worker_options.off_reason())
         model_named = kwargs.get("model") or None  # before the type fills it in
         type_named = kwargs.get("type")
-        kwargs = await self._typed(kwargs)
-        title = _text(kwargs, "title", TITLE_MAX, line=True)
-        brief = _text(kwargs, "brief", BRIEF_MAX)
-        done_when = _text(kwargs, "done_when", DONE_WHEN_MAX)
-        retry, continues = _number(kwargs, "task"), _number(kwargs, "continues")
-        justify = None
-        if kwargs.get("justify") is not None:
-            justify = _text(kwargs, "justify", JUSTIFY_MAX)
-        after = kwargs.get("after") or []
-        if (
-            not isinstance(after, list)
-            or not all(type(n) is int for n in after)
-            or len(after) > AFTER_MAX
-            or len(set(after)) != len(after)
-        ):
-            raise _Refused(f"after must be a list of at most {AFTER_MAX} different task numbers")
-        if after and retry is not None:
-            raise _Refused("after is for a new task: a task tried again waits on what it waited on before")
+        kwargs = await self._form(kwargs)
+        title, brief, done_when = kwargs["title"], kwargs["brief"], kwargs["done_when"]
+        retry, continues = kwargs.get("task"), kwargs.get("continues")
+        justify, after = kwargs.get("justify"), kwargs.get("after", [])
         asked_for = kwargs.get("tools")
         if isinstance(asked_for, str):  # one name or set
             asked_for = [asked_for]
         named = asked_for if isinstance(asked_for, list) else []
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
-        if later is not None:
+        server = type_named == "Server"
+        if later is not None and not server:
             raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
         connected = sorted({name for name in named if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)})
+        if helper_service and server:
+            if not helper_service.startswith(MCP_TOOL_PREFIX) or "-svc__" in helper_service:
+                raise _Refused("A Server helper takes one approved connected service.")
+            connected = [helper_service]
         if "relay" in kwargs or any("-svc__" in name for name in connected):
             async with self._db.session() as s:
                 if await s.scalar(select(Goal.sandbox_net).where(Goal.id == self._ref.goal_id)) == "off":
                     raise _Refused(sandbox.OFFLINE)
         rest: Any = [name for name in named if name not in connected] if connected else asked_for
         tools: tuple[str, ...] = ()
-        if rest or not connected:
+        if server:
+            tools = server_work.TOOLS
+        elif rest or not connected:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
-            await self._tools_allowed(tools)
-        tokens = await self._connected(connected, tools) if connected else {}
+            if once != "browser" or tools != (BROWSER_TOOL,):
+                await self._tools_allowed(tools)
+        tokens = await self._connected(connected, () if helper_service else tools, once=once) if connected else {}
         # Every member reads skills, whatever its list (a saved type's too); its class reads nothing private.
         tools = tuple(sorted({*tools, *connected, READ_SKILL}))
         relay = None
@@ -1121,36 +1393,31 @@ class TeamTools:
                 ):
                     raise _Refused("this job is unavailable for the goal and relay revision")
         side = side_of(tools)
-        if isinstance(kwargs.get("member"), str) and not kwargs["member"].strip():
-            kwargs = {key: value for key, value in kwargs.items() if key != "member"}
         if kwargs.get("member") is None:
             label = kwargs["type"].capitalize() if isinstance(kwargs.get("type"), str) else "Member"
             kwargs = {**kwargs, "member": await self._next_member(label, retry, side, continues)}
         member = _member(kwargs)
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
-        note = f"Note: the brief names {', '.join(missing)}, which this member was not given." if missing else ""
-        inputs = kwargs.get("inputs") or []
-        if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
-            raise _Refused("inputs must be a list of file paths")
-        artifacts = kwargs.get("artifacts", [])
-        if not isinstance(artifacts, list) or not all(isinstance(path, str) for path in artifacts):
-            raise _Refused("artifacts must be a list of file paths")
+        note = ""
+        # A type or set is a fixed choice. Add only ordinary, task-local tools to explicit lists.
+        if not type_named and not connected and not any(name.startswith("set:") for name in named):
+            add = sorted({"write_file", "read_goal_file", "cache_retrieve"}.intersection(missing, TEAM_TOOLS))
+            if add:
+                repaired = worker_options.resolve_tools([*tools, *add], settings.worker_tool_sets, box=True)
+                await self._tools_allowed(repaired)
+                if side_of(repaired) == side:
+                    tools = repaired
+                    missing = sorted(set(missing) - set(add))
+                    note = f"Added {', '.join(add)} named in the brief."
+        if missing:
+            note = f"{note} Note: the brief names {', '.join(missing)}, which this member was not given.".strip()
+        inputs, artifacts = kwargs.get("inputs", []), kwargs.get("artifacts", [])
         if artifacts and not connected:
             raise _Refused("only a member with a granted connected service can receive artifacts")
-        if len(artifacts) > team_task.ARTIFACTS_MAX or len(set(artifacts)) != len(artifacts):
-            raise _Refused(f"give at most {team_task.ARTIFACTS_MAX} distinct artifacts to a member")
         model, difficulty = kwargs.get("model") or None, kwargs.get("difficulty")
         purpose = kwargs.get("purpose", "build")
-        if purpose not in PURPOSES:
-            raise _Refused("purpose is build or delivery")
-        if model is not None and not isinstance(model, str):
-            raise _Refused("model must be a model id")
-        if difficulty is not None and difficulty not in worker_options.DIFFICULTIES:
-            raise _Refused(DIFFICULTY_MISSING)
         persona = None
-        if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
-            raise _Refused("persona must be the name of a role")
         name = (kwargs.get("persona") or "").strip()
         if _seat(name) == review_runs.SKILL:
             raise _Refused(f"{review_runs.SKILL} is the review's own role. {REVIEW_ONLY}")
@@ -1245,6 +1512,10 @@ class TeamTools:
             raise _Refused(REVIEW_ONLY)
         if kwargs.get("tools") is not None:
             raise _Refused("give a member a type or tools, not both")
+        if kwargs["type"] == "Server":
+            if kwargs.get("persona"):
+                raise _Refused("Server has a fixed role.")
+            return {**kwargs, "tools": list(server_work.TOOLS)}
         name, types = kwargs["type"], worker_options.member_types(self._settings)
         member_type = types.get(name) if isinstance(name, str) else None
         if member_type is None:
@@ -1277,7 +1548,9 @@ class TeamTools:
         }
         return next(f"{label} {k}" for k in range(1, len(busy) + 2) if _seat(f"{label} {k}") not in busy)
 
-    async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
+    async def _connected(
+        self, names: Sequence[str], tools: tuple[str, ...], *, once: str | None = None,
+    ) -> dict[str, str]:
         """Which server each of ``names``, tools of a connected service, is. Raises unless the owner allowed each to the
         goal and it can be used now, they are of one server, and nothing but ``CONNECTED_WITH`` stands beside them."""
         from nous.goals.grants import identity_token
@@ -1294,6 +1567,15 @@ class TeamTools:
                 f"{', '.join(beside)}. Give that, and the web, to another member"
             )
         granted, usable = await self._granted()
+        if once and len(names) == 1:
+            from nous.goals.grants import offered_now
+
+            identity = mcp_tool_identity(names[0])
+            if (not self._settings.goal_tool_grants_enabled or not identity
+                    or identity_token(identity) != once or not offered_now(names[0], lifted=True)):
+                raise _Refused("The approved service changed or is unavailable")
+            granted[names[0]] = identity
+            usable.append(names[0])
         tokens, servers = {}, set()
         for name in names:
             identity = granted.get(name)
@@ -1359,14 +1641,18 @@ class TeamTools:
         """What a coordinator that asked for a shell can do."""
         async with self._db.session() as s:
             goal = await s.get(Goal, self._ref.goal_id)
+        if goal and commands.enabled(self._settings) and server_work.current(goal) and goal.state == "active":
+            return server_work.GUIDE
         if goal is not None and self._box_refusal(goal, ("box_run",)) is None:
             return f"Give it {worker_options.SET_PREFIX}box: it runs its commands in the sandbox with box_run"
-        return "Commands are only for a goal that has the sandbox"
+        if commands.enabled(self._settings):
+            return server_work.OFF
+        return "Commands are only for a goal that has the sandbox. " + commands.NOT_ALLOWED
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
         """The answer to an assignment an earlier try of this step made already. None for a new one."""
         task = await self._replay(s, asked.retry, asked.redo_of)
-        if task is None:
+        if task is None or (asked.resume_run and task.run_id == asked.resume_run):
             return None
         same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
         return self._say_repeated(task, asked.retry, same)
@@ -1428,7 +1714,7 @@ class TeamTools:
 
     @property
     def _key(self) -> str:
-        return f"{self._arrival_n}:{self._position + 1}"
+        return self.help_key or f"{self._arrival_n}:{self._position + 1}"
 
     def _say_repeated(self, task: TeamTask, retry: int | None, same: bool) -> str:
         if retry is None:
@@ -1467,7 +1753,7 @@ class TeamTools:
             goal = await s.get(Goal, self._ref.goal_id)
             if row is None or goal is None:
                 raise _Refused("this goal or its session is gone")
-            views = await self._limits(s, row, goal, asked)
+            views, _ = await self._limits(s, row, goal, asked)
             if asked.purpose == "build" and review_flow.enabled(self._settings):
                 now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
                 day = review_flow.applicable_day(self._settings, goal, row, now)
@@ -1491,7 +1777,11 @@ class TeamTools:
             raise _Refused(f"there is no task {asked.retry} in this session")
         if view.task.relay != self._relay_row(asked):
             raise _Refused("a retry must keep its original relay and revision")
-        if asked.waited:
+        if asked.resume_run:
+            if (not view.partial_cap or view.open or view.task.dropped_at or view.task.run_id != asked.resume_run
+                    or view.run.status != "completed"):
+                raise _Refused(f"task {asked.retry} is not paused at its cap")
+        elif asked.waited:
             if view.task.not_started != WAITING:
                 raise _Refused(f"task {asked.retry} is not waiting any more")
         elif view.task.not_started == WAITING:
@@ -1510,7 +1800,7 @@ class TeamTools:
             raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
         return view.task.check_rounds + 1
 
-    async def _limits(self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked) -> list[TaskView]:
+    async def _limits(self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked) -> tuple[list[TaskView], int]:
         """Every limit an assignment is held to, as of now; raises with the numbers. Asked once without a lock and once
         under the session's and the goal's."""
         if not worker_options.usable(self._settings):
@@ -1523,6 +1813,15 @@ class TeamTools:
             raise _Refused(f"the goal is {goal.state}")
         if goal.pending_request in ("stop", "cancel"):
             raise _Refused("the owner has asked for this goal to stop")
+        if "bash" in asked.tools:
+            now = await s.scalar(select(func.clock_timestamp()))
+            if (not server_work.current(goal) or not server_work.valid_tools(asked.tools, asked.help_id)
+                    or asked.side != "out"
+                    or commands.not_usable(goal, now=now, settings=self._settings) or not server_work.account()):
+                raise _Refused(server_work.OFF)
+            if (goal.server_access["memories"]
+                    and server_work.provider_name(asked.model) not in goal.server_access["companies"]):
+                raise _Refused("Choose an approved model company for this Server member.")
         if goal.sandbox_net == "off" and (asked.relay or any("-svc__" in name for name in asked.tools)):
             raise _Refused(sandbox.OFFLINE)
         if (why := self._box_refusal(goal, asked.tools)) is not None:
@@ -1587,21 +1886,31 @@ class TeamTools:
             raise _Busy(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
         if asked.retry is None and n.tasks >= goal.tasks_per_session:
             raise _Refused(f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out")
-        if n.left < n.needed:
-            raise _Refused(
+        reserve = n.review if asked.purpose == "build" else 0
+        useful = max(20_000, (n.needed + 1) // 2)
+        day_left = _day_room(goal, n.day_left, reserve)
+        cap = min(n.needed, n.left - reserve, day_left, n.goal_left - reserve)
+        minimum = n.needed if asked.waited or asked.approved else useful
+        if cap < minimum:
+            if asked.waited and cap >= useful:
+                raise _Busy("too few tokens remain for the agreed allowance. Wait for another result")
+            if n.goal_left - reserve < minimum:
+                raise _TotalShort(
+                    f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
+                    f" plus {reserve:,} for review"
+                )
+            shortage = _NextDay if day_left < minimum else _NextSession
+            raise shortage(
                 f"{max(0, n.left):,} of {goal.session_budget:,} tokens of this session are left, {n.needed:,} needed"
-            )
-        if n.goal_left < n.needed:
-            raise _Refused(
-                f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
+                f" ({max(0, n.day_left):,} left today, {reserve:,} kept for review)"
             )
         # Also a waiting task: it waits on (``_Busy``), and the driver tries it once more before its session closes.
         if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom):
             raise _Busy("the queue is full. Wait for a result, or end this step")
-        return views
+        return views, cap
 
     async def _numbers(self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> Numbers:
-        left, goal_left = await _budgets(s, row, goal, views)
+        left, goal_left, day_left = await _budgets(s, row, goal, views)
         pending = await s.scalar(
             select(func.count()).where(Subtask.agent_id == self._agent_id, Subtask.status == "pending")
         )
@@ -1610,6 +1919,8 @@ class TeamTools:
             left=left,
             needed=int(goal.task_token_cap),
             goal_left=goal_left,
+            day_left=day_left,
+            review=review_reserve(self._settings, goal),
             open_members=tuple(v.task.member for v in views if v.open and v.task.purpose != "review"),
             tasks=sum(1 for v in views if v.task.purpose != "review"),  # the review's turns take no task of the lead's
             pending=int(pending or 0),
@@ -1715,7 +2026,7 @@ class TeamTools:
         }
         fields |= {f"input {k}": text for k, text in enumerate(inputs, start=1)}
         for name, text in fields.items():
-            if (found := secret_found(text)) is not None:
+            if (found := secret_found(text, locate=True)) is not None:
                 logger.info("F124: %s of a task holds what looks like a password or a key: %s", name.split()[0], found)
                 raise _Refused(
                     f"{name} holds what looks like a password or a key; a task is never given one. It holds {found}. "
@@ -1779,6 +2090,7 @@ class TeamTools:
             TeamCheck.agent_id == self._agent_id,
             TeamCheck.session_id == self._ref.session_id,
             TeamCheck.result == "found",
+            ~TeamCheck.text_hash.startswith("correction:"),
         )
         # Only a finding allows another round. Each recorded retry therefore replaces one earlier finding,
         # whether the new verdict was clean or found. An interrupted retry earns no credit.
@@ -1914,7 +2226,7 @@ class TeamTools:
             repeated = await self._repeated(s, asked)
             if repeated is not None:
                 return repeated
-            views = await self._limits(s, row, goal, asked)
+            views, _ = await self._limits(s, row, goal, asked)
             self._round(views, asked)
             task = self._task_row(views, asked, digest, digests, goal)
             task.not_started = "found" if round_n < ROUNDS else "found_twice"
@@ -1976,6 +2288,11 @@ class TeamTools:
             "selection": asked.selection,
             "model_policy": None if asked.difficulty is None else worker_options.DIFFICULTY_POLICY,
             "tools": list(asked.tools),
+            "help_id": asked.help_id,
+            "server_run": (
+                {"generation": goal.server_access["generation"], "outside": bool(self._outside)}
+                if "bash" in asked.tools else None
+            ),
             "relay": self._relay_row(asked),
             "inputs": [
                 *({"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)),
@@ -2043,10 +2360,25 @@ class TeamTools:
                     return repeated
                 if self._digest(goal, asked, digests) != digest:
                     raise _Refused("the goal's texts changed meanwhile")
-                views = await self._limits(s, row, goal, asked)
+                views, cap = await self._limits(s, row, goal, asked)
+                reduced = cap < (asked.token_cap or goal.task_token_cap)
+                asked = replace(asked, token_cap=cap)
                 _fits_cap(goal, asked, files)
                 round_n = self._round(views, asked)
                 task = self._task_row(views, asked, digest, digests, goal)
+                carry = {}
+                if asked.resume_run:
+                    carry["resume_key"] = self._key
+                    previous = next(v for v in views if v.task.id == task.id)
+                    if task.side == "private" and previous.read_private:
+                        carry[team_task.PRIVATE_READ_KEY] = True
+                    if task.lost_runs:
+                        carry["interrupted_cap"] = max(
+                            (previous.run.metadata_ or {}).get("interrupted_cap", 0), task.extended_to or task.token_cap
+                        )
+                    task.extensions, task.extended_to = 0, None
+                if task.server_run and task.server_run["generation"] != goal.server_access["generation"]:
+                    raise _Refused("Server approval changed. Give the work out as a new task.")
                 if checked:
                     task.check_rounds = round_n
                 if review_flow.enabled(settings):  # a new or redone task changes the work a review would see
@@ -2097,7 +2429,9 @@ class TeamTools:
                 # nothing, and none is picked instead.
                 _model_allowed(settings, asked.model)
                 run = await self._heart.subtasks.create(
-                    task=self._text_of(asked),
+                    task=self._text_of(asked) + (
+                        "\n" + server_work.instructions(goal.server_access) if task.server_run else ""
+                    ),
                     priority="low",
                     timeout=min(
                         settings.subtask_default_timeout
@@ -2111,6 +2445,8 @@ class TeamTools:
                         **worker_options.build_stamp(asked.persona, asked.tools),
                         **stamp,
                         **({team_task.PRIVATE_READ_KEY: False} if asked.side == "private" else {}),
+                        **carry,
+                        **({"reduced_allowance": True} if reduced else {}),
                         **({team_task.GUIDANCE_KEY: asked.guidance} if asked.guidance else {}),
                         **(
                             {team_task.SHARED_OUT_KEY: True}
@@ -2124,6 +2460,10 @@ class TeamTools:
                     session=s,
                 )
                 task.run_id, task.not_started = run.id, None
+                if task.help_id:
+                    from nous.goals.assistance import started
+
+                    await started(s, task)
                 if asked.retry is None:
                     s.add(task)
                 if goal.team_formation == "formed":
@@ -2142,7 +2482,12 @@ class TeamTools:
                 if asked.out:  # before the commit: cut off in it, the turn is marked
                     self._outside.set()
                 try:
-                    await s.commit()
+                    view = getattr(self, "grant_view", None)
+                    if task.help_id and view:
+                        async with view.publishing(s, root_id):
+                            await s.commit()
+                    else:
+                        await s.commit()
                 finally:  # and the mark of a turn that began meanwhile (GoalChain.start_task)
                     if asked.out:
                         self._outside.set()
@@ -2160,7 +2505,7 @@ class TeamTools:
         folder = writes(self._ref.root_id, n).path
         return (
             f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
-            f"{dropped}"
+            f"{dropped}" + (f" Allowance reduced to {cap:,} tokens." if reduced else "")
         )
 
     async def _still_today(self, s: AsyncSession) -> None:
@@ -2453,6 +2798,8 @@ class TeamTools:
         except Exception as exc:
             logger.warning("review: the reviewer of %s did not start now: %s", review_id, _trace(exc))
             said = ""
+        if said.startswith("Review deferred"):
+            return said
         if said.startswith("held"):
             return (
                 f"Candidate {generation} is frozen, but its review cannot run: "
@@ -2633,10 +2980,26 @@ class TeamTools:
         whose folder ``read_goal_file`` would not read to it. Raises when what one wrote seems to hold a secret.
         ``budget``: the characters all of them may hand on (``_handed_budget``)."""
         by_n = {view.task.n: view for view in views}
-        chars, lines = (limit // max(1, len(after)) for limit in (budget, team_task.INPUTS_LINES_MAX))
+        sources = list(after)
+        if asked.resume_run:
+            sources.append(asked.retry)
+        prior = by_n.get(asked.continues)
+        if (prior and prior.run and prior.task.n not in sources and prior.task.side == asked.side
+                and prior.run.final_outcome == "incomplete_blocked" and not prior.task.server_run
+                and (not asked.out or shares(prior.task.side, prior.task.tools))):
+            sources.append(prior.task.n)
+        chars, lines = (limit // max(1, len(sources)) for limit in (budget, team_task.INPUTS_LINES_MAX))
         handed = []
-        for d in after:
+        for d in sources:
             view = by_n[d]
+            if d not in after:
+                report = view.run.report_jsonb or {}
+                limit = min(chars, self._settings.result_inbox_body_max_chars)
+                partial = team_handoff.summary(report, limit) if report.get("status") else view.run.result or ""
+                text = f"Prior work on task {d}: {view.task.brief[:600]}\n{partial[:limit]}"
+                if secret_found(text) is None:
+                    handed += [(d, file) for file in team_task.handed_files(text, d, chars, lines)]
+                continue
             if view.task.run_id is None or view.run is None or view.state != DONE:
                 continue
             if asked.out and (view.task.side != "out" or any(worker_options.reach(t)[0] for t in view.task.tools)):
@@ -2659,8 +3022,9 @@ class TeamTools:
 
     @staticmethod
     def _say_left(goal: Goal, n: Numbers) -> str:
+        left = min(min(n.left, n.goal_left) - n.review, _day_room(goal, n.day_left, n.review))
         return (
-            f"Left in this session: {max(0, n.left):,} tokens for tasks ({n.needed:,} each), "
+            f"Left in this session: {max(0, left):,} tokens for tasks ({n.needed:,} each), "
             f"{max(0, goal.tasks_per_session - n.tasks)} of {goal.tasks_per_session} tasks, "
             f"{max(0, goal.planning_rounds - n.turns - 1)} of {goal.planning_rounds} planning rounds, "
             f"{max(0, goal.team_size - len(n.open_members))} of {goal.team_size} members free."
@@ -2814,13 +3178,14 @@ class TeamTools:
         return await self._start(goal, asked, files, task.text_hash, checked=False)
 
     async def _judged(
-        self, task: TeamTask, *, rounds: int = 1, waited: bool = False
+        self, task: TeamTask, *, rounds: int = 1, waited: bool = False, resume_run: uuid.UUID | None = None
     ) -> tuple[Goal, Asked, tuple[team_task.InputFile, ...]]:
         """A stopped task as a yes would start it now, or a ``waited`` one as it starts; raises when it would not: its
         tools, its model, its role, the limits of the session, and its texts, files and goal, which are those it was
         checked with."""
         # A waiting task starting by itself is no planning round: its turn is not counted either (``planning`` false).
-        asked = replace(await self._stood(task), rounds=0 if waited else rounds, approved=not waited, waited=waited)
+        asked = replace(await self._stood(task), rounds=0 if waited else rounds, approved=not waited, waited=waited,
+                        resume_run=resume_run)
         goal, _round = await self._first_look(asked)
         later = any(item.get("kind") == "artifact" and "digest" not in item for item in task.inputs)
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
@@ -2836,8 +3201,9 @@ class TeamTools:
         settings = self._settings
         connected = [name for name in task.tools if name.startswith(MCP_TOOL_PREFIX)]
         rest = tuple(name for name in task.tools if name not in connected)
-        await self._tools_allowed(rest)
-        tokens = await self._connected(connected, rest) if connected else {}
+        if not (task.server_run and rest == server_work.TOOLS):
+            await self._tools_allowed(rest)
+        tokens = await self._connected(connected, () if task.server_run and task.help_id else rest) if connected else {}
         _model_allowed(settings, task.model)  # a model taken off the list since blocks it: none is picked instead
         persona = None
         if task.persona_id is not None:
@@ -3066,8 +3432,14 @@ class TeamTools:
                 state = f"not started: {stopped}"
             if view.partial_cap:
                 state = team_task.PARTIAL_CAP
+                if not task.dropped_at and not task.help_id:
+                    state += f" (task_assign(resume={task.n}) to continue)"
             cap = task.extended_to or task.token_cap
             line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {cap:,}"
+            if view.run and (view.run.report_jsonb or {}).get("status") == "question":
+                question = view.run.report_jsonb.get("questions") or view.run.report_jsonb.get("blocked_reason", "")
+                line += f". Has a question. Answer with continues={task.n} and brief. {IS_DATA}\n"
+                line += data_lines(redact_output(question)[:500])
             if task.extensions:
                 line += f" (extensions: {task.extensions})"
             if view.partial_cap and view.run:
@@ -3091,6 +3463,8 @@ class TeamTools:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
         lines.append(left)
+        if server_work.current(goal):
+            lines += [server_work.GUIDE, server_work.instructions(goal.server_access)]
         if types := worker_options.member_types(self._settings):
             lines.append("Member types, for task_assign type (each: its tools, then what it is for):")
             for name, member_type in sorted(types.items()):
@@ -3164,7 +3538,10 @@ def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executo
     if tools.box_on:
         hint = BOX_HINT_REVIEW if review_flow.enabled(tools._settings) else BOX_HINT
         schema = {**schema, "description": f"{schema['description']} {hint}"}
+    from nous.goals.assistance import SCHEMA
+
     made = {
+        "ask_nous": (SCHEMA, tools.ask_nous),
         "task_assign": (schema, tools.task_assign),
         "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),
     }

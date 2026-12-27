@@ -81,6 +81,7 @@ MCP_NOTED = {MCP_ON: True, MCP_OFF: False}
 SINCE = frozenset(
     {
         "task_assign",
+        "ask_nous",
         "team_status",
         "ready_for_review",
         "task_drop",

@@ -7,6 +7,10 @@
   import GoalTools from './GoalTools.svelte';
   import GoalSandbox from './GoalSandbox.svelte';
   import GoalActivity from './GoalActivity.svelte';
+  import GoalTargets from './GoalTargets.svelte';
+  import type { GoalTarget } from '../../lib/goals';
+  import GoalServer from './GoalServer.svelte';
+  import { serverBody, type ServerChoice } from '../../lib/goals';
   import GoalAsks from './GoalAsks.svelte';
   import GoalFiles from './GoalFiles.svelte';
   import GoalReview from './GoalReview.svelte';
@@ -91,7 +95,12 @@
   let held = $derived(goal.team && goal.review?.cycle?.phase === 'held');
   let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'
     && !(held && goal.pause_reason === 'waiting_for_owner' && a === 'resume')));
-  let modeWords = $derived(options.commands?.words ?? null);
+  let targets = $state<GoalTarget[]>([]);
+  let server = $state<ServerChoice | null>(null);
+  let chatTeam = $state(false);
+  let chatBox = $state(false);
+  let chatOnline = $state(false);
+  let modeWords = $derived(options.server?.available && (goal.mode === 'contained' || goal.server) ? null : options.commands?.words ?? null);
   let modeShown = $derived(modeWords !== null || goal.commands.state !== 'off');
   /** With the folding page, a goal in the mode (on, or set on a draft) or that can return to contained keeps the full
    * card under the header; any other goal says what the card would say in one line after what it is doing, with Allow
@@ -108,7 +117,7 @@
 
   // Allow commands: the hours and the sentence as typed, checked as the server checks them. The form stays open, with
   // what was typed, after a refusal and while the server does not offer it (another goal took the place).
-  let cmd = $derived(options.commands ?? null);
+  let cmd = $derived(options.server?.available ? null : options.commands ?? null);
   let allowing = $state(false);
   let allowHours = $state('');
   let allowTyped = $state('');
@@ -180,7 +189,12 @@
 
   async function press(action: Action) {
     if (busy) return;
-    if (action === 'approve') deliveryRule = null;
+    if (action === 'approve') {
+      deliveryRule = null;
+      chatTeam = goal.chat_choices?.team ?? false;
+      chatBox = goal.chat_choices?.sandbox ?? false;
+      chatOnline = goal.chat_choices?.internet === 'open';
+    }
     if (action === 'budget') {
       total = String(goal.total_budget);
       day = String(goal.day_budget);
@@ -268,7 +282,13 @@
       if (newDay !== goal.day_budget) body.day = newDay;
       return run('budget', body);
     }
-    if (action === 'approve' && deliveryRule) return run('approve', {delivery_rule:deliveryRule});
+    if (action === 'approve' && (server || deliveryRule || goal.chat_choices || targets.length)) return run('approve', {
+      ...(goal.chat_choices && { revision: goal.updated_at, chat_choices: {
+        team: chatTeam, sandbox: chatTeam && chatBox, internet: chatTeam && chatBox && chatOnline ? 'open' : 'off',
+      } }),
+      ...(targets.length && { targets, revision: goal.updated_at }),
+      ...(deliveryRule && { delivery_rule: deliveryRule }), ...(server && serverBody(server, goal.updated_at)),
+    });
     if (action === 'deadline') return run('deadline', { days: newDays });
     if (action === 'sessions') return run('sessions', sessionsBody(sessions, sessionsStart));
     return run(action);
@@ -543,6 +563,12 @@
   <div class="card">
     <div class="goal-head">
       <h2 id="goal-h.{goal.ref}" tabindex="-1">{goal.title}</h2>
+      {#if goal.help_counts}
+        <p class="hint">Asked you {goal.help_counts.asked} {goal.help_counts.asked === 1 ? 'time' : 'times'}, solved {goal.help_counts.solved} by itself</p>
+      {/if}
+      {#each goal.targets ?? [] as target}
+        <p class="hint">Allowed to {target.action} to {target.where}</p>
+      {/each}
       <span class="ref">{goal.ref}</span>
     </div>
     <div class="state">
@@ -595,6 +621,7 @@
             <label for="goal-e.{goal.ref}">More days</label>
             <input id="goal-e.{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={days} disabled={busy !== null} />
           </div>
+          {#if goal.server}<p>Server work also extends to the new deadline.</p>{/if}
           <p id={sentenceId()} tabindex="-1" class:wrong={!deadlineReady}>{deadlineReady ? confirmText('deadline', goal, { driverRunning, days: newDays, now }) : deadlineWrong}</p>
         {:else if action === 'sessions'}
           <!-- Fixed-width columns, inputs in line; sessions per day last, so hiding it for once a day moves no other field. -->
@@ -662,6 +689,26 @@
           <p id={sentenceId()} tabindex="-1" class:wrong={!sessionsReady && sessionsWrong !== SESSIONS_UNCHANGED_TEXT}>
             {sessionsReady ? sessionsNote(sessions, sessionsStart, goal.actions.includes('run-now')) : sessionsWrong}</p>
         {:else}
+          {#if action === 'approve' && goal.chat_choices}
+            <fieldset disabled={busy !== null}>
+              <legend>From your chat</legend>
+              <label><input type="checkbox" bind:checked={chatTeam} /> Work with a team</label>
+              {#if chatTeam}
+                <label><input type="checkbox" bind:checked={chatBox} /> Run commands in the sandbox</label>
+                {#if chatBox}
+                  <label><input type="checkbox" bind:checked={chatOnline} /> Allow internet in the sandbox</label>
+                  <p>The home network stays closed.</p>
+                {/if}
+              {/if}
+              {#if goal.chat_choices.server && !options.server?.available}<p>Server work is unavailable and will stay off.</p>{/if}
+            </fieldset>
+          {/if}
+          {#if action === 'approve'}
+            <GoalTargets offered={goal.chat_choices?.targets} text={[goal.title, goal.objective, goal.done_when].join(' ')} bind:targets disabled={busy !== null} />
+          {/if}
+          {#if action === 'approve' && options.server && goal.mode === 'contained'}
+            <GoalServer options={options.server} initial={goal.chat_choices?.server} team={goal.chat_choices ? chatTeam : goal.team} bind:choice={server} disabled={busy !== null} />
+          {/if}
           {#if action === 'approve' && goal.team && options.team?.delivery_available && !goal.delivery_rule}
             <GoalDeliveryRule bind:rule={deliveryRule} />
           {:else if action === 'approve' && goal.delivery_rule}
@@ -673,7 +720,7 @@
         {/if}
         <div class="actions">
           <Button size="sm" class="max-md:min-h-11 max-md:px-4" variant={ends(action) ? 'destructive' : 'default'}
-            disabled={busy !== null || (action === 'budget' && !budgetReady) || (action === 'deadline' && !deadlineReady) || (action === 'sessions' && !sessionsReady)}
+            disabled={busy !== null || (action === 'approve' && !!server?.problem) || (action === 'budget' && !budgetReady) || (action === 'deadline' && !deadlineReady) || (action === 'sessions' && !sessionsReady)}
             onclick={() => void yes(action)}>{yesLabel(action)}</Button>
           <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void no()}>No</Button>
         </div>
@@ -682,6 +729,16 @@
     {#if !resultOfMode}{@render line(result)}{/if}
   </div>
 
+  {#if options.server && goal.mode === 'contained' && (goal.state === 'active' || goal.state === 'paused')}
+    <div class="card">
+      <GoalServer options={options.server} team={goal.team} bind:choice={server} disabled={busy !== null} />
+      {#if server}
+        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !!server.problem}
+          onclick={() => server && run('commands', serverBody(server, goal.updated_at))}>Allow server work</Button>
+      {/if}
+      {#if resultOfMode}{@render line(result)}{/if}
+    </div>
+  {/if}
   {#if modeShown && modeCard}
     <div class="card mode-card" aria-labelledby="goal-m.{goal.ref}">
       <h3 id="goal-m.{goal.ref}">{modeWords?.heading ?? MODE_WORDS.commands}</h3>
@@ -690,7 +747,17 @@
         {@render allowButton()}
       </div>
       {#if goal.commands.state === 'on' || goal.commands.state === 'set'}
-        {#if modeWords}<p class="hint">{modeWords.description}</p>{/if}
+        {#if goal.server}
+          <p class="hint">Keys for programs {goal.server.keys.join(', ') || 'none'}</p>
+          {#if goal.server.needed.length}<p class="hint">Still needed {goal.server.needed.join(', ')}</p>{/if}
+          <p class="hint">Outside spending limit {(goal.server.cents / 100).toFixed(2)} dollars. Program charges are not measured.</p>
+          {#if goal.server_cost}
+            <p class="hint">Estimated cost of priced Nous model calls {goal.server_cost.known.toFixed(2)} dollars.
+              {goal.server_cost.incomplete ? 'Some usage or prices are unavailable.' : ''}</p>
+          {/if}
+          {#if goal.server.memories}<p class="hint">Private memories allowed for {goal.server.companies.join(', ')}.</p>{/if}
+          <p class="hint">{options.server?.stop}</p>
+        {:else if modeWords}<p class="hint">{modeWords.description}</p>{/if}
         {#if goal.commands.not_usable_why}<p class="reason">{goal.commands.not_usable_why}</p>{/if}
         {#if modeWords}<p class="hint">{modeWords.stops}</p>{/if}
       {/if}

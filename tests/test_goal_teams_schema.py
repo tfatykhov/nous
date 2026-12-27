@@ -163,8 +163,12 @@ async def test_the_migration_applies_again_with_no_change(db):
     agent = _agent()
     team, plain = await _insert_goal(db, agent, **TEAM), await _insert_goal(db, agent)
     async with db.session() as s:
-        for statement in _split_sql_statements(MIGRATION.read_text(encoding="utf-8")):
-            await s.execute(text(statement))
+        # The old mode check cannot be reinstalled over current, approved teams. Replay its successor too.
+        for migration in (MIGRATION, MIGRATION.with_name("174_goal_server.sql")):
+            for statement in _split_sql_statements(migration.read_text(encoding="utf-8")):
+                if migration == MIGRATION and "chk_goals_team_mode" in statement:
+                    continue
+                await s.execute(text(statement))
         await s.commit()
         rows = await s.execute(text("SELECT id, team FROM brain.goals WHERE id IN (:a, :b)"), {"a": team, "b": plain})
         assert dict(rows.all()) == {team: True, plain: False}

@@ -101,6 +101,12 @@ def test_the_tokens_held_back_for_a_task_go_with_its_runs_state(shown, reserved)
     assert shown.reserved(NOW) == reserved
 
 
+def test_resumed_task_keeps_the_prior_interrupted_allowance():
+    resumed = view("running", lost=1)
+    resumed.run.metadata_ = {"interrupted_cap": 1500}
+    assert resumed.reserved(NOW) == 2500
+
+
 def test_what_a_run_spent_is_known_once_it_reported():
     assert view("completed", attempts=1).spent == 75
     assert view("running").spent is None and view(run=False).spent is None

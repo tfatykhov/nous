@@ -188,6 +188,15 @@ LIMITS: tuple[Limit, ...] = (
         "a task already made. A workflow step, a scheduled task and a companion action keep their own time limit.",
     ),
     Limit(
+        "goal_server_max_goals",
+        "Goals with server work",
+        "goals",
+        1,
+        20,
+        "How many goals may have server work at once. Paused goals and existing timed approvals count.",
+        "Applies to the next server approval. Lowering the limit leaves existing approvals in place.",
+    ),
+    Limit(
         "goal_commands_max_goals",
         "Goals that may run any command at a time",
         "goals",

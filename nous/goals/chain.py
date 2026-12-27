@@ -37,7 +37,7 @@ from nous.goals import commands as goal_commands
 from nous.goals import team as goal_team
 from nous.goals.store import GoalStore, moved_steps
 from nous.goals.team import online_runs
-from nous.goals.team_work import check_artifact_sources
+from nous.goals.team_work import check_artifact_sources, goal_page
 from nous.goals.team_tools import TeamTools, make_team_tools
 from nous.goals.tools import Executor, GoalSessionRef, delivery_step_ids, make_goal_tools
 from nous.storage.database import Database
@@ -120,11 +120,13 @@ class GoalChain:
         tool_grants: GoalToolGrants | None = None,
         heart: Any = None,
         api_client: Any = None,
+        dispatcher: Any = None,
     ) -> None:
         self._db = database
         self._settings = settings
         self._store = store
         self._api_client = api_client
+        self._dispatcher = dispatcher
         self._agent_id = store.agent_id
         self._tool_grants = tool_grants
         self._heart = heart
@@ -300,6 +302,23 @@ class GoalChain:
             ended = row.ended_at is not None
             arrival_n = 0
             lead_model = None
+            page = await goal_page(
+                s, self._agent_id, goal.id, shared=getattr(self._settings, "team_online_shared_mode", "off") == "on",
+            ) if row.team else ""
+            if row.team and not ended:
+                from nous.goals.team_tools import _budgets, review_reserve
+                from nous.goals.team_work import tasks_of
+
+                views = await tasks_of(s, self._agent_id, row.id)
+                session_left, goal_left, today_left = await _budgets(s, row, goal, views)
+                page += (
+                    f"\nTokens left for the team: session {max(0, session_left):,}, today {max(0, today_left):,}, "
+                    f"total {max(0, goal_left):,}. Keep {review_reserve(self._settings, goal):,} for review."
+                )
+                if not views and row.n > 1:
+                    from nous.goals.team_work import planned_work
+
+                    page += await planned_work(s, row)
             if row.team:  # the number this turn's arrival gets: the same on every try of it
                 lead_model = await s.scalar(
                     select(Subtask.model).where(
@@ -343,7 +362,7 @@ class GoalChain:
                 team=row.team,
             )
 
-        block = await self._goal_block(goal.id, render)
+        block = await self._goal_block(goal.id, render) + page
         if not ended and not row.team and team_task.box_ready() and worker_options.usable(self._settings):
             if sandbox.goal_refusal(self._settings, goal) is None:
                 block += (
@@ -351,6 +370,10 @@ class GoalChain:
                     "Give it a self-contained brief suitable for the public internet. It can run shell commands, "
                     "select an approved service relay, and return kept files."
                 )
+        if goal.targets:
+            from nous.goals.assistance import Target
+
+            block += "\nApproved destinations for this goal only. " + ". ".join(Target(**t).line() for t in goal.targets)
         if row.team and goal.delivery_rule:
             rule = goal.delivery_rule
             block += (
@@ -361,9 +384,6 @@ class GoalChain:
                 "Retain the file. For this goal the confirmed Telegram receipt closes the delivery step "
                 "and the harness finishes the goal once all remaining work is settled."
             )
-        tools_of_turn = make_goal_tools(
-            self._db, self._settings, self._store, ref, tool_grants=self._tool_grants, client=self._api_client
-        )
         team_tools = None
         if row.team and self._heart is not None:
             team_tools = TeamTools(
@@ -378,6 +398,15 @@ class GoalChain:
                 client=self._api_client,
                 outside=outside,
             )
+            from nous.goals.assistance import INSTRUCTIONS
+
+            team_tools.dispatcher = self._dispatcher
+            block += "\n" + INSTRUCTIONS
+        tools_of_turn = make_goal_tools(
+            self._db, self._settings, self._store, ref, tool_grants=self._tool_grants, client=self._api_client,
+            correct=team_tools.correct if team_tools else None,
+        )
+        if team_tools is not None:
             tools_of_turn |= make_team_tools(team_tools)
             if not ended:
                 block += await team_tools.start_ready()
@@ -411,7 +440,19 @@ class GoalChain:
             outside=_MarkOfTheTurn(self._marks, root_id),
             parent=intention_id,
         )
-        return await tools.start_asked(arguments)
+        tools.dispatcher = self._dispatcher
+        if "help" in arguments:
+            from nous.goals.assistance import authorized_start
+
+            tools._deadline = time.monotonic() + float(self._settings.tool_timeout)
+            tools._client = self._api_client
+            tools.grant_view = self._tool_grants
+        from nous.observability.model_calls import goal_scope
+
+        async with goal_scope(root_id):
+            if "help" in arguments:
+                return await authorized_start(tools, arguments)
+            return await tools.start_asked(arguments)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

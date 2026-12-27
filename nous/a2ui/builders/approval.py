@@ -43,7 +43,7 @@ def approval_gate(params: dict[str, Any]) -> Any:
         title=title,
         priority=2,
         trace_id=trace_id,
-        allowed_actions=["approval.choose", "approval.defer"],
+        allowed_actions=["approval.choose"] if params.get("owner_draft") else ["approval.choose", "approval.defer"],
         expires_in=timedelta(hours=float(params.get("expires_hours", 24))),
     )
     s.data(
@@ -88,6 +88,15 @@ def approval_gate(params: dict[str, Any]) -> Any:
         )
         components.append(Text(label_id, label))
         option_ids.append(btn_id)
+
+    if params.get("owner_draft"):
+        s.add(
+            Column("root", children=["panel", *option_ids], align="stretch"),
+            ApprovalPanel("panel", title=title, summary={"path": "/summary"}, risk={"path": "/risk"},
+                          recommendation={"path": "/recommendation"}),
+            *components,
+        )
+        return s.build()
 
     until: list[dict] = []
     if deadline:

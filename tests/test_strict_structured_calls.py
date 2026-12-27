@@ -23,6 +23,7 @@ import nous.handlers as h
 from nous.api.anthropic_client import ApiResponse, SdkAnthropicClient
 from nous.api.strict_schema import report_format
 from nous.cognitive import epistemic, promise_classifier
+from nous.goals import assistance
 from nous.handlers import enumerative_extractor, job_fixes, sleep_handler, strategy_card_distiller
 from nous.heart import actionability, date_window, entity_profile, facts, profile_card
 from nous.judge import brief_judge, instructions, model_judge
@@ -37,6 +38,7 @@ STRICT: dict[Any, list[dict[str, Any]]] = {
         promise_classifier.BACKING_SCHEMA,
         promise_classifier.REPEAT_SCHEMA,
     ],
+    assistance: [assistance.ADVICE],
     job_fixes: [job_fixes._CHANGE_REVIEW_SCHEMA],
     sleep_handler: [
         sleep_handler._REFLECTION_SCHEMA,

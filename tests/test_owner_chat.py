@@ -1860,3 +1860,31 @@ async def test_a_wrong_press_is_a_400(env, client, body):
     response = await client.post("/conversation/messages", json=body, headers=OWNER)
     assert (response.status_code, code(response)) == (400, "BAD_REQUEST")
     assert await rows(env) == []
+
+
+@pytest.mark.parametrize("place", ["other", "new", "idle"])
+@pytest.mark.parametrize("bot", [False, True])
+async def test_background_question_does_not_change_the_next_chat(env, place, bot):
+    await env.chat.send("one", None)
+    await settled(env)
+    [old] = await sessions(env)
+    if place == "idle":
+        await age_all(env, IDLE - 30)
+    else:
+        await env.chat.start_new("companion")
+        await asyncio.gather(*env.chat._closing)
+    if place == "other":
+        await env.chat.send("two", None)
+        await settled(env)
+    before = await env.chat.page()
+    await env.chat.background(env.agent, "goal:question", [{"type": "text", "text": "Choose a date."}], old)
+    after = await env.chat.page()
+    assert after["start"] == before["start"]
+    assert "Choose a date." in str(after["messages"])
+    if bot:
+        await run_telegram(env, await telegram(env))
+    else:
+        await env.chat.send("three", None)
+        await settled(env)
+    assert len(await sessions(env)) == 2
+    assert [r for r in await rows(env) if r.role == "user"][-1].session_id != old

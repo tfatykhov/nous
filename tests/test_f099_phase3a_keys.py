@@ -127,7 +127,9 @@ def test_only_the_orchestrator_may_pass_reserved_key_ok():
                 users.add(path.relative_to(root).as_posix())
     assert users == {
         "a2ui/service.py",
+        "a2ui/actions.py",  # owner-only Resume after a recorded answer
         "dag/orchestrator.py",
+        "goals/chat_drafts.py",  # owner-only Start card, with its own reserved namespace
         "handlers/continuation_publisher.py",
         "handlers/continuation_runner.py",
     }

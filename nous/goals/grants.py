@@ -72,7 +72,7 @@ from nous.goals.charter import ToolLine
 from nous.goals.commands import MODE_COMMANDS, CommandsEntry, decide_commands
 from nous.goals.commands import enabled as commands_enabled
 from nous.goals.store import grant_identity, tool_grant_row
-from nous.storage.models import Goal, GoalSession, GoalToolGrant
+from nous.storage.models import Goal, GoalNeed, GoalSession, GoalToolGrant, Subtask, TeamTask
 
 logger = logging.getLogger(__name__)
 
@@ -281,7 +281,8 @@ async def standing_grants(session: AsyncSession, settings: Any, goal: Goal) -> l
 
 
 async def connected_tokens(
-    session: AsyncSession, agent_id: str, goal_id: UUID, tools: Sequence[str], settings: Any = None
+    session: AsyncSession, agent_id: str, goal_id: UUID, tools: Sequence[str], settings: Any = None,
+    *, task: TeamTask | None = None,
 ) -> dict[str, str] | None:
     """Which server each tool of a connected service in ``tools`` is, as the goal is allowed it now
     (``identity_token``); None for a list that has none."""
@@ -307,7 +308,14 @@ async def connected_tokens(
                     if row.tool in names
                 }
             )
-    return {name: identity_token(identity) for name, identity in found.items() if identity is not None}
+    tokens = {name: identity_token(identity) for name, identity in found.items() if identity is not None}
+    if task and task.help_id and getattr(settings, "goal_tool_grants_enabled", False):
+        item = await session.get(GoalNeed, task.help_id)
+        if (item and item.agent_id == agent_id and item.goal_id == goal_id and item.session_id == task.session_id
+                and item.asked and not item.standing and item.state == "started" and item.used_at is None
+                and item.spec.get("tool") in names and item.spec.get("once")):
+            tokens[item.spec["tool"]] = item.spec["once"]
+    return tokens
 
 
 # ---- the view ---------------------------------------------------------------------------------------------------
@@ -599,7 +607,7 @@ class GoalToolGrants:
             return {}
         remaining = func.extract("epoch", Goal.mode_until - func.clock_timestamp())
         query = (
-            select(GoalSession.root_id, GoalSession.n, Goal.id, remaining)
+            select(GoalSession.root_id, GoalSession.n, Goal.id, remaining, Goal.team)
             .join(GoalSession, and_(GoalSession.goal_id == Goal.id, GoalSession.agent_id == Goal.agent_id))
             .where(
                 Goal.agent_id == self._agent_id,
@@ -617,7 +625,10 @@ class GoalToolGrants:
             query = query.where(Goal.id == goal_id)
         rows = (await session.execute(query)).all()
         now, wall_now = self._clock(), self._wall_clock()
-        return {root: CommandsEntry(goal, n, now + float(left), wall_now + float(left)) for root, n, goal, left in rows}
+        return {
+            root: CommandsEntry(goal, n, now + float(left), wall_now + float(left), team)
+            for root, n, goal, left, team in rows
+        }
 
     async def _read_grants(
         self, session: AsyncSession, root_id: UUID | None, goal_id: UUID | None
@@ -670,6 +681,34 @@ class GoalToolGrants:
                     found.setdefault(root, {})[row.tool] = Grant(
                         goal.id, n, row.tool, grant_identity(row), standing=True
                     )
+        # A once-only helper is never indexed by tool alone, even while its run is pending.
+        scoped = (
+            select(GoalSession, TeamTask, GoalNeed)
+            .join_from(GoalSession, TeamTask, TeamTask.session_id == GoalSession.id)
+            .join(GoalNeed, GoalNeed.id == TeamTask.help_id)
+            .join(Goal, Goal.id == GoalSession.goal_id)
+            .join(Subtask, Subtask.id == TeamTask.run_id)
+            .where(GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None), Goal.state == "active",
+                   TeamTask.agent_id == self._agent_id, TeamTask.goal_id == Goal.id,
+                   TeamTask.root_id == GoalSession.root_id,
+                   GoalNeed.session_id == GoalSession.id, GoalNeed.agent_id == self._agent_id,
+                   GoalNeed.goal_id == Goal.id,
+                   GoalNeed.state == "started", GoalNeed.used_at.is_(None), GoalNeed.asked, ~GoalNeed.standing,
+                   Subtask.status.in_(("pending", "running")))
+        )
+        if root_id is not None:
+            scoped = scoped.where(GoalSession.root_id == root_id)
+        if goal_id is not None:
+            scoped = scoped.where(Goal.id == goal_id)
+        for row, task, need in await session.execute(scoped):
+            tool, once = need.spec["tool"], need.spec.get("once")
+            if not once or tool not in task.tools:
+                continue
+            identity = mcp_tool_identity(tool) if tool.startswith(MCP_TOOL_PREFIX) else None
+            if not (tool == "browser_task" and once == "browser" or identity and identity_token(identity) == once):
+                continue
+            key = f"once:{task.id}:{task.run_id}:{tool}"
+            found.setdefault(row.root_id, {})[key] = Grant(row.goal_id, row.n, tool, identity)
         return found
 
 
@@ -690,6 +729,9 @@ def decide(view: GoalToolGrants, ctx: ExecutionContext, tool: str) -> Decision:
         if not view.fresh():
             return Decision(False, "stale")
         grant = view.grant(ctx.root_intention_id, tool)
+        if grant is None and ctx.team_task:
+            key = f"once:{ctx.team_task.task_id}:{ctx.subtask_id}:{tool}"
+            grant = view.grant(ctx.root_intention_id, key)
         if grant is None:
             return Decision(False, "not_granted")
         if tool.startswith(MCP_TOOL_PREFIX) and (grant.identity is None or mcp_tool_identity(tool) != grant.identity):

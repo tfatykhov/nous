@@ -274,6 +274,76 @@ describe('Allow commands on a goal that exists', () => {
   const type = (form: HTMLElement, label: string, value: string) =>
     fireEvent.input(within(form).getByLabelText(label), { target: { value } });
 
+  it('prefills a chat draft and sends the choices shown on approval', async () => {
+    options.server = {
+      available: true, reason: null, keys: ['paint'], companies: ['Claude'], team: ['Claude'], reader: true,
+      rules: 'Rules', keys_note: 'Keys', money: 'Spend', memory: 'Memory', providers: 'Companies', stop: 'Stop',
+    };
+    const server = { keys: ['paint'], needed: ['ink'], cents: 300, memories: false, companies: [] };
+    const goal = plain({ state: 'draft', approved_at: null, deadline_at: null, actions: ['approve'],
+      chat_choices: { team: true, sandbox: true, internet: 'open', server }, updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect((screen.getByLabelText('paint') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/Still needed/) as HTMLInputElement).value).toBe('ink');
+    await fireEvent.click(screen.getByLabelText('Allow internet in the sandbox'));
+    await fireEvent.click(screen.getByLabelText('Read private memories'));
+    expect((screen.getByLabelText('Claude') as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, approve' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ revision: goal.updated_at,
+      chat_choices: { team: true, sandbox: true, internet: 'off' },
+      server: { ...server, memories: true, companies: ['Claude'] } });
+  });
+
+  it('offers named destinations unchecked and starts with only the chosen recipient', async () => {
+    const goal = plain({ state: 'draft', approved_at: null, deadline_at: null, actions: ['approve'],
+      objective: 'Publish to demo.example.org and send to help@example.org',
+      updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect((screen.getByLabelText('Publish to demo.example.org') as HTMLInputElement).checked).toBe(false);
+    const address = screen.getByLabelText('Send to help@example.org') as HTMLInputElement;
+    expect(address.checked).toBe(false);
+    await fireEvent.click(address);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, approve' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({revision: goal.updated_at, targets: [{action: 'send', where: 'help@example.org'}]});
+  });
+
+  it('keeps timed commands when the command account is unavailable', async () => {
+    options.server = {
+      available: false, reason: 'Separate account needed', keys: [], companies: [], reader: false,
+      rules: '', keys_note: '', money: '', memory: '', providers: '', stop: '',
+    };
+    await show(plain());
+    expect(await open()).toBeTruthy();
+  });
+
+  it('shows the conditions and submits only the selected server access with the current revision', async () => {
+    options.server = {
+      available: true, reason: null, keys: ['paint', 'paper'], companies: ['Claude'], reader: true,
+      rules: 'Rules for programs', keys_note: 'Programs can open other files', money: 'Limit the key at the provider',
+      memory: 'Programs can read memories and go online', providers: 'Model companies', stop: 'Detached work may continue',
+    };
+    const goal = plain({ updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    expect(screen.queryByText('Allow server work')).toBeNull();
+    await fireEvent.click(screen.getByLabelText(/Run programs on the server/));
+    expect(screen.getByText(options.server.money)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('paint'));
+    await fireEvent.input(screen.getByLabelText(/Outside spending for/), {target: {value:'2.01'}});
+    await fireEvent.click(screen.getByLabelText('Read private memories'));
+    const allow = screen.getByRole('button', { name: 'Allow server work' }) as HTMLButtonElement;
+    expect(allow.disabled).toBe(true);
+    await fireEvent.click(screen.getByLabelText('Claude'));
+    await fireEvent.click(allow);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({
+      server: { keys: ['paint'], needed: [], cents: 201, companies: ['Claude'], memories: true }, revision: goal.updated_at,
+    });
+  });
+
   it('is shown once, with the mode and not among the other actions, only where the server offers it', async () => {
     await show(plain());
     const card = screen.getByRole('heading', { name: 'May run any command' }).closest('.card') as HTMLElement;

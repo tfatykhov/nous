@@ -91,8 +91,7 @@ HOLD_WORDS = {
     "two_failed_reviews": "the work failed its review twice",
     "unresolved": "the reviewer and the critic did not settle the review in three exchanges",
     "reviewer_unavailable": "the review could not be run",
-    "no_capacity": "this session or the goal has too few tokens left for the next review run (a token budget, not a "
-    "daily limit)",
+    "no_capacity": "the goal's total token budget cannot cover the next review run",
 }
 
 
@@ -103,12 +102,17 @@ def review_task_cap(goal: Goal, settings: Any) -> int:
     return min(int(goal.task_token_cap), int(settings.team_review_task_cap))
 
 
-def no_capacity_why(left: int, goal_left: int, goal: Goal, cap: int) -> str:
-    """Why a review run cannot start, naming the budget that ran out: this session's (``left``) or the goal's
-    (``goal_left``)."""
-    if left <= goal_left:
-        return f"{max(0, left):,} of this session's {int(goal.session_budget):,} tokens left, {cap:,} needed"
-    return f"{max(0, goal_left):,} of the goal's {int(goal.total_budget):,} tokens left, {cap:,} needed"
+def no_capacity_why(goal_left: int, goal: Goal, cap: int) -> str:
+    """Quote the exact owner decision, including any earlier overspend."""
+    extra = cap - goal_left
+    return (
+        f"The remaining review and lead need {cap:,} tokens. Raise the total by {extra:,} "
+        f"to {goal.total_budget + extra:,} tokens to continue."
+    )
+
+
+class NextSession(Exception):
+    """The current session or UTC day has too little left for one role."""
 
 
 class SwitchedOff(Exception):
@@ -121,6 +125,7 @@ class Held(Exception):
     def __init__(self, code: str, why: str) -> None:
         super().__init__(why)
         self.code = code
+        self.required_total: int | None = None
 
 
 class CopyDamaged(Held):
@@ -1546,6 +1551,11 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             if reading:
                 return replace(step, held=read_out)
             nxt = _cap(state)
+        if row.state == "queued" and nxt.kind == "run" and turns and turns[-1].state == "failed":
+            last = turns[-1]
+            retry = review_judge.Next("run", last.role, last.exchange)
+            return replace(step, state=state, next=retry, attempt=last.attempt + 1,
+                           turn=("failed", None, last.block), notes=(*notes, *shown(retry)))
         return finish(nxt)
     ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
     # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a
@@ -1686,6 +1696,13 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
                     started = await _start_role(db, s, settings, heart, store, goal, row, session, step, turns)
                 except SwitchedOff:
                     return None  # nothing of it is committed
+                except NextSession as short:
+                    said = f"Review deferred to next session ({short}). End this session. No owner action needed."
+                    row.state, row.updated_at = "invalid", now  # release this root, keep the frozen work and turns
+                    row.verdict = {"outcome": "deferred", "session": session.n, "reason": str(short)}
+                    store.add_journal_row(s, goal.id, "state", said, actor="chain", session_n=session.n,
+                                          evidence=[f"review:{row.id}"])
+                    woke = await _wake(s, settings, last, "Review deferred", said, row.id)
                 except Held as held:
                     woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", held, now)
                     said = f"held: {held.code}"
@@ -1885,6 +1902,24 @@ async def retire(db: Any, settings: Any) -> int:
             }
         await s.commit()
     return len(rows)
+
+
+async def resume_deferred(s, settings, session):
+    """On publication of a new team root, queue the same candidate. advance checks its freshness again."""
+    if not session.team or not review_flow.enabled(settings):
+        return
+    goal = await s.get(Goal, session.goal_id, with_for_update=True)
+    if goal.state != "active" or goal.pending_request in ("cancel", "stop"):
+        return
+    cycle = await review_flow.current_cycle(s, settings.agent_id, goal.id)
+    if not cycle or cycle.state != "open" or cycle.sched_date != session.sched_date:
+        return
+    row = await review_flow.latest_review(s, cycle)
+    if not row or row.state != "invalid" or row.rev != cycle.rev:
+        return
+    deferred = row.verdict or {}
+    if deferred.get("outcome") == "deferred" and deferred["session"] < session.n:
+        row.state, row.verdict, row.decided_at = "queued", None, None
 
 
 async def end_with_session(s: AsyncSession, settings: Any, goal_id: uuid.UUID, now: datetime, *, why: str) -> int:
@@ -2108,7 +2143,7 @@ async def _start_role(
     turns: Sequence[GoalReviewTurn],
 ) -> uuid.UUID:
     """The next role's task, its run and its turn, in the caller's transaction. Raises Held, or SwitchedOff."""
-    from nous.goals.team_tools import TeamTools
+    from nous.goals.team_tools import COORDINATOR_MIN, COORDINATOR_SHARE, TeamTools
     from nous.goals.team_work import task_text, tasks_of
     from nous.goals.tools import GoalSessionRef
     from nous.judge.brief_judge import text_hash
@@ -2124,9 +2159,18 @@ async def _start_role(
     numbers = await tools._numbers(s, session, goal, views)
     if not review_flow.enabled(settings):  # read after the budget: switched off, no role and no no_capacity hold
         raise SwitchedOff()
-    cap = review_task_cap(goal, settings)
-    if min(numbers.left, numbers.goal_left) < cap:
-        raise Held("no_capacity", no_capacity_why(numbers.left, numbers.goal_left, goal, cap))
+    share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
+    cap = min(review_task_cap(goal, settings), goal.session_budget - share, goal.day_budget)
+    if numbers.goal_left < cap:
+        remaining = cap * (2 if role == "reviewer" else 1) + share
+        extra = remaining - numbers.goal_left
+        held = Held("no_capacity", no_capacity_why(numbers.goal_left, goal, remaining))
+        held.required_total = goal.total_budget + extra
+        raise held
+    if numbers.day_left < cap:
+        raise NextSession("daily budget")
+    if numbers.left < cap:
+        raise NextSession("session budget")
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
     judge: Sequence[str] = ()
     if step.state is not None:  # the ids the role's turn must name, as its check expects
@@ -2346,6 +2390,10 @@ async def _outcome(
         else:
             row.state, hold = "failed", detail.code
             verdict["why"] = lead_text(str(detail), 2000)
+            if detail.required_total:
+                verdict.update(
+                    required_total=detail.required_total, original_total=goal.total_budget, session=session.n
+                )
         body = (
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")

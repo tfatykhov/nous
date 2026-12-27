@@ -49,9 +49,9 @@ def objective(text: str) -> str | None:
     )
 
 
-def signature(token: str, chat_id: int, sender_id: int, message_id: int, text: str) -> str:
+def signature(token: str, chat_id: int, sender_id: int, message_id: int, text: str, *, tap: bool = False) -> str:
     """Bind the Telegram bot's owner check to one message. A general chat API secret cannot mint this proof."""
     data = json.dumps(
-        ["nous.telegram.goal.v1", chat_id, sender_id, message_id, text], ensure_ascii=True, separators=(",", ":")
+        ["nous.telegram.goal.tap" if tap else "nous.telegram.goal.v1", chat_id, sender_id, message_id, text], ensure_ascii=True, separators=(",", ":")
     ).encode()
     return hmac.new(token.encode(), data, hashlib.sha256).hexdigest()

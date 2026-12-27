@@ -24,7 +24,7 @@ import re
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -88,6 +88,7 @@ PURPOSES: frozenset[str] = frozenset(
         "promise_backing_check",  # F111: does one later call cover an overdue promise?
         "promise_gate_classifier",  # F111 stage 2: is one flagged sentence a promise (promise_classifier.py)
         "outside_judge",  # F118: the outside judge's verdict on a resolved decision (nous/judge/model_judge.py)
+        "goal_help",  # a bounded consultation for the lead of a goal
         "brief_judge",  # the details of a task brief the task does not need (nous/judge/brief_judge.py)
         "browser_task",
         "embedding",
@@ -449,6 +450,7 @@ class CallContext:
     turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
     review: bool = False
     required_tools: frozenset[str] = frozenset()
+    goal_root: UUID | None = None
     plan_origin: str | None = None
     effort: str = ""  # Requested by the owner, before translating for each attempt.
 
@@ -473,6 +475,28 @@ def context_kwargs(client: Any, ctx: CallContext) -> dict[str, Any]:
 
 # The fallback a caller sets around calls it cannot pass a context to (model_call_context). A scope reads it once,
 # when it is built.
+_GOAL_ROOT: ContextVar[UUID | None] = ContextVar("goal_root", default=None)
+
+
+@asynccontextmanager
+async def goal_scope(root_id):
+    """Carry a turn's provider boundary into nested checks and tool calls."""
+    token = _GOAL_ROOT.set(root_id or _GOAL_ROOT.get())
+    try:
+        yield
+    finally:
+        _GOAL_ROOT.reset(token)
+
+
+def scoped_call(ctx):
+    root = _GOAL_ROOT.get()
+    if root is None or ctx.goal_root:
+        return ctx
+    from dataclasses import replace
+
+    return replace(ctx, goal_root=root)
+
+
 _FALLBACK_CALL_CONTEXT: ContextVar[CallContext | None] = ContextVar("f108_fallback_call_context", default=None)
 # The scope whose HTTP request is in flight in this context (``ModelCallScope.bind_for_request``), so a client's HTTP
 # response hook can add attempts to it. A different variable from the fallback, with a different job. It is never

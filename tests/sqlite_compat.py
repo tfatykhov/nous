@@ -122,6 +122,8 @@ def _rewrite_sql_for_sqlite(sql_text: str) -> str:
     """Strip PG schema prefixes and rewrite PG functions for SQLite."""
     # Remove schema prefixes (heart.facts -> facts)
     sql_text = _SCHEMA_PREFIXES.sub('', sql_text)
+    # The team command constraint checks for a key, including one whose value is JSON null.
+    sql_text = sql_text.replace("server_access ? 'generation'", "json_type(server_access, '$.generation') IS NOT NULL")
     # ON CONFLICT DO NOTHING with constraint name -> simpler form
     sql_text = re.sub(
         r"ON CONFLICT\s*\([^)]+\)\s*DO\s+NOTHING",

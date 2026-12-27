@@ -143,6 +143,7 @@ def test_the_extra_tool_names_collide_with_no_registered_tool_and_are_not_in_the
         "goal_note",
         "goal_plan",
         "task_assign",
+        "ask_nous",
         "team_status",
         "ready_for_review",
         "task_drop",

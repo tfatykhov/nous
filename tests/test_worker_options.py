@@ -176,6 +176,7 @@ RUNS_OR_STARTS = {
     "goal_note",
     "goal_plan",
     "task_assign",  # a task of a team
+    "ask_nous",  # may start a helper
     "ready_for_review",  # a team's finished work, frozen for review
     "task_drop",  # the lead drops a team task that ended without its work
 }

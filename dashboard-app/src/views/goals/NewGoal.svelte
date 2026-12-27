@@ -1,6 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
+  import GoalTargets from './GoalTargets.svelte';
+  import type { GoalTarget } from '../../lib/goals';
+  import GoalServer from './GoalServer.svelte';
+  import { getGoal, serverBody, type ServerChoice } from '../../lib/goals';
   import GoalDeliveryRule from './GoalDeliveryRule.svelte';
   import type {DeliveryRule} from '../../lib/goals';
   import GoalTools from './GoalTools.svelte';
@@ -86,7 +90,9 @@
   const pick = $derived(options.tools ?? null);
   const chosenRows = $derived((pick?.available ?? []).filter((o) => chosen.includes(o.tool)));
 
-  const cmd = $derived(options.commands ?? null);
+  let targets = $state<GoalTarget[]>([]);
+  let server = $state<ServerChoice | null>(null);
+  const cmd = $derived(options.server?.available ? null : options.commands ?? null);
   let commandsOn = $state(false);
   /** The hours a new goal starts with: a day, or less where the server allows less. */
   const startHours = () => String(Math.min(24, options.commands?.max_hours ?? 24));
@@ -138,7 +144,7 @@
     e.preventDefault();
     tried = true;
     refused = null;
-    if (sending || madeDraft || createProblems(form, options).length || commandsWrong !== null) return;
+    if (sending || madeDraft || createProblems(form, options).length || commandsWrong !== null || server?.problem) return;
     if (pick && chosen.length && !confirmingTools) {
       confirmingTools = true;
       await tick();
@@ -152,7 +158,7 @@
     if (sending) return;
     confirmingTools = false;
     sending = true;
-    const start = withTeam;
+    const start = withTeam || !!server || targets.length > 0;
     try {
       const made = await createGoal(body());
       const failed = picked.length ? await attachFiles(made.ref, picked) : [];
@@ -174,7 +180,14 @@
   /** Approve the goal with a team that was just made. A refusal leaves the draft, and says so. */
   async function startIt(ref: string) {
     try {
-      await goalAction(ref, 'approve');
+      if (server || targets.length) {
+        const goal = await getGoal(ref);
+        if (!goal.enabled) throw new Error();
+        await goalAction(ref, 'approve', {
+          ...(server ? serverBody(server, goal.updated_at) : { revision: goal.updated_at }),
+          ...(targets.length && { targets }),
+        });
+      } else await goalAction(ref, 'approve');
       onCreated(ref, true);
     } catch (err) {
       madeDraft = ref;
@@ -354,6 +367,10 @@
       <GoalTools {pick} bind:chosen disabled={sending} team={withTeam} />
     {/if}
 
+    <GoalTargets text={[form.title, form.objective, form.done_when].join(' ')} bind:targets disabled={sending} />
+    {#if options.server}
+      <GoalServer options={options.server} team={withTeam} bind:choice={server} disabled={sending} />
+    {/if}
     {#if cmd && withTeam}<p class="hint">{TEAM_NO_COMMANDS}</p>{/if}
     {#if cmd && !withTeam}
       <div class="commands" role="group" aria-labelledby="goal-new-commands-l">
@@ -408,8 +425,8 @@
       {#if teamTicked && !withTeam}<p class="reason" role="status">{noTeamText(teams?.off ?? null)} <a href={routeHref('limits', 'team')}>Limits and tools, Team</a></p>{/if}
       <div class="actions">
         <Button type="submit" id="goal-new-submit" size="sm" class="max-md:min-h-11 max-md:px-4"
-          disabled={sending || commandsWrong !== null || madeDraft !== null}>
-          {withTeam ? (sending ? 'Starting…' : TEAM_START_LABEL) : sending ? 'Creating…' : 'Create draft'}
+          disabled={sending || commandsWrong !== null || madeDraft !== null || !!server?.problem}>
+          {server || targets.length ? (sending ? 'Starting…' : 'Start goal') : withTeam ? (sending ? 'Starting…' : TEAM_START_LABEL) : sending ? 'Creating…' : 'Create draft'}
         </Button>
       </div>
     {/if}

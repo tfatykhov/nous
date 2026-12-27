@@ -17,7 +17,8 @@ from nous.storage.models import ChatMessage, Episode
 async def start(s: AsyncSession, agent: str) -> int:
     """Turns are inserted in pairs in session order. Result links never divide a session."""
     messages = select(ChatMessage.id).where(
-        ChatMessage.agent_id == agent, ChatMessage.status != "deleted", ChatMessage.role != "result"
+        ChatMessage.agent_id == agent, ChatMessage.status != "deleted", ChatMessage.role != "result",
+        ChatMessage.origin != "background",
     )
     last = (
         await s.execute(messages.add_columns(ChatMessage.session_id).order_by(ChatMessage.id.desc()).limit(1))

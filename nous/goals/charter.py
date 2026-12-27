@@ -186,8 +186,13 @@ def tools_section(
     return "\n".join([TOOLS_HEADING, *kept, rule])
 
 
-def commands_line(until: Any) -> str:
+def commands_line(until: Any, goal: Any = None) -> str:
     """``COMMANDS_LINE`` for the end ``until``."""
+    from nous.goals import server_work
+
+    if access := server_work.current(goal):
+        guide = server_work.GUIDE + " " if goal.team else ""
+        return guide + server_work.instructions(access)
     return COMMANDS_LINE.format(until=f"{until:%Y-%m-%d %H:%M}")
 
 
@@ -237,7 +242,7 @@ def _charter(
     if pace_line is not None:
         text = f"{text}\n{pace_line} {EACH_DAY}"
     if commands_until is not None:
-        text = f"{text}\n{commands_line(commands_until)}"
+        text = f"{text}\n{commands_line(commands_until, goal)}"
     return text if tools is None else f"{text}\n\n{tools_section(tools, owner_sends, team=team)}"
 
 
@@ -636,7 +641,7 @@ def goal_block(
         if team:
             head = f"{head}\n{TEAM_LINE}"
         if commands_until is not None:
-            head = f"{head}\n{commands_line(commands_until)}"
+            head = f"{head}\n{commands_line(commands_until, goal)}"
         if tools is not None:
             head = f"{head}\n{tools_section(tools, owner_sends, team=team, words=level == 0, limit=tools_limit)}"
         return head

@@ -504,6 +504,8 @@ class ToolDispatcher:
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
+        self.server_authorize = None
+        self.check_service = None
         self.publish_app: Callable[..., Any] | None = None
         self.action_watch = None
         self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
@@ -836,6 +838,18 @@ class ToolDispatcher:
                 args["_keep"] = functools.partial(self.background_files, ctx)
             if name == "browser_task" and ctx.chat_delivery is not None:
                 args["_on_view"] = ctx.chat_delivery.view
+            if (
+                self.check_service and ctx.root_intention_id and ctx.kind != "approved_action"
+                and (name.startswith(MCP_TOOL_PREFIX) or name in {"browser_task", "send_email", "send_file"})
+            ):
+                from nous.goals.store import GoalRefused
+
+                try:
+                    await self.check_service(ctx, name, args)
+                except GoalRefused as exc:
+                    return str(exc), True
+                except Exception:
+                    return "Check the approved service and destination before trying again.", True
             if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:
                 outcome.screens = ctx.chat_delivery.screens
             if name in self._BACKGROUND_AWARE_TOOLS:
@@ -854,6 +868,8 @@ class ToolDispatcher:
                 args = {**args, "_actor": cancel_provenance.context_actor(ctx.kind)}
             if session_id is not None and name == "spawn_task":
                 args = {**args, "_session_id": session_id}
+                if ctx.session_id == session_id and (owner_turn := ctx.helper_turn):
+                    args["_owner_turn"] = owner_turn
             if ctx.decision_id and name in ("spawn_task", "spawn_sync"):
                 # F099 Phase 0a: the spawning turn's Plan decision, stored on the
                 # subtask row so its reason outlives the turn. Not a routing key.
@@ -922,7 +938,16 @@ class ToolDispatcher:
                 # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
                 command = str(args.get("command", ""))
                 runner = lineage_runs_runner(command)
+                if ctx.team_task is not None and (not goal_commands or not self.server_authorize):
+                    return "Server work is not available. Check the approval on the goal page.", True
                 if goal_commands:
+                    if self.server_authorize:
+                        try:
+                            access = await self.server_authorize(ctx, command)
+                        except Exception:
+                            return "Server work could not be verified. Check the approval on the goal page.", True
+                        if access:
+                            args["_server_access"] = access
                     # A call that runs any command: the lineage environment, never the build one (so git push
                     # keeps the code-host token), and no stdin.
                     args = {
@@ -1023,7 +1048,10 @@ class ToolDispatcher:
             result = None
             try:
                 self._card_progress(ctx, name)
-                result = await handler(**args)  # P0-6: **kwargs unpacking
+                from nous.observability.model_calls import goal_scope
+
+                async with goal_scope(ctx.root_intention_id):
+                    result = await handler(**args)  # P0-6: **kwargs unpacking
             finally:
                 _outcome_var.reset(token)
                 if outcome is not None and outcome.watch is not None:
@@ -4160,6 +4188,7 @@ def create_subtask_tools(
         # parent_session_id (Codex round-14 P2). Not exposed in the public
         # tool schema.
         _lookup_token: str | None = None,
+        _owner_turn: int | None = None,
         _session_id: str | None = None,
         _channel: str | None = None,  # F098: injected by ToolDispatcher
         _decision_id: str | None = None,  # F099 Phase 0a: injected by ToolDispatcher
@@ -4290,6 +4319,8 @@ def create_subtask_tools(
             worker_stamp = worker_options.build_stamp(worker_persona, worker_tools)
             if worker_stamp:
                 _metadata = {**(_metadata or {}), **worker_stamp}
+            if _owner_turn and _session_id and not _lookup_token and settings.subtask_hardening_enabled:
+                _metadata = {**(_metadata or {}), "helper": {"turn": _owner_turn}}
             if solo_box:
                 _metadata[team_task.SOLO_BOX_KEY] = True
             notes = [
@@ -4593,7 +4624,7 @@ def create_subtask_tools(
                     settings,
                 )
 
-            from nous.handlers.time_parser import parse_every, parse_when
+            from nous.handlers.time_parser import next_fire_text, parse_every, parse_when
 
             # F101: validated by ScheduleManager.create (a ValueError names the bad one).
             policies = {
@@ -4633,7 +4664,7 @@ def create_subtask_tools(
                     **intentions.intention_kwargs(spec),
                 )
 
-            next_fire = schedule.next_fire_at.isoformat() if schedule.next_fire_at else "N/A"
+            next_fire = next_fire_text(schedule.next_fire_at, getattr(settings, "goals_timezone", ""))
             return {
                 "content": [
                     {
@@ -5070,7 +5101,12 @@ _SCHEDULE_TASK_SCHEMA: dict[str, Any] = {
         },
         "every": {
             "type": "string",
-            "description": "Recurring pattern: 'daily at 8am', '30 minutes', 'every monday at 10am'",
+            "description": (
+                "Positive whole minutes, hours, days or weeks (e.g. '30 minutes'), or daily, every day, "
+                "weekdays, every weekday or named days at one time (e.g. 'daily at 2:45pm', "
+                "'every Monday and Thursday at 21:20'), or five-field cron ('0 8 * * 1-5'). "
+                "Times and cron default to UTC. Append a zone such as ET or Asia/Kolkata for a fixed UTC conversion."
+            ),
         },
         "notify": {
             "type": "boolean",

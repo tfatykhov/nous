@@ -1,6 +1,7 @@
 """A goal whose tasks may run any command until an end time (``brain.goals.mode = 'commands'``, migration 118).
 
-The owner chooses it when creating the goal or later, from the goal's page (``GoalStore.allow_commands``), each time
+For deadline-based owner approval see server_work. Only the Server task of a team receives that grant.
+For the original timed form the owner chooses it when creating the goal or later, from the goal's page (``GoalStore.allow_commands``), each time
 with a number of hours and a typed sentence (``confirm_sentence``). The end time of a draft's choice is set when the
 goal is approved (``GoalStore.approve``); an active or paused goal's is set at once. It is at most ``max_hours`` hours
 away and at most the goal's deadline, and at most ``max_goals`` goals are in the mode at a time: both are limits the
@@ -172,7 +173,9 @@ def mode_refs(state: str, *, why: str | None = None, via: str | None = None) -> 
 
 
 # The values that return a goal to contained, in the UPDATE of the change that ends its mode.
-CONTAINED_VALUES: Mapping[str, Any] = MappingProxyType({"mode": MODE_CONTAINED, "mode_hours": None, "mode_until": None})
+CONTAINED_VALUES: Mapping[str, Any] = MappingProxyType(
+    {"mode": MODE_CONTAINED, "mode_hours": None, "mode_until": None, "server_access": None}
+)
 
 
 def max_hours(settings: Any) -> int:
@@ -258,6 +261,7 @@ class CommandsEntry:
     session_n: int
     expires_at: float
     wall_expires_at: float
+    team: bool = False
 
 
 class CommandsView(Protocol):
@@ -285,6 +289,12 @@ def decide_commands(view: CommandsView, ctx: ExecutionContext) -> CommandsEntry 
             return None
         entry = view.commands_entry(root)
         if entry is None or not view.now() < entry.expires_at or not view.wall_now() < entry.wall_expires_at:
+            return None
+        if entry.team:
+            from nous.goals.server_work import TOOLS
+            if ctx.team_task is None or not set(TOOLS).issubset(ctx.worker_tools or ()):
+                return None
+        elif ctx.team_task is not None:
             return None
         return entry
     except Exception as exc:

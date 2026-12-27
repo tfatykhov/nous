@@ -47,6 +47,17 @@ async def test_creating_a_schedule_needs_the_owners_or_the_proxys_secret_in_ever
     assert app.state.entry_gate.drain_counts() == {}  # not the entry gate's: nothing is counted
 
 
+async def test_rest_uses_the_same_recurring_parser(tmp_path):
+    heart = _schedule_heart()
+    app = _rest_app(tmp_path, "enforce", heart=heart)
+    for every, expected in (("every Monday at 1:00 Asia/Kolkata", 200), ("daily at 8am and 8pm", 400)):
+        body = json.dumps({"task": "Check the weather", "every": every}).encode()
+        response = await _send(app, "POST", "/schedules", content=body, headers=PROOFS["owner"])
+        assert response.status_code == expected, response.text
+    heart.schedules.create.assert_awaited_once()
+    assert heart.schedules.create.await_args.kwargs["cron_expr"] == "30 19 * * 0"
+
+
 async def test_creating_a_schedule_is_refused_before_the_body_is_read(tmp_path) -> None:
     heart = _schedule_heart()
     response = await _send(_rest_app(tmp_path, "off", heart=heart), "POST", "/schedules", content=b"\xff not json")

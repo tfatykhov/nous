@@ -18,11 +18,12 @@
   } = $props();
 
   let word = $derived(phaseWords(cycle));
-  type Shown = { ref: string; n: number; version: number };
+  let topUp = $derived(review.enabled && cycle.held_reason === 'no_capacity' ? cycle.required_total ?? undefined : undefined);
+  type Shown = { ref: string; n: number; version: number; required_total?: number };
   let asked = $state<Shown | null>(null);
   let busy = $state(false);
   let result = $state<{ text: string; ok: boolean } | null>(null);
-  const stillShown = (a: Shown) => a.ref === ref && a.n === cycle.n && a.version === cycle.version && cycle.can_restart;
+  const stillShown = (a: Shown) => a.ref === ref && a.n === cycle.n && a.version === cycle.version && a.required_total === topUp && (cycle.can_restart || !!topUp);
   // The question as it stands: none the moment what was asked about is no longer what is shown.
   let confirming = $derived(asked !== null && stillShown(asked) ? asked : null);
   $effect(() => {
@@ -36,7 +37,7 @@
     result = null;
     try {
       const answer = await restartFixing(sent.ref, sent);
-      result = { text: staysPaused ? `Cycle ${answer.n} started. The goal stays paused.` : restartedText(answer.n), ok: true };
+      result = { text: sent.required_total ? (staysPaused ? 'Total raised. The goal stays paused.' : 'Total raised. The review continues next session.') : staysPaused ? `Cycle ${answer.n} started. The goal stays paused.` : restartedText(answer.n), ok: true };
     } catch (err) {
       result = { text: refusalText(err), ok: false };
     }
@@ -63,8 +64,10 @@
   {#if cycle.phase === 'held'}
     <p class="line">Answering a question does not restart this review.</p>
   {/if}
-  {#if cycle.can_restart}
-    {#if staysPaused}
+  {#if cycle.can_restart || topUp}
+    {#if topUp}
+      <p class="line">Raise the total to {topUp.toLocaleString()} tokens. The daily limit stays the same.</p>
+    {:else if staysPaused}
       <p class="line">Restarting carries the findings into a new cycle. The goal stays paused until you resume it.</p>
     {:else}
       <p class="line">{review.enabled ? RESTART_TEXT : RESTART_OFF_TEXT}</p>
@@ -72,12 +75,12 @@
     <div class="actions">
       {#if confirming}
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => void restart()}>
-          {busy ? 'Working…' : RESTART_CONFIRM_LABEL}
+          {busy ? 'Working…' : topUp ? 'Yes, raise the total' : RESTART_CONFIRM_LABEL}
         </Button>
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asked = null; }}>Cancel</Button>
       {:else}
-        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version }; result = null; }}>
-          {RESTART_LABEL}
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version, required_total: topUp }; result = null; }}>
+          {topUp ? `Raise total to ${topUp.toLocaleString()}` : RESTART_LABEL}
         </Button>
       {/if}
     </div>

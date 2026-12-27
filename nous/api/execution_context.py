@@ -115,6 +115,7 @@ class ChatDelivery:
     # Keeps the pictures of a computer that Nous uses through a connected service. None: none are taken.
     screens: Screens | None = field(default=None, repr=False, compare=False)
     picture: Callable[[str], Awaitable[bool]] | None = field(default=None, repr=False, compare=False)
+    owner_turn: int | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -243,6 +244,15 @@ class ExecutionContext:
             raise ValueError("a team task's context is an internal_only subtask of its task's root")
         if self.coordinator and self.kind != "continuation":
             raise ValueError("only a continuation context is a coordinator's")
+
+    @property
+    def helper_turn(self) -> int | None:
+        """Only a foreground owner chat may create or direct its own standalone helpers."""
+        if (self.kind == "interactive" and self.chat_delivery and self.authority == AUTHORITY_OWNER
+                and self.mail.allowed is None and not (self.suggested_step or self.mail.opened
+                                                       or self.outside or self.intention_id)):
+            return self.chat_delivery.owner_turn
+        return None
 
     @property
     def is_background(self) -> bool:

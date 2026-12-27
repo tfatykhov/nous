@@ -60,6 +60,7 @@ class CycleView(TypedDict):
     held_reason: HeldReason | None  # set exactly when phase == "held"
     # The harness's words for a hold of the review's own means (why the reviewer could not run), from the held review;
     # None otherwise. It can name a file of the work: render as text.
+    required_total: int | None
     held_why: str | None
     findings: list[str]
     notes: list[str]  # non-blocking P3s, never carried into a restarted cycle
@@ -101,7 +102,8 @@ class ReviewService(Protocol):
     async def view(self, agent_id: str, goal_id: str) -> ReviewView:
         """The goal's ``review`` field."""
 
-    async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
+    async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str,
+                             required_total: int | None = None) -> RestartResult:
         """Restart fixing of a current, held one-off cycle, once: under the goal lock compare ``version``, carry its
         unresolved findings, open cycle n+1 and resume the goal once, atomically. Raises ``ReviewActionRefused``
         ``stale`` (another version) or ``ineligible`` (daily, not held, already restarted)."""

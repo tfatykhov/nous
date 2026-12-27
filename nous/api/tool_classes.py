@@ -113,6 +113,7 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "goal_note": _reach(_WRITE, private=False, out=False),
     "goal_plan": _reach(_WRITE, private=False, out=False),
     # F124: a coordinator gives a member a task, and reads how its tasks stand (per-turn extra tools, the same way).
+    "ask_nous": _reach(_SPAWN, private=False, out=False),
     "task_assign": _reach(_SPAWN, private=False, out=False),
     "team_status": _reach(_READ, private=False, out=False),
     # The team review: the coordinator declares the finished work ready, and the harness freezes it for review.

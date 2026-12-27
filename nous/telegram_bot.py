@@ -1127,6 +1127,37 @@ class NousTelegramBot:
         if not self._is_owner(chat_id, user_id):
             await self._answer_callback(query_id, "Not authorized.")
             return
+        data = query.get("data")
+        if isinstance(data, str) and re.fullmatch(r"f099:(?:g:[a-f0-9]{32}:(?:start|allow|change|later)|resume:[a-f0-9]{32})", data):
+            headers = self._owner_headers()
+            message_id = message.get("message_id")
+            if not headers or not message_id or user_id != chat_id or chat_id <= 0 or query["from"].get("is_bot"):
+                await self._answer_callback(query_id, "This card is unavailable.")
+                return
+            await self._answer_callback(query_id, "Checking the draft")
+            headers["X-Nous-Telegram-Proof"] = telegram_intake.signature(
+                self.bot_token, chat_id, user_id, message_id, data, tap=True
+            )
+            status, result = await self._owner_post(
+                "/goals/telegram-choice",
+                {"chat_id": chat_id, "sender_id": user_id, "message_id": message_id, "text": data},
+                headers,
+            )
+            text = result.get("message") if status == 200 else None
+            await self._send_owner(chat_id, text or "Could not confirm that choice. Check Goals.")
+            return
+        if isinstance(data, str) and re.fullmatch(r"f099:allow:[a-f0-9]{32}", data):
+            if user_id != chat_id or query["from"].get("is_bot"):
+                await self._answer_callback(query_id, "Not authorized.")
+                return
+            await self._answer_callback(query_id, "Checking approval")
+            ref = data.split(":")[-1]
+            status, body = await self._owner_post(
+                f"/intentions/proposals/{ref}/decide",
+                {"decision": "allow_goal", "actor": f"telegram:{user_id}"}, headers=self._owner_headers(),
+            )
+            await self._send_owner(chat_id, describe_decision(status, body, True, ref[:8])[0])
+            return
         parsed = parse_callback(query.get("data"))
         if parsed is None:
             await self._answer_callback(query_id, "Unknown button.")
@@ -1187,7 +1218,7 @@ class NousTelegramBot:
             )
             if status == 404:
                 return False  # no such question: ordinary chat, as before 2d
-            await self._send_owner(chat_id, describe_answer(status, body))
+            await self._answer_receipt(chat_id, status, body)
             return True
         if command == "/intentions" and not rest.strip():
             status, body = await self._owner_get(f"/intentions?state=open&limit={INTENTIONS_SHOWN + 1}")
@@ -1235,6 +1266,19 @@ class NousTelegramBot:
             return await self._try_answer_reply(chat_id, user_id, reply_to["message_id"], text.strip())
         return False
 
+    async def _answer_receipt(self, chat_id, status, body):
+        if status == 200 and body.get("hold"):
+            pause = body.get("pause_id", "")
+            if re.fullmatch(r"[a-f0-9]{32}", pause):
+                markup = {"inline_keyboard": [[{"text": "Resume", "callback_data": f"f099:resume:{pause}"}]]}
+                await self._tg("sendMessage", params={
+                    "chat_id": chat_id, "text": body["hold"], "reply_markup": json.dumps(markup),
+                })
+                return
+            await self._send_owner(chat_id, body["hold"])
+            return
+        await self._send_owner(chat_id, describe_answer(status, body))
+
     async def _try_answer_reply(self, chat_id: Any, user_id: Any, message_id: Any, text: str) -> bool:
         """A reply to a bot message: the answer to the question that was sent as it. Only a 200 (recorded) or a 409
         (a known question that can no longer be answered) proves the reply was addressed to a question; anything
@@ -1250,7 +1294,7 @@ class NousTelegramBot:
             logger.warning(_OWNER_REFUSED_LOG)
         if status not in (200, 409):
             return False
-        await self._send_owner(chat_id, describe_answer(status, body))
+        await self._answer_receipt(chat_id, status, body)
         return True
 
     async def _show_identity(self, chat_id: int) -> None:

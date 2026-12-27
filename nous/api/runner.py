@@ -121,6 +121,7 @@ from nous.observability.model_calls import (
     analyze_sections,
     context_kwargs,
     current_fallback,
+    goal_scope,
     model_call_context,
     payload_preamble,
     system_sections,
@@ -238,7 +239,7 @@ CLOSING_REPORT_NOTE = (
 )
 CAP_WARNING_NOTE = (
     "80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
-    "with box_keep if you work in the sandbox, then finish, or say in your report what is left."
+    "with box_keep if you work in the sandbox. Record work done, files and what is open. Report partial if needed."
 )
 # What a team's run is told, once, when it ends its turn with words and no report (_tool_loop): only the tool delivers.
 TEXT_END_NOTE = (
@@ -1410,7 +1411,8 @@ class AgentRunner:
                 },
                 session_id=session_id,
             )
-            return Refusal(tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name), "internal_only")
+            text = tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name, path=tool_policy.server_path(self._settings))
+            return Refusal(text, "internal_only")
         # F099 section 4.4: an internal_only turn, and an approved_action call, are
         # enforced here FIRST, whatever the two mode settings say. The modes are for
         # tuning the ordinary rules; this is a security floor. For both, a call to a
@@ -2373,6 +2375,7 @@ class AgentRunner:
             frame_id=frame_id,
             subtask_id=ctx.subtask_id,
             dag_id=ctx.dag_id,
+            goal_root=ctx.root_intention_id,
             trace_id=trace_id,
             cache_ttl="1h" if ctx.box is not None else None,
             turn_model=ctx.turn_model if purpose != "compaction" else None,
@@ -2617,7 +2620,7 @@ class AgentRunner:
         # internal awaits while a fresh run_turn coroutine has interleaved
         # and is mid-turn — the new turn would be orphaned. The lock is
         # released automatically on every exit path (return, raise).
-        async with self._get_session_lock(session_id):
+        async with self._get_session_lock(session_id), goal_scope(_ctx.root_intention_id):
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: the turn row's start
             conversation = await self._get_or_create_conversation(session_id)
 
@@ -2936,7 +2939,8 @@ class AgentRunner:
                             **({"images_sent": len(first_images)} if first_images else {}),
                             # Passed only for a team's run, so every other call is as before.
                             **({"token_cap": token_cap} if token_cap is not None else {}),
-                            **({"extend_cap": extend_cap, "cap_evidence": cap_evidence} if extend_cap else {}),
+                            **({"extend_cap": extend_cap} if extend_cap else {}),
+                            **({"cap_evidence": cap_evidence} if cap_evidence is not None or extend_cap else {}),
                             **({"stop_check": stop_check} if stop_check is not None else {}),
                             **({"max_rounds": max_rounds} if max_rounds is not None else {}),
                         )
@@ -3417,7 +3421,9 @@ class AgentRunner:
         # is cached_messages, a copy: a replaced entry is a new dict, so the caller's messages stay as they were.
         if tail_notes:
             for index, note in tail_notes:
-                if "thinking" in payload and note not in (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE):
+                if "thinking" in payload and not note.startswith(
+                    (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE, "Correction from the team lead:", "Correction from Nous:")
+                ):
                     continue
                 if 0 <= index < len(cached_messages) and cached_messages[index].get("role") == "user":
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
@@ -4745,6 +4751,8 @@ class AgentRunner:
                                                 _snap_blocked,
                                                 "blocked",
                                             )
+                                if tool_name == "message_helper" and not _ctx.helper_turn:
+                                    _snap_blocked = "Send helper messages from a fresh owner chat turn."
                                 if _snap_blocked is not None:
                                     result_text, is_error = _snap_blocked, True
                                     duration_ms = int((time.monotonic() - start_time) * 1000)
@@ -5852,6 +5860,21 @@ class AgentRunner:
                     raise team_task.ReviewRunEnded(f"the model refused the request as too long: {e}") from e
                 raise
 
+        def keep_member_text(text: str, reason: str) -> None:
+            # A prose answer after the report prompts (or a cut answer). Never promote a
+            # refusal, broken structured result, review or cap exit to completed work.
+            if (team_report and not ctx.review and reason in ("end_turn", "max_tokens")
+                    and text.strip() and not text.lstrip().startswith(("{", "["))
+                    and total_usage["input_tokens"] + total_usage["output_tokens"] < token_cap):
+                evidence.plain_answer = text.replace("\x00", "")
+
+        def add_corrections() -> None:
+            if evidence.corrections and not ctx.review:
+                text = "\n".join(evidence.corrections)
+                label = "Correction from the team lead:" if ctx.team_task else "Correction from Nous:"
+                sent_notes.append((len(messages) - 1, label + "\n" + text))
+                evidence.corrections.clear()
+
         async def closing_report() -> str:
             """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
             only the first accepted final report is executed. The text the turn ends with. Not made once the row was
@@ -5859,6 +5882,7 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its closing call (session=%s)", session_id)
                 return "Stopped."
+            add_corrections()
             kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
                 "messages": messages,
@@ -5946,9 +5970,11 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
+            add_corrections()
             spent = total_usage["input_tokens"] + total_usage["output_tokens"]
             if token_cap is not None and not ctx.review and not cap_warned and spent * 5 >= token_cap * 4:
-                sent_notes.append((len(messages) - 1, CAP_WARNING_NOTE))
+                remaining = max(0, token_cap - spent)
+                sent_notes.append((len(messages) - 1, f"{CAP_WARNING_NOTE} {remaining:,} tokens left."))
                 cap_warned = True
             if token_cap is not None and spent >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
@@ -6119,6 +6145,7 @@ class AgentRunner:
                 except ValueError:
                     report = None
                 if not isinstance(report, dict) or api_response.stop_reason != "end_turn":  # a refusal is no report
+                    keep_member_text(ended_with, api_response.stop_reason)
                     return ended_with, all_tool_results, total_usage, all_thinking_blocks
                 call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": FINAL_REPORT}
                 kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
@@ -6148,6 +6175,7 @@ class AgentRunner:
                     messages.append({"role": "user", "content": TEXT_END_NOTE})
                     turns += 1
                     continue
+                keep_member_text(said, api_response.stop_reason)
                 response_text = said
                 logger.debug(
                     "tool-loop terminal: stop=%s blocks=%s text_len=%d thinking=%d turns=%d toolcalls=%d",
@@ -6473,7 +6501,12 @@ class AgentRunner:
                         # WITHOUT registering globally — no leak risk on crash.
                         if extra_tools and tool_name in extra_tools:
                             _schema, executor = extra_tools[tool_name]
-                            result_text, is_error = await executor(**tool_input)
+                            if tool_name == "message_helper" and (
+                                is_background or not ctx.helper_turn
+                            ):
+                                result_text, is_error = "Send helper messages from a fresh owner chat turn.", True
+                            else:
+                                result_text, is_error = await executor(**tool_input)
                             # Short-circuit: a successful TERMINAL extra tool ends the
                             # loop. F061's submit_final_report means "I am done" — even
                             # when the model voluntarily called it (force_tool was None
@@ -6776,15 +6809,17 @@ You are answering in the chat of the companion app. Format accordingly:
   owner would say them, in at most 40 characters, without an address. Offer only what your own tools can do now:
   never sending, buying, deleting or approving, and nothing that needs a connected service. Most replies need none.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
-  An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
+  Use prepare_goal when offered for a request needing more than one sitting. A draft waits for Start.
+  Suggest it at most once in a conversation and never after a refusal. After Change, revise using the next message.
 """
 
     _TELEGRAM_FORMAT_INSTRUCTIONS = """## Output Formatting (Telegram)
 You are responding in Telegram. Format accordingly:
 
 Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
-An ordinary chat reply cannot start a durable goal. When the owner asks how to delegate one, explain that
-they can send /goal followed by the objective in their private owner chat when goal intake is enabled.
+Use prepare_goal when offered for a request needing more than one sitting. A draft waits for Start.
+Suggest it at most once and never after a refusal. After Change, revise using the next message.
+The owner can also send /goal followed by the objective in their private chat when goal intake is enabled.
 
 For structured information, use this style:
 

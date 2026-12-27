@@ -405,7 +405,7 @@ async def test_a_device_token_is_refused_on_every_owner_route(
         for method, path in await _owner_routes(app):
             concrete = re.sub(r"\{[^}]+\}", "ffffffff", path)
             response = await client.request(method, concrete, content=b"{}", headers=headers)
-            if proof == "proxy-json" and path == "/goals/telegram-intake":
+            if proof == "proxy-json" and path in ("/goals/telegram-choice", "/goals/telegram-intake"):
                 assert response.status_code == 403 and response.json() == {"error": "Telegram owner proof required"}
             elif proof in OWNER_PROVEN:
                 assert response.status_code not in (403, 415), (method, path, response.text)

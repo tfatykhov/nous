@@ -400,7 +400,7 @@ def make_propose_action_executor(
         if problems:
             return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
         cls = tool_class(tool)
-        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
+        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool, settings)) is not None:
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
@@ -1468,7 +1468,10 @@ class ContinuationRunner:
         # The arrival's state lives here, not in _turn, so that every failure below charges what the turn spent.
         state = ArrivalState()
         try:
-            return await self._decide(claim, state)
+            from nous.observability.model_calls import goal_scope
+
+            async with goal_scope(root_id):
+                return await self._decide(claim, state)
         except asyncio.CancelledError:
             if cancel_requested():
                 # A stop or a cancel: free the claim so the result is not stuck for a lease, without charging an
@@ -2278,7 +2281,7 @@ class ContinuationRunner:
     # ------------------------------------------------------------------
 
     async def decide_proposal(
-        self, proposal_id: UUID, *, approve: bool, actor: str, wait: bool = True
+        self, proposal_id: UUID, *, approve: bool, actor: str, wait: bool = True, standing: bool = False
     ) -> continuation.ProposalExecution:
         """The owner's decision on a proposal. An approve of a proposal that is ``approved`` (decided just now, or
         by an earlier call that never got as far as running it) runs the call and returns its result; every other
@@ -2289,7 +2292,7 @@ class ContinuationRunner:
         through the chain's next report. The REST routes and the bot keep ``wait=True``."""
         async with self._db.session() as session:
             decision = await continuation.decide_proposal(
-                session, self._agent_id, proposal_id, approve=approve, actor=actor, settings=self._settings
+                session, self._agent_id, proposal_id, approve=approve, actor=actor, settings=self._settings, standing=standing
             )
             await session.commit()
         if decision.changed:
@@ -2363,7 +2366,7 @@ class ContinuationRunner:
                     )
                 ).scalar_one_or_none()
                 # In the claim's transaction: a read that fails takes the claim back, and the next sweep tries again.
-                team_refusal = tool_policy.team_proposal_refusal(proposal.tool)
+                team_refusal = tool_policy.team_proposal_refusal(proposal.tool, self._settings)
                 if team_refusal is not None and not await self._is_team_root(session, proposal.root_id):
                     team_refusal = None
             await session.commit()
@@ -2478,7 +2481,7 @@ class ContinuationRunner:
                 question_id, text=text, actor=actor, resume_pause=resume_pause
             )
             if taken is not None:
-                return taken
+                return await self._answer_notice(taken)
         async with self._db.session() as session:
             recorded = await continuation.record_answer(
                 session, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
@@ -2486,6 +2489,16 @@ class ContinuationRunner:
             await session.commit()
         if recorded.woke_arrival:
             self.wake()
+        return await self._answer_notice(recorded)
+
+    async def _answer_notice(self, recorded):
+        if self._goals is not None and not recorded.resumed:
+            from nous.goals.awaiting import answer_notice
+
+            try:
+                return await answer_notice(self._db, self._agent_id, recorded)
+            except Exception:
+                logger.warning("Could not check goal status after the answer")
         return recorded
 
     # ------------------------------------------------------------------

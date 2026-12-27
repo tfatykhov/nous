@@ -45,6 +45,23 @@ def _merge_metadata(patch: dict):
     return current.op("||")(cast(patch, JSONB))
 
 
+def corrections(run) -> list[str]:
+    """Corrections accepted for this run, in delivery order. Never inherited by a new run."""
+    notes = (getattr(run, "metadata_", None) or {}).get("lead_corrections", [])
+    return notes if isinstance(notes, list) else []
+
+
+def queue_correction(run: Subtask, previous: list[str], text: str) -> bool:
+    """Append under the caller's row lock, only to the exact brief it checked."""
+    if run.status not in ("pending", "running") or previous != corrections(run) or len(previous) >= 4:
+        return False
+    # Both callers cap the message before the spawn gate appends any required guidance.
+    if not text or text in previous:
+        return False
+    run.metadata_ = {**(run.metadata_ or {}), "lead_corrections": [*previous, text]}
+    return True
+
+
 class SubtaskQueueFull(ValueError):
     """Raised when the pending-subtask limit is reached.
 
@@ -186,6 +203,28 @@ class SubtaskManager:
                 task[:80],
             )
             return subtask
+
+    async def resume_helper(self, s, run, brief, intention):
+        """Caller holds the blocked row and checked the answer. Publish its one successor atomically."""
+        if (run.agent_id != self._agent_id or run.status != "completed" or run.final_outcome != "incomplete_blocked"
+                or run.dag_node_id or not run.started_at or not run.completed_at):
+            raise ValueError("This helper cannot be continued.")
+        meta = run.metadata_ or {}
+        source = meta.get("helper")
+        if not source or meta.get("answered_by"):
+            raise ValueError("This helper has already been answered.")
+        # Only copy the worker's approved tool and persona stamp. Lineage and run-local flags are never copied.
+        worker = {"worker": meta["worker"]} if "worker" in meta else {}
+        helper = {"turn": source["turn"], "previous": str(run.id)}
+        follow = await self.create(
+            brief, parent_session_id=run.parent_session_id, parent_channel=run.parent_channel,
+            priority=next(k for k, v in _PRIORITY_MAP.items() if v == run.priority),
+            timeout=run.timeout_seconds, notify=run.notify, metadata={**worker, "helper": helper},
+            model=run.model, frame_type=run.frame_type, output_format=run.output_format,
+            success_criteria=run.success_criteria, payload_schema=run.payload_schema, intention=intention, session=s,
+        )
+        run.metadata_ = {**meta, "answered_by": str(follow.id)}
+        return follow
 
     async def dequeue(self, worker_id: str) -> Subtask | None:
         """Atomically dequeue the highest-priority pending subtask."""

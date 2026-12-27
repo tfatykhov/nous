@@ -1566,12 +1566,12 @@ async def test_progress_extends_until_repeated_commands_force_a_partial_report(r
     _, result = await _execute(w, run)
     [task] = await rows(w)
     assert (task.token_cap, task.extended_to, task.extensions) == (20_000, 30_000, 1)
-    assert result.outcome == "incomplete_no_terminal"
+    assert result.outcome == "incomplete_blocked"  # kept as partly done: the lead can go on with it
     assert [call[0] for call in w.box.calls].count("make test") == 2
     assert {"skip_thinking", "tool_choice"}.isdisjoint(w.model.calls[-1])
     assert str(w.model.calls[-1]["tail_notes"]).count("80% of this task") == 1
     row = await w.env.heart.subtasks.get(run.id)
-    assert row.status == "failed" and row.metadata_["partial_cap"]
+    assert row.status == "completed" and row.metadata_["partial_cap"]
     assert row.report_jsonb["cap"] == 30_000 and row.report_jsonb["tokens"] == 40_000
     assert "STATUS.md" in str(row.report_jsonb["files"])
     status, failed = await tools(w).team_status()

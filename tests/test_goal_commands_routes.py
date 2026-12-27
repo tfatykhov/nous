@@ -80,7 +80,8 @@ async def test_options_carry_the_forms_words_only_with_the_flag_on(db):
         assert on["commands"]["sentence"].format(hours=unit) == C.confirm_sentence(hours)
     off = (await _env(db, goal_commands_enabled=False).call("GET", "/goals/options")).json()
     assert "commands" not in off
-    assert set(on) - {"commands"} == set(off)
+    assert "server" not in off
+    assert set(on) - {"commands", "server"} == set(off)
 
 
 async def test_the_owner_creates_a_goal_that_may_run_any_command(db):

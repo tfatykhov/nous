@@ -223,6 +223,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "unchanged request"),
     ("nous/llm/router.py", "Router.route", "client.call"): (1, "original system blocks, even on fallback"),
     ("nous/llm/router.py", "Router.stream", "self.claude.stream"): (1, "unchanged stream request"),
+    ("nous/llm/router.py", "Router._goal_stream", "self.claude.stream"): (1, "unchanged stream request"),
     ("nous/llm/router.py", "Router.call_streaming_aggregated", "self.claude.call_streaming_aggregated"): (
         1, "unchanged stream request"
     ),

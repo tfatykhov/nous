@@ -628,6 +628,29 @@ def _register_default_handlers(router: ActionRouter) -> None:
         offered = {str(o.get("id")) for o in (ctx.surface.data_model or {}).get("options", []) if isinstance(o, dict)}
         if option not in offered:
             return ActionResult(ok=False, message=f"option {option!r} was not offered by this surface")
+        key = getattr(ctx.surface, "dedup_key", None) or ""
+        if key.startswith("goal-resume:"):
+            from nous.goals import awaiting
+            from nous.goals.store import GoalRefused
+
+            if option == "resume":
+                try:
+                    await awaiting.resume_current(router._db, router._settings, UUID(key.split(":")[1]))
+                except GoalRefused as exc:
+                    return ActionResult(ok=False, message=str(exc))
+            return ActionResult(message="Resumed" if option == "resume" else "Still paused", resolve_surface=True)
+        if key.startswith("goal-draft:"):
+            from nous.goals import chat_drafts
+            from nous.goals.store import GoalRefused
+
+            try:
+                text = await chat_drafts.choose(
+                    router._db, router._settings, key.removeprefix(chat_drafts.PREFIX), option,
+                    proof="companion", session=ctx.surface.session_id,
+                )
+            except GoalRefused as exc:
+                return ActionResult(ok=False, message=str(exc))
+            return ActionResult(message=text, resolve_surface=True, data_patches=[("/summary", text)])
         node_id = node_id_from_dedup_key(getattr(ctx.surface, "dedup_key", None))
         if node_id is not None:
             return await _dag_approval_choose(ctx, node_id, option)
@@ -1011,6 +1034,10 @@ def _register_intention_handlers(router: ActionRouter) -> None:
             return ActionResult(ok=False, message=not_this_card)
         # An approve must not hold the request (and the surface lock) for the tool: wait=False (owner answer 3).
         extra = {"wait": False} if approve else {}
+        if approve and _context(ctx).get("scope") == "goal":
+            if not ctx.surface.data_model.get("can_allow_goal"):
+                return ActionResult(ok=False, message=not_this_card)
+            extra["standing"] = True
         try:
             outcome = await runner.decide_proposal(proposal_id, approve=approve, actor=_actor(ctx), **extra)
         except continuation.ProposalNotFound:
@@ -1048,7 +1075,7 @@ def _register_intention_handlers(router: ActionRouter) -> None:
         if text is None:
             return ActionResult(ok=False, message=answer_required)
         try:
-            await runner.answer_question(question_id, text=text, actor=_actor(ctx))
+            recorded = await runner.answer_question(question_id, text=text, actor=_actor(ctx))
         except continuation.QuestionNotFound:
             return ActionResult(ok=False, message="no such question")
         except continuation.AnswerRefused as refused:
@@ -1056,6 +1083,24 @@ def _register_intention_handlers(router: ActionRouter) -> None:
         except Exception:
             logger.exception("F099 intention card: answering question %s failed", question_id.hex[:8])
             return ActionResult(ok=False, message="the answer could not be processed")
+        if getattr(recorded, "hold", None):
+            from nous.a2ui.builders.approval import approval_gate
+
+            pause = recorded.pause_id
+            if pause:
+                followup = approval_gate({
+                    "title": "Resume this goal?", "summary": recorded.hold,
+                    "options": [{"id": "resume", "label": "Resume"}, {"id": "later", "label": "Stay paused"}],
+                    "owner_draft": True, "recommend_first": False,
+                })
+                try:
+                    await router._service.push_built(
+                        followup, dedup_key=f"goal-resume:{pause.hex}", reserved_key_ok=True,
+                        telegram_ping=False, notify=False,
+                    )
+                except Exception:
+                    logger.warning("Could not offer Resume after a saved answer")
+            return ActionResult(message=recorded.hold, resolve_surface=True)
         return ActionResult(message="Answer sent", resolve_surface=True)
 
     async def cancel(ctx: ActionContext) -> ActionResult:

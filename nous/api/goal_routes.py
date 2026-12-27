@@ -101,7 +101,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from typing import Annotated, Any, get_args
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import (
@@ -133,7 +133,7 @@ from nous.goals import activity as goal_activity
 from nous.goals import attachments as goal_attachments
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
-from nous.goals import default_prompt, pacing, team_view
+from nous.goals import assistance, default_prompt, pacing, server_work, team_view
 from nous.goals import team as goal_team
 from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
@@ -275,6 +275,7 @@ class RestartFixing(_Body):
 
     n: StrictInt = Field(ge=1)
     version: StrictInt = Field(ge=0)
+    required_total: StrictInt | None = Field(None, ge=1, le=1_000_000_000)
 
 
 class TelegramIntake(_Body):
@@ -349,7 +350,22 @@ class SandboxChange(SandboxState):
     confirm: StrictBool = False
 
 
+class ServerBody(_Body):
+    server: server_work.Request
+    revision: datetime
+
+
+class ChatChoices(_Body):
+    team: StrictBool
+    sandbox: StrictBool
+    internet: Literal["open", "off"]
+
+
 class ApproveGoal(_Body):
+    chat_choices: ChatChoices | None = None
+    targets: list[assistance.Target] = Field(default_factory=list, max_length=12)
+    server: server_work.Request | None = None
+    revision: datetime | None = None
     delivery_rule: DeliveryRule | None = None
 
 
@@ -495,6 +511,8 @@ def _parse_bytes(raw: bytes, model: type[_Body]) -> Any:
     if not isinstance(data, dict):
         raise _BadRequest("the body must be a JSON object")
     try:
+        if model is CommandsBody and "server" in data:
+            model = ServerBody
         return model.model_validate(data)
     except ValidationError as exc:
         problems = [f"{_field(error['loc'])}: {error['msg']}" for error in exc.errors()]
@@ -781,6 +799,7 @@ def goal_detail(
         **({"team_formation": {"state": goal.team_formation}} if goal.team_formation else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
+        **({"server": goal.server_access} if server_work.current(goal) else {}),
         "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
         "approved_at": _iso(goal.approved_at),
         "finished_at": _iso(goal.finished_at),
@@ -911,6 +930,7 @@ _CYCLE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "generation": (lambda v: _whole(v, 0), "a whole number of at least 0"),
     "round": (lambda v: _whole(v, 0, 2), "0, 1 or 2"),
     "sched_date": (lambda v: v is None or _iso_day(v), "an ISO date or null"),
+    "required_total": (lambda v: v is None or _whole(v, 1, 1_000_000_000), "a positive total or null"),
     "held_why": (lambda v: v is None or type(v) is str, "a text or null"),
     "findings": (_texts, "a list of texts"),
     "notes": (_texts, "a list of texts"),
@@ -975,6 +995,7 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
     keep = ("n", "version", "phase", "generation", "round", "sched_date", "held_reason", "can_restart")
     return {
         **{name: cycle[name] for name in keep},
+        "required_total": cycle["required_total"],
         "held_why": None if cycle["held_why"] is None else clip(cycle["held_why"], REVIEW_TEXT_CHARS),
         "findings": [clip(text, REVIEW_TEXT_CHARS) for text in cycle["findings"][:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle["findings"]),
@@ -1255,6 +1276,28 @@ def build_goal_routes(
             mode_ended=await mode_ended(goal),
             account=await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())),
         )
+        if goal.state == "draft" and goal.chat_offer:
+            answer["chat_choices"] = {k: goal.chat_offer[k] for k in ("team", "sandbox", "internet", "server")}
+            if goal.chat_offer.get("targets"):
+                answer["chat_choices"]["targets"] = goal.chat_offer["targets"]
+        if goal.team:
+            async with database.session() as session:
+                counts = await assistance.counts(session, agent_id, goal.id)
+            if counts["asked"] or counts["solved"]:
+                answer["help_counts"] = counts
+        if goal.targets:
+            answer["targets"] = goal.targets
+        if server_work.current(goal):
+            from nous.goals import cost
+
+            async with database.session() as session:
+                lines = await cost.goal_lines(session, agent_id, goal.id)
+            prices = cost.prices(settings)
+            estimates = [cost.dollars(line, prices.get(line.model)) for line in lines]
+            answer["server_cost"] = {
+                "known": round(sum(value for value in estimates if value is not None), 4),
+                "incomplete": not lines or None in estimates,
+            }
         if "sandbox" in answer:
             answer["sandbox"]["sites"] = await asyncio.to_thread(
                 sandbox_files.sites_used, sandbox.folder_name(sandbox.goal_ref(goal.short_id)), now.timestamp()
@@ -1379,6 +1422,8 @@ def build_goal_routes(
                 **({"tools": new_goal_tools()} if grants_on() else {}),
                 # With goals that may run any command: the form's words, the sentence to type and the ceiling.
                 **({"commands": commands_options()} if goal_commands.enabled(settings) else {}),
+                **({"server": await asyncio.to_thread(server_work.options, settings)}
+                   if goal_commands.enabled(settings) else {}),
                 # Goal pacing, with its flag on: the zone of the days and times, and the forms' bounds and default.
                 **({"pacing": pacing_options()} if pacing.zone(settings) is not None else {}),
                 # What a goal is doing now and the folding page, with that flag on.
@@ -1544,6 +1589,7 @@ def build_goal_routes(
             return failed("reading a goal", exc)
 
     async def telegram_goal(request: Request) -> Response:
+        tap = request.url.path.endswith("/telegram-choice")
         if guard.proof(request) != "owner":
             return _error(403, "Telegram owner proof required")
         try:
@@ -1558,10 +1604,30 @@ def build_goal_routes(
             or str(body.chat_id) != str(settings.telegram_chat_id)
             or not re.fullmatch(r"[0-9a-f]{64}", proof)
             or not hmac.compare_digest(
-                proof, telegram_intake.signature(token, body.chat_id, body.sender_id, body.message_id, body.text)
+                proof, telegram_intake.signature(token, body.chat_id, body.sender_id, body.message_id, body.text, tap=tap)
             )
         ):
             return _error(403, "Telegram owner proof required")
+        if tap:
+            from nous.goals.chat_drafts import choose
+
+            if resume := re.fullmatch(r"f099:resume:([a-f0-9]{32})", body.text):
+                from nous.goals.awaiting import resume_current
+
+                try:
+                    goal = await resume_current(database, settings, UUID(resume[1]))
+                except GoalRefused as exc:
+                    return _error(409, str(exc))
+                await refresh_grants(goal.id)
+                return JSONResponse({"message": f"Resumed {format_short_id(goal.short_id)}."})
+            match = re.fullmatch(r"f099:g:([a-f0-9]{32}):(start|allow|change|later)", body.text)
+            if not goals or not match:
+                return _error(409, "This goal card is unavailable.")
+            try:
+                message = await choose(database, settings, *match.groups(), proof="telegram")
+            except GoalRefused as exc:
+                return _error(409, str(exc))
+            return JSONResponse({"message": message})
         if not goals or getattr(settings, "goal_resource_mode", "off") != "on":
             return JSONResponse({"disposition": "chat"})
         task = telegram_intake.objective(body.text)
@@ -1698,8 +1764,14 @@ def build_goal_routes(
         return await changed_answer(changed, "a change of a goal's sandbox")
 
     def approve(store: GoalStore, goal_id: UUID, body: ApproveGoal, proof: str | None) -> Awaitable[Goal]:
+        if (body.server is not None or body.targets) and body.revision is None:
+            raise GoalRefused("Check this draft again before allowing server work.")
         return store.approve(
             goal_id,
+            server=body.server,
+            chat_choices=body.chat_choices.model_dump() if body.chat_choices else None,
+            targets=[t.model_dump() for t in body.targets],
+            revision=body.revision,
             actor=ACTOR,
             proof=proof,
             delivery_rule=body.delivery_rule.model_dump() if body.delivery_rule else None,
@@ -1711,7 +1783,9 @@ def build_goal_routes(
     def sessions(store: GoalStore, goal_id: UUID, body: SessionsChange, _proof: str | None) -> Awaitable[Goal]:
         return store.change_sessions(goal_id, changes=body.changes(), actor=ACTOR)
 
-    def allow(store: GoalStore, goal_id: UUID, body: CommandsBody, proof: str | None) -> Awaitable[Goal]:
+    def allow(store: GoalStore, goal_id: UUID, body: CommandsBody | ServerBody, proof: str | None) -> Awaitable[Goal]:
+        if isinstance(body, ServerBody):
+            return store.allow_server(goal_id, body.server, actor=ACTOR, proof=proof, revision=body.revision)
         request = goal_commands.CommandsRequest(body.hours, body.confirm)
         return store.allow_commands(goal_id, request, actor=ACTOR, proof=proof)
 
@@ -2039,7 +2113,10 @@ def build_goal_routes(
                 return _no_goal(ref)
             if not review:
                 return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
-            result = await review.restart_fixing(agent_id, str(goal.id), n=body.n, version=body.version, actor=ACTOR)
+            result = await review.restart_fixing(
+                agent_id, str(goal.id), n=body.n, version=body.version, actor=ACTOR,
+                **({"required_total": body.required_total} if body.required_total is not None else {}),
+            )
         except ReviewActionRefused as exc:
             return _refused(exc)
         except Exception as exc:
@@ -2047,6 +2124,7 @@ def build_goal_routes(
         return JSONResponse({"n": int(result["n"])})
 
     return [
+        guard.route("/goals/telegram-choice", telegram_goal, methods=["POST"]),
         guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),
         guard.route("/goals", create, methods=["POST"]),

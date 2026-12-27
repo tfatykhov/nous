@@ -96,7 +96,7 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
         if body is None:
             return _error(400, "the body must be a JSON object")
         decision = body.get("decision")
-        if decision not in ("approve", "reject"):
+        if decision not in ("approve", "reject", "allow_goal"):
             return _error(400, "decision must be 'approve' or 'reject'")
         shape = continuation.normalize_id(request.path_params["id"])
         if shape is None:
@@ -112,7 +112,8 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
             return _error(503, NOT_RUNNING)
         try:
             outcome = await continuation_runner.decide_proposal(
-                proposal_id, approve=decision == "approve", actor=_actor(body)
+                proposal_id, approve=decision != "reject", actor=_actor(body),
+                **({"standing": True} if decision == "allow_goal" else {}),
             )
         except continuation.ProposalNotFound:
             return _error(404, "no such proposal")
@@ -160,6 +161,8 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
                 "arrival_id": str(recorded.arrival_id),
                 "woke": recorded.woke_arrival,
                 **({"resumed": recorded.resumed} if resume_pause is not None else {}),
+                **({"hold": recorded.hold} if getattr(recorded, "hold", None) else {}),
+                **({"pause_id": recorded.pause_id.hex} if getattr(recorded, "pause_id", None) else {}),
             }
         )
 

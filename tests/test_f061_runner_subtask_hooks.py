@@ -246,8 +246,9 @@ async def test_member_limits_preserve_thinking_and_cached_prompt(model, thinking
     for payload in (first, warned, closing):
         assert "tool_choice" not in payload
         assert payload.get("thinking") == ({"type": "adaptive"} if thinking == "adaptive" else None)
-    assert warned["messages"][-1]["content"][-1]["text"] == CAP_WARNING_NOTE
-    assert closing["messages"][-3]["content"][-1]["text"] == CAP_WARNING_NOTE
+    warning = warned["messages"][-1]["content"][-1]["text"]
+    assert warning.startswith(CAP_WARNING_NOTE) and warning.endswith("tokens left.")
+    assert closing["messages"][-3]["content"][-1]["text"] == warning
     assert closing["messages"][-1]["content"][-1]["text"] == CLOSING_REPORT_NOTE
 
 

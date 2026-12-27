@@ -885,6 +885,7 @@ async def test_no_owner_action_is_a_tool_a_model_can_call(runner_env):  # noqa: 
         "goal_note",
         "goal_plan",
         "task_assign",
+        "ask_nous",
         "team_status",
         "ready_for_review",
         "task_drop",

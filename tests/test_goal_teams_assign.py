@@ -109,7 +109,8 @@ async def world(runner_env, tmp_path, *steps, mode="check", **settings):  # noqa
     w = await team_world(runner_env, *steps, workspace_dir=str(tmp_path), **settings)
     w.env.settings.background_model = "claude-background"
     w.env.settings._brief_check_mode = mode
-    w.goal, w.root, w.row = await team_session(w)
+    # Multiple concurrent 300k assignments need more than the small preset’s daily allowance.
+    w.goal, w.root, w.row = await team_session(w, preset="medium")
     async with w.db.session() as s:  # the first task of the session, which is not one of the team's, is done
         await s.execute(update(Subtask).where(Subtask.agent_id == w.agent).values(status="completed"))
         await s.commit()
@@ -387,6 +388,7 @@ async def test_a_turn_that_ran_out_of_time_in_the_check_comes_back_with_the_same
 async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, monkeypatch):  # noqa: F811
     """Both pass the first look; the second is held to the limits again under the locks."""
     w = await world(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
     await set_goal(w, session_budget=250_000, task_token_cap=150_000)
     ready = asyncio.Event()
     waiting = []
@@ -403,9 +405,9 @@ async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, mo
     answers = await asyncio.gather(
         assign(w, on=tools(w, arrival_n=1)), assign(w, on=tools(w, arrival_n=2), member="Reader 2")
     )
-    assert sorted(is_error for _text, is_error in answers) == [False, True]
+    assert all(not error for _, error in answers)
     assert len(await runs(w)) == 1 == len(await rows(w))
-    assert "tokens of this session are left" in next(text for text, is_error in answers if is_error)
+    assert sum("Planned first" in text for text, _ in answers) == 1
 
 
 # ---- the refusals --------------------------------------------------------------------------------------------------
@@ -560,7 +562,7 @@ async def test_a_brief_names_a_tool_missing_from_its_list(runner_env, tmp_path):
     w = await world(runner_env, tmp_path)
     client = Client(CLEAN)
     text, error = await assign(w, OUT, on=tools(w, client=client), brief="Save the price using write_file.")
-    assert not error and text.endswith("Note: the brief names write_file, which this member was not given."), text
+    assert not error and "Added write_file" in text and "write_file" in (await rows(w))[0].tools, text
 
 
 async def test_a_member_is_one_seat_on_one_side_with_one_task(runner_env, tmp_path):  # noqa: F811
@@ -603,6 +605,7 @@ async def test_the_numbers_of_the_session_are_named(runner_env, tmp_path):  # no
 )
 async def test_the_coordinators_share_and_what_is_reserved_are_not_given_out(runner_env, tmp_path, budget, spent, ok):  # noqa: F811
     w = await world(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
     await set_goal(w, session_budget=budget, task_token_cap=125_000)
     await assign(w)
     extra = 1 if not ok and budget == 310_000 else 0
@@ -623,9 +626,9 @@ async def test_the_coordinators_share_and_what_is_reserved_are_not_given_out(run
             )
             await s.commit()
     text, is_error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2")
-    assert is_error is not ok, text
-    if not ok:
-        assert f"of {budget:,} tokens of this session are left, 125,000 needed" in text
+    assert not is_error, text
+    assert (await rows(w))[-1].token_cap == (125_000 if ok else 124_999)
+    assert ("Allowance reduced" in text) is not ok
 
 
 async def test_the_goals_own_budget_is_asked_too(runner_env, tmp_path):  # noqa: F811
@@ -940,6 +943,7 @@ async def test_the_goals_tokens_left_are_without_what_is_held_back_and_with_this
     tmp_path,
 ):
     w = await world(runner_env, tmp_path, goals_queue_headroom=0)
+    w.env.settings._goal_review_enabled = False
     await set_goal(w, total_budget=400_000, day_budget=400_000, task_token_cap=150_000)
     async with w.db.session() as s:
         await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(spent=50_000))
@@ -1536,7 +1540,7 @@ async def test_the_tokens_of_a_run_cut_off_are_said_not_to_be_known(runner_env, 
     assert settled == 1
     text = (await tools(w).team_status())[0]
     assert "failed, tokens not known of 300,000" in text and "540,000" not in text
-    assert f"Left in this session: {2_000_000 - 600_000 - 200_000:,} tokens" in text  # both its runs stay held back
+    assert f"Left in this session: {2_000_000 - 600_000 - 200_000 - 400_000:,} tokens" in text
 
 
 async def test_a_file_name_that_asks_for_something_is_shown_as_data(runner_env, tmp_path):  # noqa: F811
@@ -2500,8 +2504,8 @@ async def test_task_cap_assignment_extension_and_owner_edits(runner_env, tmp_pat
     async with w.db.session() as s:
         [view] = await tasks_of(s, w.agent, w.row.id)
         assert view.reserved(datetime.now(UTC)) == 400_000
-        session, total = await team_tools._budgets(s, w.row, goal, [])
-        assert await team_tools._budgets(s, w.row, goal, [view]) == (session - 400_000, total - 400_000)
+        before = await team_tools._budgets(s, w.row, goal, [])
+        assert await team_tools._budgets(s, w.row, goal, [view]) == tuple(room - 400_000 for room in before)
         assert (view.task.extended_to, view.task.extensions) == (400_000, 2)
         journal = list(await s.scalars(select(GoalJournal).where(GoalJournal.goal_id == goal.id)))
         assert sum(j.kind == "extension" for j in journal) == 2

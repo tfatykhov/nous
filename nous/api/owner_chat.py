@@ -284,19 +284,26 @@ class OwnerChat:
 
     async def result(self, row: OwnerUpdate) -> None:
         """A link in the thread, never a turn or a session boundary."""
+        label = "Did not finish" if row.kind == "warning" else "Finished"
+        await self.background(row.agent_id, f"result:{row.id}", [
+            {"type": "text", "text": f"{label}: {row.title}", "update": row.id},
+        ])
+
+    async def background(self, agent_id, key, parts, session_id=None):
+        """One durable message even when a background push is retried after the chat turn ended."""
         async with self._accept, self._db.session() as s:
-            if not self.enabled or row.agent_id != self._settings.agent_id:
+            if not self.enabled or agent_id != self._settings.agent_id:
                 return
-            label = "Did not finish" if row.kind == "warning" else "Finished"
             await s.execute(
                 insert(ChatMessage)
                 .values(
-                    agent_id=row.agent_id,
-                    role="result",
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    role="assistant" if session_id else "result",
                     status="done",
                     origin="background",
-                    client_key=f"result:{row.id}",
-                    parts=[{"type": "text", "text": f"{label}: {row.title}", "update": row.id}],
+                    client_key=key,
+                    parts=parts,
                 )
                 .on_conflict_do_nothing(index_elements=["agent_id", "client_key"])
             )
@@ -502,6 +509,7 @@ class OwnerChat:
             .where(
                 self._mine,
                 ChatMessage.role.in_(("user", "assistant")),
+                ChatMessage.origin != "background",
                 ChatMessage.id > func.coalesce(last_new, 0),
                 or_(
                     ChatMessage.id.in_(list(self._turns)),
@@ -566,7 +574,7 @@ class OwnerChat:
                 self._note_change()
 
         if turn.origin == "telegram":
-            return ChatDelivery(False, save)
+            return ChatDelivery(False, save, owner_turn=turn.id)
 
         def place(previous: str | None) -> str | None:
             run = turn.steps.computer(previous)
@@ -580,7 +588,7 @@ class OwnerChat:
             turn.pending_preview = await self.previews.picture(url)
             return turn.pending_preview is not None
 
-        return ChatDelivery(True, save, view, screens, picture)
+        return ChatDelivery(True, save, view, screens, picture, owner_turn=turn.id)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies these tools. POST /chat has no event stream to follow."""
@@ -623,7 +631,19 @@ class OwnerChat:
             turn.media_shown += 1
             return (chat_media.lines(media) if telegram else "Shown."), False
 
+        extra = {}
+        if self.enabled and not turn.suggested and getattr(self._settings, "subtask_hardening_enabled", False):
+            from nous.api.helper_messages import message_tool
+
+            extra["message_helper"] = message_tool(self._db, self._settings, self._runner, turn)
+        if (self.enabled and getattr(self._settings, "goals_enabled", False) and not turn.suggested
+                and (self._surfaces if not telegram else self._owner_id and self._settings.telegram_bot_token)):
+            from nous.goals import chat_drafts
+
+            extra["prepare_goal"] = chat_drafts.tool(self._db, self._settings, self._surfaces, turn)
+            extra["pass_goal_note"] = chat_drafts.note_tool(self._db, self._settings, turn)
         return {
+            **extra,
             "show_web_media": (chat_media.SCHEMA, show_web_media),
             "show_chart": (chat_chart.SCHEMA, show_chart if telegram else chat_chart.for_app),
             "ask_with_card": (chat_card.SCHEMA, ask_with_card),
@@ -852,7 +872,7 @@ class OwnerChat:
                         return
                     last = await s.execute(
                         select(ChatMessage.role)
-                        .where(self._mine, ChatMessage.status != "deleted")
+                        .where(self._mine, ChatMessage.status != "deleted", ChatMessage.origin != "background")
                         .order_by(ChatMessage.id.desc())
                         .limit(1)
                     )

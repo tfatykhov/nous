@@ -179,7 +179,7 @@ async def test_the_switch_is_read_at_each_proposal(world):
 # Four shapes of a schedule that cannot run, and what each is told.
 BAD_SCHEDULES = [
     ({"task": "t", "cron_expr": "30 12 * * *"}, "unknown argument 'cron_expr'"),
-    ({"task": "t", "every": "daily at 12:30"}, "Cannot parse recurring schedule"),
+    ({"task": "t", "every": "daily at 12:30 and 18:00"}, "Cannot parse recurring schedule"),
     ({"task": "t", "fire_at": "2031-01-01T00:00:00Z", "schedule_type": "once"}, "unknown argument 'fire_at'"),
     ({"task": "t", "when": "in 2 hours", "timeout_seconds": 900}, "unknown argument 'timeout_seconds'"),
 ]
@@ -277,6 +277,8 @@ def test_the_exemption_is_for_the_one_key_reason(world, key):
         ({"task": "t", "when": "in 2 hours"}, None),
         ({"task": "t", "when": "", "every": "30 minutes"}, None),
         ({"task": "t", "every": "every monday at 10am"}, None),
+        ({"task": "t", "every": "daily at 12:30"}, None),
+        ({"task": "t", "every": "0 8 * * 1-5 Asia/Kolkata"}, None),
     ],
 )
 def test_the_schedule_dry_check(arguments, problem):

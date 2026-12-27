@@ -127,6 +127,19 @@ async def test_cache_writes_count_toward_the_cap_and_cache_reads_do_not(runner_e
     assert (row.tokens_in, row.tokens_out) == (3 * 1100, 3 * 10)  # uncached input plus writes, never reads
 
 
+async def test_a_members_own_partial_report_at_the_cap_can_be_resumed(runner_env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(team_task, "task_files", lambda *_: ["notes.md"])
+    call = use("submit_final_report", status="partial", summary=SUMMARY, unchecked="Archive installation.")
+    w, root = await world(runner_env, [LOOK], [call])
+    run = await run_of(w, root, cap=COST)
+    text, result = await go(w, run)
+    saved = await w.env.heart.subtasks.get(run.id)
+    assert result.reason == team_task.PARTIAL_CAP and text == SUMMARY
+    assert saved.metadata_["partial_cap"] and not saved.metadata_.get("synthesized")
+    assert saved.report_jsonb["unchecked"] == "Archive installation."
+    assert saved.report_jsonb["files"] == ["notes.md"] and saved.report_jsonb["cap"] == COST
+
+
 async def test_below_the_cap_the_run_is_asked_for_nothing(runner_env):  # noqa: F811
     w, root = await world(runner_env, [LOOK], [REPORT])
     run = await run_of(w, root, cap=2 * COST)
@@ -208,8 +221,8 @@ async def test_a_closing_call_with_no_report_keeps_partial_work_once(runner_env)
     run = await run_of(w, root, cap=COST)
     _text, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert result.outcome == row.final_outcome == "incomplete_no_terminal"
-    assert row.status == "failed" and row.attempts == 1
+    assert result.outcome == row.final_outcome == "incomplete_blocked"
+    assert row.status == "completed" and row.attempts == 1
     assert row.metadata_["partial_cap"] is row.metadata_["synthesized"] is True
     assert row.metadata_["team"] == run.metadata_["team"]
     assert row.report_jsonb["synthesized"] and "Here is what I found." in row.result
@@ -259,7 +272,6 @@ async def test_a_run_that_ends_with_words_again_is_asked_for_its_report_as_json_
 @pytest.mark.parametrize(
     ("words", "outcome"),
     [
-        ("As I said, all is done.", "incomplete_no_terminal"),  # no JSON: as before
         (json.dumps({"summary": "Done."}), "validation_failed"),  # a report the run's checks refuse
         (json.dumps([{"summary": SUMMARY}]), "incomplete_no_terminal"),  # JSON, but not an object
     ],
@@ -284,8 +296,35 @@ async def test_words_at_the_token_cap_get_a_closing_call_but_not_at_the_round_li
         assert len(w.model.calls) == calls + 1 and note_in(w.model.calls[-1])
         assert result.ok and _text == SUMMARY
     else:
-        assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == calls
+        assert result.outcome == "incomplete_blocked"
+        assert _text == WORDS[calls - 1][0]["text"] and len(w.model.calls) == calls
     assert not any("output_format" in c for c in w.model.calls)
+
+
+async def test_plain_final_answer_keeps_the_text_as_partial_work(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, [say(SUMMARY)])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.outcome == "incomplete_blocked" and text == SUMMARY
+    assert (await w.env.heart.subtasks.get(run.id)).report_jsonb["status"] == "partial"
+
+
+@pytest.mark.parametrize("status", ["done", "partial", "question"])
+async def test_handoff_reaches_the_lead(runner_env, status):  # noqa: F811
+    from nous.heart.result_inbox import subtask_envelope
+
+    call = use("submit_final_report", status=status, summary=SUMMARY, findings=["two packages"], files="out/list",
+               unchecked="installation", questions="Which release?", handoff="Use the signed package")
+    w, root = await world(runner_env, [call])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.ok == (status == "done") and text == SUMMARY
+    row = await w.env.heart.subtasks.get(run.id)
+    envelope = subtask_envelope(row, 1500)
+    assert envelope.msg_type == ("INFORM" if result.ok else "BLOCKED")
+    assert row.report_jsonb["status"] == status
+    assert all(v in envelope.body for v in ("Which release?", "installation", "out/list", "two packages", "signed"))
+    assert "status" not in build_submit_final_report_schema(False)["input_schema"]["properties"]
 
 
 class Refused(Exception):
@@ -481,7 +520,7 @@ async def test_a_run_that_raises_says_what_its_calls_cost(runner_env):  # noqa: 
     assert row.status == "failed" and (row.tokens_in, row.tokens_out, row.tool_calls_made) == (100, 10, 1)
 
 
-async def test_the_worker_keeps_the_partial_report_and_emits_failure(runner_env):  # noqa: F811
+async def test_the_worker_keeps_partial_work_and_reports_it(runner_env):  # noqa: F811
     w, root = await world(runner_env, [LOOK], [say("Ready to resume.")])
     run = await run_of(w, root, cap=COST)
     pool = SubtaskWorkerPool(runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
@@ -489,10 +528,9 @@ async def test_the_worker_keeps_the_partial_report_and_emits_failure(runner_env)
     pool._emit_event = AsyncMock()
     await pool._process_subtask(run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert row.final_outcome == "incomplete_no_terminal" and "Ready to resume." in row.result
-    error = f"incomplete_no_terminal: {team_task.PARTIAL_CAP}"
-    pool._emit_event.assert_awaited_once_with("subtask_failed", run, error=error)
-    pool._notify_telegram.assert_awaited_once_with(run, error=error)
+    assert row.final_outcome == "incomplete_blocked" and "Ready to resume." in row.result
+    pool._emit_event.assert_awaited_once_with("subtask_completed", run, result=row.result)
+    pool._notify_telegram.assert_awaited_once_with(run, result=row.result)
 
 
 async def test_a_run_that_runs_out_of_time_says_what_its_calls_cost(runner_env):  # noqa: F811
@@ -549,7 +587,19 @@ async def test_closing_command_is_recorded_and_never_executed(runner_env):  # no
     run = await run_of(w, root, cap=COST)
     _, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert result.outcome == "incomplete_no_terminal" and "build needs tests" in row.result
+    assert result.outcome == "incomplete_blocked" and "build needs tests" in row.result
     assert row.report_jsonb["calls"][-1] == {"tool": "box_run", "outcome": "error"}
     assert w.model.calls[-1]["system_prompt"] == w.model.calls[0]["system_prompt"]
     assert "80% of this task" in str(w.model.calls[-1]["tail_notes"])
+
+
+async def test_correction_is_replayed_in_a_new_attempt(runner_env, monkeypatch):  # noqa: F811
+    # The executor supports retries, but a real team assignment is pinned to a single attempt.
+    monkeypatch.setattr(team_task, "run_block", AsyncMock(return_value=""))
+    note = "Check the second package."
+    w, root = await world(runner_env, [use("submit_final_report", summary="Done.")], [REPORT],
+                          subtask_max_attempts=2)
+    run = await run_of(w, root, cap=1_000_000, max_attempts=2, lead_corrections=[note])
+    _, result = await go(w, run)
+    assert result.ok and len(w.model.calls) == 2
+    assert all(str(call["tail_notes"]).count(note) == 1 for call in w.model.calls)

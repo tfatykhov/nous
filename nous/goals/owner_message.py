@@ -64,6 +64,7 @@ async def tell_owner(
         title=title,
         body=body,
         channel=channel,
+        goal_chat=(getattr(goal, "chat_offer", None) or {}).get("session"),
         correlation_id=str(source_id),
         push_after=await continuation.owner_push_after(s, agent_id, settings, channel=channel),
     )

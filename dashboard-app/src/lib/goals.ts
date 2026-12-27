@@ -118,7 +118,24 @@ export interface JournalRow {
 /** A plan step: only the keys the server found with the right type. */
 export interface PlanStep { text?: string; status?: string; evidence?: string[]; closed_session?: number }
 
+export interface ServerOptions {
+  available: boolean; reason: string | null; keys: string[]; companies: string[]; reader: boolean;
+  solo?: string[]; team?: string[];
+  rules: string; keys_note: string; money: string; memory: string; providers: string; stop: string;
+}
+export interface ServerChoice {
+  keys: string[]; needed: string[]; cents: number; memories: boolean; companies: string[]; problem?: string;
+}
+export const serverBody = (choice: ServerChoice, revision: string | null) =>
+  ({ server: { ...choice, problem: undefined }, revision });
+
+export type GoalTarget = { action: 'send' | 'merge' | 'publish'; where: string };
 export interface GoalDetail extends GoalRow {
+  chat_choices?: { targets?: GoalTarget[]; team: boolean; sandbox: boolean; internet: 'off' | 'open'; server: ServerChoice | null };
+  targets?: GoalTarget[];
+  help_counts?: { asked: number; solved: number };
+  server?: ServerChoice & { generation: string };
+  server_cost?: { known: number; incomplete: boolean };
   enabled: true;
   objective: string;
   done_when: string;
@@ -187,6 +204,7 @@ export interface ReviewCycle {
   held_reason: HeldReason | null;
   /** The harness's words for a hold of its own (why the reviewer could not run); the server always sends it. */
   held_why?: string | null;
+  required_total?: number | null;
   findings: string[];
   findings_total: number;
   notes?: string[];
@@ -197,8 +215,8 @@ export interface ReviewCycle {
 }
 export interface GoalReview { enabled: boolean; model: string; cycle: ReviewCycle | null }
 
-export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version'>) =>
-  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
+export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version' | 'required_total'>) =>
+  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version, required_total: cycle.required_total }, signal));
 
 export const REVIEW_TITLE = "Review of the team's work";
 /** The policy in force, one of the two: review on, or off. */
@@ -246,6 +264,7 @@ export interface AskWords { lead: string; why: string; call: string; yes: string
 /** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
  * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
 export interface AwaitingProposal {
+  can_allow_goal?: boolean;
   id: string;
   short_id: string;
   tool: string;
@@ -335,6 +354,7 @@ export interface GoalOptions {
   tools?: NewGoalTools;
   /** With goals that may run any command: the forms' part. */
   commands?: CommandsOptions;
+  server?: ServerOptions;
   /** Goal pacing, with its flag on: the zone of once-a-day goals, the stall limit's range, the form's default time. */
   pacing?: PacingOptions;
   /** With the goal activity panel on: a goal's page reads what it is doing now and its sections fold. */
@@ -1504,14 +1524,14 @@ export interface DecisionAnswer { proposal_id: string; short_id: string; state: 
 
 /** Approve or reject. An approve answers once the approved call has run (the server bounds it by the tool's time
  * limit), so it is not given up after `REQUEST_TIMEOUT_MS` as the goal changes are. */
-export const decideProposal = (id: string, approve: boolean) =>
+export const decideProposal = (id: string, approve: boolean, standing = false) =>
   apiRequest<DecisionAnswer>(`/intentions/proposals/${encodeURIComponent(id)}/decide`, 'POST', {
-    decision: approve ? 'approve' : 'reject',
+    decision: standing ? 'allow_goal' : approve ? 'approve' : 'reject',
     actor: 'dashboard',
   });
 export const answerQuestion = (id: string, text: string, resume_pause?: string) =>
   timed((signal) =>
-    apiRequest<{ resumed?: boolean }>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST',
+    apiRequest<{ resumed?: boolean; hold?: string }>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST',
       { text, actor: 'dashboard', resume_pause }, signal),
   );
 

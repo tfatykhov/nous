@@ -550,9 +550,13 @@ class SubtaskWorkerPool:
                         state=state,
                     )
                     executed = True
+                    if _result.outcome == "cancelled":
+                        return
                     # Telemetry parity with the legacy path. Persistence is
                     # already done inside execute_hardened.
-                    if _result.ok:
+                    if _result.ok or (
+                        _result.outcome == "incomplete_blocked" and _result.reason == team_task.PARTIAL_CAP
+                    ):
                         await self._emit_event(
                             "subtask_completed", subtask, result=final_text,
                         )

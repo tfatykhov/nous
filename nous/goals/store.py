@@ -18,6 +18,7 @@ from the chain, embeddings and helper calls are not counted.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -40,6 +41,7 @@ from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.config import DEFAULT_GITHUB_REPO, owner_sends_on
 from nous.goals import commands as goal_commands
+from nous.goals import server_work
 from nous.goals import pacing, review_flow, spend
 from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
@@ -504,6 +506,7 @@ class GoalStore:
         sandbox: GoalSandbox | None = None,
         delivery_rule: dict | None = None,
         telegram_message_id: int | None = None,
+        chat_offer: dict | None = None,
     ) -> Goal:
         """A new ``draft`` goal with a preset's limits, or custom ones when ``overrides`` are given. ``tools`` (F115
         per-goal tools, the owner's only): each ``(tool, identity)`` the goal may use without asking, granted in the
@@ -583,7 +586,14 @@ class GoalStore:
                 raise GoalRefused(problem)
             mode = {"mode": MODE_COMMANDS, "mode_hours": commands.hours, "mode_until": None}
         channel = origin_channel.strip() if origin_channel and origin_channel.strip() else None
-        if channel is not None:
+        if chat_offer is not None:
+            if proposed_by != "agent" or telegram_message_id or team or sandbox or commands or tools:
+                raise GoalRefused("A chat suggestion can only create a draft.")
+            owner = str(self._settings.telegram_chat_id or "").strip()
+            # A Telegram reply is matched to the actual channel and push message ID.
+            channel = (f"telegram:{owner}" if owner.isdigit() and self._settings.telegram_bot_token
+                       else f"owner-chat:{chat_offer['session']}")
+        elif channel is not None:
             kind, colon, chat = channel.partition(":")
             if kind not in DELIVERED_CHANNEL_KINDS or not colon or not chat or any(c.isspace() for c in chat):
                 raise GoalRefused(
@@ -591,6 +601,17 @@ class GoalStore:
                     f"({', '.join(f'{k}:<chat id>' for k in DELIVERED_CHANNEL_KINDS)}), not {channel!r}"
                 )
         async with self._db.session() as s:
+            if chat_offer is not None:
+                from nous.goals.chat_drafts import previous
+                old = await previous(s, self.agent_id, chat_offer)
+                now = await s.scalar(select(func.clock_timestamp()))
+                chat_offer = {**chat_offer, "revision": now.isoformat()}
+                if old is not None:
+                    return await self._apply(
+                        s, old, ("draft",), dict(**texts, preset=preset_name, **asdict(limits), chat_offer=chat_offer,
+                                                 origin_channel=channel), actor=actor, note="Revised the chat draft.",
+                        revised_at=now,
+                    )
             if telegram_message_id is not None:
                 # Serialize duplicate webhook/poll deliveries before creating the goal and its journal.
                 if (
@@ -623,6 +644,7 @@ class GoalStore:
                 origin_channel=channel,
                 delivery_rule=delivery_rule,
                 **mode,
+                **({"chat_offer": chat_offer, "updated_at": now} if chat_offer is not None else {}),
                 daily_at_minute=daily_at_minute,
                 standing_resources=(
                     actor == "owner"
@@ -682,7 +704,10 @@ class GoalStore:
             return goal
 
     async def approve(
-        self, ref: GoalRef, *, actor: str, proof: str | None = None, delivery_rule: dict | None = None
+        self, ref: GoalRef, *, actor: str, proof: str | None = None, delivery_rule: dict | None = None,
+        server: server_work.Request | None = None, revision: datetime | None = None,
+        chat_nonce: str | None = None, chat_choices: dict | None = None,
+        targets: list[dict] | None = None,
     ) -> Goal:
         """``draft`` to ``active``: the deadline runs from now and the first session may start now. Refused when
         the goal has nowhere to ask the owner (no origin channel and no default chat): its questions and reports
@@ -710,14 +735,50 @@ class GoalStore:
                 "deadline_at": deadline,
                 "next_wake_at": now,
             }
+            if chat_choices is not None and (not goal.chat_offer or revision != goal.updated_at):
+                raise GoalRefused("Check this chat draft again before starting.")
+            if goal.chat_offer and not chat_nonce and chat_choices is None:
+                raise GoalRefused("Review the chat draft's settings on the goal page before starting.")
+            if chat_nonce:
+                from nous.goals.chat_drafts import validate
+                offer = validate(goal, chat_nonce, now)
+                if proof != offer["proof"]:
+                    raise GoalRefused("Check this draft in its original conversation.")
+                server = server_work.Request(**offer["server"]) if offer["server"] else None
+                chat_choices = offer
+            if chat_choices is not None:
+                if chat_choices["team"]:
+                    if why := goal_team.off(self._settings):
+                        raise GoalRefused(why)
+                    values.update(team=True, **goal_team.starting(self._settings))
+                if chat_choices["sandbox"]:
+                    box = GoalSandbox(on=True, home_open=False, net=chat_choices["internet"])
+                    if why := goal_sandbox.goal_problem(box, team=chat_choices["team"], mixes=False):
+                        raise GoalRefused(why)
+                    values.update(box.columns())
+                values["chat_offer"] = {**goal.chat_offer, "state": "started"}
+            team = values.get("team", goal.team)
+            if targets:
+                from nous.goals.assistance import Target
+
+                if not revision or proof not in {"owner","proxy","companion","telegram"}:
+                    raise GoalRefused("Review the destinations before starting.")
+                if chat_nonce and targets != offer.get("targets"):
+                    raise GoalRefused("Check the destinations on this card.")
+                values["targets"] = [Target(**t).model_dump() for t in targets]
             selected = delivery_rule if delivery_rule is not None else goal.delivery_rule
             if selected is not None:
-                values["delivery_rule"] = self._delivery_rule(selected, team=goal.team, actor=actor, proof=proof)
+                values["delivery_rule"] = self._delivery_rule(selected, team=team, actor=actor, proof=proof)
             note = f"Approved: active until {deadline:%Y-%m-%d %H:%M} UTC."
             then: list[tuple[str, str, list[str]]] = []
             if selected is not None:
                 then.append(("owner", "Approved the goal's Telegram delivery rule.", _via(proof)))
-            if goal.mode != MODE_CONTAINED:
+            if revision is not None and revision != goal.updated_at:
+                raise GoalRefused("This draft changed. Check it again before starting.")
+            if server is not None:
+                values.update(await self._server(s, goal, now, deadline, server, actor, proof, team=team))
+                then.append((actor, "Allowed server work until the deadline.", mode_refs("on", via=proof)))
+            elif goal.mode != MODE_CONTAINED:
                 if not goal_commands.enabled(self._settings):
                     values.update(CONTAINED_VALUES)
                     then.append(("harness", goal_commands.ENDED["flag_off"], mode_refs("off", why="flag_off")))
@@ -729,7 +790,47 @@ class GoalStore:
                     then.append((actor, goal_commands.on_text(until), mode_refs("on", via=proof or actor)))
             return await self._apply(s, goal, ("draft",), {**values, **_NO_REQUEST}, actor=actor, note=note, then=then)
 
-    async def _one_at_a_time(self, s: AsyncSession, goal: Goal, now: datetime) -> None:
+    async def _server(
+        self, s: AsyncSession, goal: Goal, now: datetime, deadline: datetime | None, request: server_work.Request,
+        actor: str, proof: str | None, *, team: bool | None = None,
+    ) -> dict[str, Any]:
+        if actor != "owner" or proof not in {"owner", "proxy", "companion", "telegram"}:
+            raise GoalRefused("Only the owner can allow server work.")
+        if not goal_commands.enabled(self._settings) or goal_commands.settings_unread():
+            raise GoalRefused(goal_commands.NOT_ALLOWED)
+        if goal.mode != MODE_CONTAINED or goal.pending_request or deadline is None or deadline <= now:
+            raise GoalRefused("Check the goal's state and deadline before allowing server work.")
+        team = goal.team if team is None else team
+        lead = None
+        if team and request.memories:
+            lead = await s.scalar(
+                select(Subtask.model).join(GoalSession, GoalSession.first_subtask_id == Subtask.id)
+                .where(GoalSession.goal_id == goal.id, GoalSession.ended_at.is_(None))
+            )
+        try:
+            access = await asyncio.to_thread(server_work.approved, request, self._settings, team=team, lead=lead)
+        except ValueError as exc:
+            raise GoalRefused(str(exc)) from exc
+        await self._one_at_a_time(s, goal, now, server=True)
+        return dict(
+            mode=MODE_COMMANDS, mode_hours=goal.deadline_days * 24, mode_until=deadline, server_access=access,
+            # Results in this goal's history still need protection after a revocation.
+            memory_companies=access["companies"] or goal.memory_companies,
+        )
+
+    async def allow_server(
+        self, ref: GoalRef, request: server_work.Request, *, actor: str, proof: str | None, revision: datetime
+    ) -> Goal:
+        async with self._locked(ref) as (s, goal, now):
+            if goal.state not in ("active", "paused") or goal.updated_at != revision:
+                raise GoalRefused("This goal changed. Check it again before allowing server work.")
+            values = await self._server(s, goal, now, goal.deadline_at, request, actor, proof)
+            return await self._apply(
+                s, goal, (goal.state,), values, actor=actor, note="Allowed server work until the deadline.",
+                evidence=mode_refs("on", via=proof),
+            )
+
+    async def _one_at_a_time(self, s: AsyncSession, goal: Goal, now: datetime, *, server: bool = False) -> None:
         """Refused while ``commands.max_goals`` other goals of the agent may run any command (``in_mode``): counted
         after a transaction lock of the agent's (held until the caller's commit)."""
         key = func.hashtextextended(f"nous-goal-commands:{self.agent_id}", 0)
@@ -737,7 +838,11 @@ class GoalStore:
         others = await s.scalar(
             select(func.count()).select_from(Goal).where(*in_mode(self.agent_id, now), Goal.id != goal.id)
         )
-        if int(others or 0) >= goal_commands.max_goals(self._settings):
+        if server:
+            limit = self._settings.goal_server_max_goals
+            if int(others or 0) >= limit:
+                raise GoalRefused(f"Server work is already allowed for {limit} goals.")
+        elif int(others or 0) >= goal_commands.max_goals(self._settings):
             raise GoalRefused(goal_commands.at_limit_text(self._settings))
 
     async def allow_commands(self, ref: GoalRef, request: CommandsRequest, *, actor: str, proof: str | None) -> Goal:
@@ -784,6 +889,7 @@ class GoalStore:
                 )
                 .values(
                     mode=MODE_COMMANDS,
+                    server_access=None,
                     mode_hours=request.hours,
                     mode_until=until,
                     updated_at=func.clock_timestamp(),
@@ -831,7 +937,7 @@ class GoalStore:
             values = {"state": "paused", "pause_reason": "owner", "next_wake_at": None, **_NO_REQUEST}
             return await self._apply(s, goal, ("active",), values, actor=actor, note=PAUSED_TEXT, created_at=now)
 
-    async def resume(self, ref: GoalRef, *, actor: str) -> Goal:
+    async def resume(self, ref: GoalRef, *, actor: str, pause_id: UUID | None = None) -> Goal:
         """``paused`` to ``active``, any request cleared. Refused while the reason still holds: a goal paused for
         its budget whose total is still spent (``raise_budget`` first), or for its deadline that has passed
         (``extend_deadline`` first)."""
@@ -839,6 +945,12 @@ class GoalStore:
         async with self._locked(ref) as (s, goal, now):
             if goal.state != "paused":
                 raise GoalRefused(f"{describe(goal)}: only a paused goal can be resumed")
+            if pause_id is not None:
+                from nous.goals.awaiting import current_pause
+
+                pause = await current_pause(s, goal, now)
+                if pause is None or pause.id != pause_id:
+                    raise GoalRefused("This pause changed. Check the goal again.")
             if goal.pause_reason == "budget":
                 spent = await self._spent(s, goal.id)
                 if spent >= goal.total_budget:
@@ -1757,6 +1869,8 @@ class GoalStore:
                         f"{deadline:%Y-%m-%d %H:%M} UTC is further"
                     )
                 values = {"deadline_at": deadline}
+                if server_work.current(goal) and goal.mode_until and goal.mode_until > now:
+                    values["mode_until"] = deadline
                 note = f"Deadline extended by {days} days, to {deadline:%Y-%m-%d %H:%M} UTC."
             return await self._apply(s, goal, LIVE_STATES, values, actor=actor, note=note)
 
@@ -1768,12 +1882,21 @@ class GoalStore:
         if not body:
             raise GoalRefused("a note needs some text")
         async with self._locked(ref) as (s, goal, now):
-            if goal.state not in LIVE_STATES:
-                raise GoalRefused(f"{describe(goal)}: a note can only be added to a draft, active or paused goal")
-            self.add_journal_row(s, goal.id, "owner_note", body, actor=actor)
-            if goal.state == "active" and await self._open_session(s, goal.id) is None:
-                await self._wake(s, goal.id, now)
-            return await self._commit_read(s, goal)
+            return await self._write_owner_note(s, goal, now, body, actor=actor)
+
+    async def _write_owner_note(self, s, goal, now, body, *, actor, source=None):
+        """The caller verified the owner and holds the goal lock. Replays never wake the goal twice."""
+        if goal.state not in LIVE_STATES:
+            raise GoalRefused(f"{describe(goal)}: a note can only be added to a draft, active or paused goal")
+        if source and await s.scalar(select(GoalJournal.id).where(
+            GoalJournal.agent_id == self.agent_id, GoalJournal.goal_id == goal.id,
+            GoalJournal.kind == "owner_note", GoalJournal.evidence.contains([source]),
+        )):
+            return goal
+        self.add_journal_row(s, goal.id, "owner_note", body, actor=actor, evidence=[source] if source else [])
+        if goal.state == "active" and await self._open_session(s, goal.id) is None:
+            await self._wake(s, goal.id, now)
+        return await self._commit_read(s, goal)
 
     # ---- the tools a goal may use without asking -----------------------------------------------------------
 
@@ -1795,13 +1918,7 @@ class GoalStore:
             if current is not None and grant_identity(current) == identity:
                 return False
             if current is None:
-                count = await s.scalar(
-                    select(func.count())
-                    .select_from(GoalToolGrant)
-                    .where(GoalToolGrant.goal_id == goal.id, GoalToolGrant.revoked_at.is_(None))
-                )
-                if int(count or 0) >= GRANTS_MAX:
-                    raise GoalRefused(f"A goal can have at most {GRANTS_MAX} tools. Remove one first.")
+                await self._grant_room(s, goal.id)
             else:
                 await self._revoke_grant(s, current.id, proof, now)
             self._add_grant(s, goal.id, tool, identity, proof=proof, at=now)
@@ -1825,6 +1942,15 @@ class GoalStore:
             self.add_journal_row(s, goal.id, "state", f"No longer allowed to use {tool} without asking.", actor=actor)
             await s.commit()
             return True
+
+    async def _grant_room(self, s: AsyncSession, goal_id: UUID) -> None:
+        count = await s.scalar(
+            select(func.count())
+            .select_from(GoalToolGrant)
+            .where(GoalToolGrant.goal_id == goal_id, GoalToolGrant.revoked_at.is_(None))
+        )
+        if int(count or 0) >= GRANTS_MAX:
+            raise GoalRefused(f"A goal can have at most {GRANTS_MAX} tools. Remove one first.")
 
     def _add_grant(
         self,
@@ -1934,13 +2060,14 @@ class GoalStore:
         evidence: Sequence[str] = (),
         then: Sequence[tuple[str, str, Sequence[str]]] = (),
         created_at: datetime | None = None,
+        revised_at: datetime | None = None,
     ) -> Goal:
         """The targeted UPDATE (guarded by ``from_states``) and its ``state`` journal row, committed together; then
         each ``(actor, text, evidence)`` of ``then`` as one more ``state`` row (a change of the goal's mode)."""
         result = await s.execute(
             update(Goal)
             .where(Goal.id == goal.id, Goal.agent_id == self.agent_id, Goal.state.in_(from_states))
-            .values(**values, updated_at=func.clock_timestamp())
+            .values(**values, updated_at=revised_at or func.clock_timestamp())
             .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:

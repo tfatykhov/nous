@@ -10,7 +10,8 @@ from nous.llm.openai_compat import home, validate_address
 
 GROUPS = {
     "Conversation": "chat mcp reflection compaction a2ui_compose",
-    "Work": "subtask team_lead goal_review continuation heartbeat background_check dag_summary dag_fix job_fix",
+    "Work": "subtask team_lead goal_help goal_review continuation heartbeat background_check "
+    "dag_summary dag_fix job_fix",
     "Checks": "action_gate critic epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
     "outside_judge brief_judge outcome_detector",
     "Memory": "admission_utility contradiction fact_dedup actionability profile_card entity_profile episode_summarizer "
@@ -27,7 +28,7 @@ MEDIA_JOBS = {"file_analysis", "pdf_transcription"}
 TOOL_JOBS = LOOPS - MEDIA_JOBS - {"dag_summary"}
 STRUCTURED = set(
     "epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
-    "outside_judge brief_judge query_expansion date_window actionability contradiction fact_dedup "
+    "goal_help outside_judge brief_judge query_expansion date_window actionability contradiction fact_dedup "
     "dag_fix job_fix sleep_merge sleep_contradiction strategy_card sleep_reflection "
     "profile_card entity_profile enumerative_extractor".split()
 )
@@ -56,6 +57,7 @@ SETTING = {
     "dag_fix": "dag_fix_llm_model",
 }
 INHERIT = {
+    "goal_help": "chat",
     "promise_repeat_check": "promise_gate_classifier",
     "promise_backing_check": "promise_gate_classifier",
     "fact_dedup": "contradiction",
@@ -76,6 +78,7 @@ STOPS = {
     "chat": "The reply stops. Tools that already ran stay completed.",
     "mcp": "The connected client receives no answer.",
     "team_lead": "The team cannot decide its next step.",
+    "goal_help": "The lead continues independent work without advice.",
     "subtask": "The worker cannot finish the task.",
     "goal_review": "The goal goes without a review.",
     "heartbeat": "The check stops until its next run.",
@@ -136,6 +139,7 @@ LABELS = {
     "subtask": "Workers and background default",
     "chat": "Your chat",
     "team_lead": "Team lead",
+    "goal_help": "Help for goals",
     "brief_judge": "Team instructions check",
     "sleep_contradiction": "Conflicting memories",
 }
@@ -145,7 +149,7 @@ def plan_group(job, origin=None):
     """Required plan access for a job. None means the plan cannot run it."""
     if job not in JOBS or job == "mcp" or job in MEDIA_JOBS:
         return None
-    if origin == "team" or job in ("team_lead", "brief_judge", "outside_judge"):
+    if origin == "team" or job in ("team_lead", "goal_help", "brief_judge", "outside_judge"):
         return "team"
     if job == "chat" and origin != "agent_action":
         return "chat"
@@ -249,7 +253,7 @@ class Profile(Entry):
 
     def effort_for(self, job):
         # Model inheritance (group, workers, etc.) never copies another job's effort.
-        return self.choice(job).effort or self.effort
+        return self.choice(job).effort or self.effort or ("low" if job == "goal_help" else "")
 
     def choice(self, job):
         return self.choices.get(job, Choice())

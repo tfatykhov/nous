@@ -673,7 +673,10 @@ class Goal(Base):
             "AND task_token_cap IS NOT NULL AND task_token_cap BETWEEN 20000 AND 500000)",
             name="chk_goals_team",
         ),
-        CheckConstraint("NOT (team AND mode = 'commands')", name="chk_goals_team_mode"),
+        CheckConstraint(
+            "NOT (team AND mode = 'commands') OR COALESCE(server_access ? 'generation', FALSE)",
+            name="chk_goals_team_mode",
+        ),
         CheckConstraint(
             "(team_formation IN ('eligible', 'requested') AND NOT team) OR (team_formation = 'formed' AND team)",
             name="chk_goals_team_formation",
@@ -712,6 +715,10 @@ class Goal(Base):
     mode: Mapped[str] = mapped_column(Text, nullable=False, default="contained", server_default="contained")
     # 'commands': the goal's tasks may run any command for mode_hours hours (migration 118); mode_until is that end, set
     # when a draft is approved, or at once when the owner allows an approved goal.
+    targets: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    chat_offer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    memory_companies: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    server_access: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     mode_hours: Mapped[int | None] = mapped_column(Integer)
     mode_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Goal pacing (migration 120): one session a day, from this minute of the day in NOUS_GOALS_TIMEZONE; NULL runs as
@@ -925,6 +932,8 @@ class TeamTask(Base):
     root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     n: Mapped[int] = mapped_column(Integer, nullable=False)
     assign_key: Mapped[str] = mapped_column(Text, nullable=False)
+    help_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    server_run: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     member: Mapped[str] = mapped_column(Text, nullable=False)
     side: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1326,6 +1335,30 @@ class GoalReviewDispatch(Base):
     detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GoalNeed(Base):
+    """One request for help across attempts of a goal."""
+    __tablename__ = "goal_needs"
+    __table_args__ = (UniqueConstraint("agent_id", "goal_id", "fingerprint"), {"schema": "brain"})
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id", ondelete="CASCADE"))
+    session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goal_sessions.id", ondelete="CASCADE"))
+    fingerprint: Mapped[str] = mapped_column(Text)
+    category: Mapped[int] = mapped_column(Integer)
+    spec: Mapped[dict] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    solver: Mapped[str | None] = mapped_column(Text)
+    consulted: Mapped[bool] = mapped_column(Boolean, default=False)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+    asked: Mapped[bool] = mapped_column(Boolean, default=False)
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    standing: Mapped[bool] = mapped_column(Boolean, default=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class TeamMessage(Base):

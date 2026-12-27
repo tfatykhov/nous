@@ -157,7 +157,7 @@ def _proposal_lines(p: IntentionProposal) -> list[Line]:
     """What the owner was asked to allow, and what came of it."""
     # Each text of the call is redacted before it is JSON, where its quotes are escaped (``redact_structure`` says why).
     call = continuation.shown_call(p.tool, redact_structure(p.arguments))
-    words = continuation.ask_words(p.tool)
+    words = continuation.ask_words(p.tool, p.arguments)
     asks = f"{words.lead if words else f'Asks to use: {tool_label(p.tool)}'}\n{p.rationale}\n{call}"
     lines = [Line(f"ask:{p.id}", p.created_at, "ask_owner", COORDINATOR, YOU, asks)]
 

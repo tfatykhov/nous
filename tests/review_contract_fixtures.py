@@ -16,6 +16,7 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
         sched_date=None,
         held_reason="two_failed_reviews",
         held_why=None,
+        required_total=None,
         notes=[],
         findings=["F1: the report cites a file that is not in the candidate"],
         checks=[
@@ -36,6 +37,7 @@ def phase_cycles() -> dict[str, CycleView]:
         "can_restart": False,
         "held_reason": None,
         "held_why": None,
+        "required_total": None,
         "sched_date": None,
     }
     return {

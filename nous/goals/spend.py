@@ -46,7 +46,15 @@ def day_start(now: datetime | None = None) -> ColumnElement[datetime]:
 async def session_spent(session: AsyncSession, agent_id: str, root_ids: Iterable[UUID]) -> dict[UUID, int]:
     """Tokens each root's chain has spent (the five terms ``root_limits`` adds); 0 for a root with no rows."""
     parts = await continuation.root_token_parts(session, agent_id, root_ids)
-    return {root_id: tally.total for root_id, tally in parts.items()}
+    from nous.storage.models import GoalNeed
+
+    extra = dict((await session.execute(
+        select(GoalSession.root_id, func.sum(GoalNeed.tokens))
+        .join(GoalNeed, GoalNeed.session_id == GoalSession.id)
+        .where(GoalNeed.agent_id == agent_id, GoalSession.root_id.in_(parts))
+        .group_by(GoalSession.root_id)
+    )).all())
+    return {root_id: tally.total + int(extra.get(root_id, 0)) for root_id, tally in parts.items()}
 
 
 async def goal_spent(
