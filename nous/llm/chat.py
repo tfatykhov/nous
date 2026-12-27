@@ -186,7 +186,8 @@ class Answer:
             self.text.append(text)
             return text
 
-    def finish(self, data, key, window=None):
+    def finish(self, data, key, window=None, loop=False):
+        """``loop``: a turn's tool loop, where dispatch repairs arguments or answers the model, as for Claude."""
         from nous.api.models import ApiResponse
         from nous.api.tool_loading import LOADER_NAME
 
@@ -221,10 +222,16 @@ class Answer:
                         if not isinstance(args, dict):
                             args = {}
                     else:
-                        args = json.loads("".join(fragments))
+                        if name not in offered:
+                            raise ProviderError("Model called a tool it was not given")
+                        try:
+                            args = json.loads("".join(fragments))
+                        except ValueError:
+                            raise ProviderError("Model sent broken tool arguments") from None
                         if not isinstance(args, dict):
-                            raise ValueError()
-                        Draft202012Validator(offered[name], registry=Registry()).validate(args)
+                            raise ProviderError("Model sent broken tool arguments")
+                        if not loop or isinstance(choice, dict):
+                            Draft202012Validator(offered[name], registry=Registry()).validate(args)
                     blocks.append({"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": name, "input": args})
                     stop = "tool_use"
                 if not self.calls and "response_format" in data:
@@ -234,6 +241,8 @@ class Answer:
             if key and key in encoded or not self.calls and not text.strip() and stop != "max_tokens":
                 raise ValueError()
             return ApiResponse(content=blocks, stop_reason=stop, usage=self.usage or None)
+        except ProviderError:
+            raise
         except Exception:
             raise ProviderError("Incomplete or invalid model reply") from None
 
@@ -450,7 +459,7 @@ async def _run(client, payload, ctx, kind, scope):
                         yield StreamEvent(type="text_delta", text=text)
             log.usage = answer.usage.copy()
             compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
-            response = answer.finish(data, key, ctx.tool_window)
+            response = answer.finish(data, key, ctx.tool_window, loop=ctx.turn_model is not None)
             if plan and ctx.turn_model and ctx.turn_model.plan and ctx.turn_model.plan.pending:
                 local = _history([{"role": "assistant", "content": response.content}], False, False)
                 assistant = plan_inference.request_body({"model": model.name, "messages": local})["input"]
