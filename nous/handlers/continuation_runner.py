@@ -2278,7 +2278,7 @@ class ContinuationRunner:
     # ------------------------------------------------------------------
 
     async def decide_proposal(
-        self, proposal_id: UUID, *, approve: bool, actor: str, wait: bool = True
+        self, proposal_id: UUID, *, approve: bool, actor: str, wait: bool = True, standing: bool = False
     ) -> continuation.ProposalExecution:
         """The owner's decision on a proposal. An approve of a proposal that is ``approved`` (decided just now, or
         by an earlier call that never got as far as running it) runs the call and returns its result; every other
@@ -2289,7 +2289,7 @@ class ContinuationRunner:
         through the chain's next report. The REST routes and the bot keep ``wait=True``."""
         async with self._db.session() as session:
             decision = await continuation.decide_proposal(
-                session, self._agent_id, proposal_id, approve=approve, actor=actor, settings=self._settings
+                session, self._agent_id, proposal_id, approve=approve, actor=actor, settings=self._settings, standing=standing
             )
             await session.commit()
         if decision.changed:
@@ -2478,7 +2478,7 @@ class ContinuationRunner:
                 question_id, text=text, actor=actor, resume_pause=resume_pause
             )
             if taken is not None:
-                return taken
+                return await self._answer_notice(taken)
         async with self._db.session() as session:
             recorded = await continuation.record_answer(
                 session, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
@@ -2486,6 +2486,16 @@ class ContinuationRunner:
             await session.commit()
         if recorded.woke_arrival:
             self.wake()
+        return await self._answer_notice(recorded)
+
+    async def _answer_notice(self, recorded):
+        if self._goals is not None and not recorded.resumed:
+            from nous.goals.awaiting import answer_notice
+
+            try:
+                return await answer_notice(self._db, self._agent_id, recorded)
+            except Exception:
+                logger.warning("Could not check goal status after the answer")
         return recorded
 
     # ------------------------------------------------------------------

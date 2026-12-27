@@ -707,6 +707,7 @@ class GoalStore:
         self, ref: GoalRef, *, actor: str, proof: str | None = None, delivery_rule: dict | None = None,
         server: server_work.Request | None = None, revision: datetime | None = None,
         chat_nonce: str | None = None, chat_choices: dict | None = None,
+        targets: list[dict] | None = None,
     ) -> Goal:
         """``draft`` to ``active``: the deadline runs from now and the first session may start now. Refused when
         the goal has nowhere to ask the owner (no origin channel and no default chat): its questions and reports
@@ -757,6 +758,14 @@ class GoalStore:
                     values.update(box.columns())
                 values["chat_offer"] = {**goal.chat_offer, "state": "started"}
             team = values.get("team", goal.team)
+            if targets:
+                from nous.goals.assistance import Target
+
+                if not revision or proof not in {"owner","proxy","companion","telegram"}:
+                    raise GoalRefused("Review the destinations before starting.")
+                if chat_nonce and targets != offer.get("targets"):
+                    raise GoalRefused("Check the destinations on this card.")
+                values["targets"] = [Target(**t).model_dump() for t in targets]
             selected = delivery_rule if delivery_rule is not None else goal.delivery_rule
             if selected is not None:
                 values["delivery_rule"] = self._delivery_rule(selected, team=team, actor=actor, proof=proof)
@@ -928,7 +937,7 @@ class GoalStore:
             values = {"state": "paused", "pause_reason": "owner", "next_wake_at": None, **_NO_REQUEST}
             return await self._apply(s, goal, ("active",), values, actor=actor, note=PAUSED_TEXT, created_at=now)
 
-    async def resume(self, ref: GoalRef, *, actor: str) -> Goal:
+    async def resume(self, ref: GoalRef, *, actor: str, pause_id: UUID | None = None) -> Goal:
         """``paused`` to ``active``, any request cleared. Refused while the reason still holds: a goal paused for
         its budget whose total is still spent (``raise_budget`` first), or for its deadline that has passed
         (``extend_deadline`` first)."""
@@ -936,6 +945,12 @@ class GoalStore:
         async with self._locked(ref) as (s, goal, now):
             if goal.state != "paused":
                 raise GoalRefused(f"{describe(goal)}: only a paused goal can be resumed")
+            if pause_id is not None:
+                from nous.goals.awaiting import current_pause
+
+                pause = await current_pause(s, goal, now)
+                if pause is None or pause.id != pause_id:
+                    raise GoalRefused("This pause changed. Check the goal again.")
             if goal.pause_reason == "budget":
                 spent = await self._spent(s, goal.id)
                 if spent >= goal.total_budget:
@@ -1894,13 +1909,7 @@ class GoalStore:
             if current is not None and grant_identity(current) == identity:
                 return False
             if current is None:
-                count = await s.scalar(
-                    select(func.count())
-                    .select_from(GoalToolGrant)
-                    .where(GoalToolGrant.goal_id == goal.id, GoalToolGrant.revoked_at.is_(None))
-                )
-                if int(count or 0) >= GRANTS_MAX:
-                    raise GoalRefused(f"A goal can have at most {GRANTS_MAX} tools. Remove one first.")
+                await self._grant_room(s, goal.id)
             else:
                 await self._revoke_grant(s, current.id, proof, now)
             self._add_grant(s, goal.id, tool, identity, proof=proof, at=now)
@@ -1924,6 +1933,15 @@ class GoalStore:
             self.add_journal_row(s, goal.id, "state", f"No longer allowed to use {tool} without asking.", actor=actor)
             await s.commit()
             return True
+
+    async def _grant_room(self, s: AsyncSession, goal_id: UUID) -> None:
+        count = await s.scalar(
+            select(func.count())
+            .select_from(GoalToolGrant)
+            .where(GoalToolGrant.goal_id == goal_id, GoalToolGrant.revoked_at.is_(None))
+        )
+        if int(count or 0) >= GRANTS_MAX:
+            raise GoalRefused(f"A goal can have at most {GRANTS_MAX} tools. Remove one first.")
 
     def _add_grant(
         self,

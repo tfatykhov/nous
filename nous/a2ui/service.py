@@ -247,7 +247,7 @@ class SurfaceService:
         :class:`FallbackOverwriteRefused` instead, evaluated under the same
         per-surface lock as the replacement it protects.
         """
-        if dedup_key and dedup_key.startswith("goal-draft:") and not reserved_key_ok:
+        if dedup_key and dedup_key.startswith(("goal-draft:", "goal-resume:")) and not reserved_key_ok:
             raise ReservedDedupKeyError("This key is reserved for goal drafts")
         if dedup_key and dedup_key.startswith(_DAG_APPROVAL_PREFIX) and not reserved_key_ok:
             # Harness Phase 3 §3.14: a push under this prefix would replace a

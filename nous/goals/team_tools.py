@@ -468,6 +468,7 @@ class Asked:
     token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type, difficulty or escalated: where ``model`` came from
+    help_id: uuid.UUID | None = None
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
 
     @property
@@ -970,6 +971,8 @@ class TeamTools:
         self._arrival_n = arrival_n
         self._deadline = deadline
         self._client = client
+        self.dispatcher = None
+        self.help_key = None
         self._outside = outside if outside is not None else OutsideMark()
         self._clock = clock
         self._parent_id = parent  # of a start outside a turn: the intention that asked for it
@@ -989,6 +992,15 @@ class TeamTools:
         return self._settings.box_mode == "on" and team_task.box_ready()
 
     # ---- task_assign -------------------------------------------------------------------------------------------
+
+    async def ask_nous(self, **kwargs: Any) -> tuple[str, bool]:
+        from nous.goals import assistance
+
+        try:
+            return await assistance.ask(self, kwargs)
+        except Exception as exc:
+            logger.warning("Goal consultation failed (%s)", type(exc).__name__)
+            return "Nous could not check this step. Continue independent work.", True
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
         if "review" in kwargs:  # a review is the harness's, never a builder's; before the hooks below
@@ -1047,7 +1059,7 @@ class TeamTools:
             return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
-    async def _asked(self, kwargs: dict[str, Any]) -> Asked | str:
+    async def _asked(self, kwargs: dict[str, Any], *, helper_service: str = "") -> Asked | str:
         """The call checked, or the answer to it when it is a replay of this step. The checks of the call itself come
         first, as a refused call takes no key; then the replay; then the rules of the model, which the owner may have
         changed since the call was first made."""
@@ -1083,6 +1095,10 @@ class TeamTools:
         if later is not None and not server:
             raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
         connected = sorted({name for name in named if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)})
+        if helper_service and server:
+            if not helper_service.startswith(MCP_TOOL_PREFIX) or "-svc__" in helper_service:
+                raise _Refused("A Server helper takes one approved connected service.")
+            connected = [helper_service]
         if "relay" in kwargs or any("-svc__" in name for name in connected):
             async with self._db.session() as s:
                 if await s.scalar(select(Goal.sandbox_net).where(Goal.id == self._ref.goal_id)) == "off":
@@ -1094,7 +1110,7 @@ class TeamTools:
         elif rest or not connected:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
             await self._tools_allowed(tools)
-        tokens = await self._connected(connected, tools) if connected else {}
+        tokens = await self._connected(connected, () if helper_service else tools) if connected else {}
         # Every member reads skills, whatever its list (a saved type's too); its class reads nothing private.
         tools = tuple(sorted({*tools, *connected, READ_SKILL}))
         relay = None
@@ -1439,7 +1455,7 @@ class TeamTools:
 
     @property
     def _key(self) -> str:
-        return f"{self._arrival_n}:{self._position + 1}"
+        return self.help_key or f"{self._arrival_n}:{self._position + 1}"
 
     def _say_repeated(self, task: TeamTask, retry: int | None, same: bool) -> str:
         if retry is None:
@@ -1536,7 +1552,7 @@ class TeamTools:
             raise _Refused("the owner has asked for this goal to stop")
         if "bash" in asked.tools:
             now = await s.scalar(select(func.clock_timestamp()))
-            if (not server_work.current(goal) or asked.tools != server_work.TOOLS or asked.side != "out"
+            if (not server_work.current(goal) or not server_work.valid_tools(asked.tools, asked.help_id) or asked.side != "out"
                     or commands.not_usable(goal, now=now, settings=self._settings) or not server_work.account()):
                 raise _Refused(server_work.OFF)
             if (goal.server_access["memories"]
@@ -1995,6 +2011,7 @@ class TeamTools:
             "selection": asked.selection,
             "model_policy": None if asked.difficulty is None else worker_options.DIFFICULTY_POLICY,
             "tools": list(asked.tools),
+            "help_id": asked.help_id,
             "server_run": (
                 {"generation": goal.server_access["generation"], "outside": bool(self._outside)}
                 if "bash" in asked.tools else None
@@ -2151,6 +2168,10 @@ class TeamTools:
                     session=s,
                 )
                 task.run_id, task.not_started = run.id, None
+                if task.help_id:
+                    from nous.goals.assistance import started
+
+                    await started(s, task)
                 if asked.retry is None:
                     s.add(task)
                 if goal.team_formation == "formed":
@@ -2865,7 +2886,7 @@ class TeamTools:
         rest = tuple(name for name in task.tools if name not in connected)
         if not (task.server_run and rest == server_work.TOOLS):
             await self._tools_allowed(rest)
-        tokens = await self._connected(connected, rest) if connected else {}
+        tokens = await self._connected(connected, () if task.server_run and task.help_id else rest) if connected else {}
         _model_allowed(settings, task.model)  # a model taken off the list since blocks it: none is picked instead
         persona = None
         if task.persona_id is not None:
@@ -3194,7 +3215,10 @@ def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executo
     if tools.box_on:
         hint = BOX_HINT_REVIEW if review_flow.enabled(tools._settings) else BOX_HINT
         schema = {**schema, "description": f"{schema['description']} {hint}"}
+    from nous.goals.assistance import SCHEMA
+
     made = {
+        "ask_nous": (SCHEMA, tools.ask_nous),
         "task_assign": (schema, tools.task_assign),
         "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),
     }

@@ -133,7 +133,7 @@ from nous.goals import activity as goal_activity
 from nous.goals import attachments as goal_attachments
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
-from nous.goals import default_prompt, pacing, server_work, team_view
+from nous.goals import assistance, default_prompt, pacing, server_work, team_view
 from nous.goals import team as goal_team
 from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
@@ -362,6 +362,7 @@ class ChatChoices(_Body):
 
 class ApproveGoal(_Body):
     chat_choices: ChatChoices | None = None
+    targets: list[assistance.Target] = Field(default_factory=list, max_length=12)
     server: server_work.Request | None = None
     revision: datetime | None = None
     delivery_rule: DeliveryRule | None = None
@@ -1274,6 +1275,15 @@ def build_goal_routes(
         )
         if goal.state == "draft" and goal.chat_offer:
             answer["chat_choices"] = {k: goal.chat_offer[k] for k in ("team", "sandbox", "internet", "server")}
+            if goal.chat_offer.get("targets"):
+                answer["chat_choices"]["targets"] = goal.chat_offer["targets"]
+        if goal.team:
+            async with database.session() as session:
+                counts = await assistance.counts(session, agent_id, goal.id)
+            if counts["asked"] or counts["solved"]:
+                answer["help_counts"] = counts
+        if goal.targets:
+            answer["targets"] = goal.targets
         if server_work.current(goal):
             from nous.goals import cost
 
@@ -1598,7 +1608,16 @@ def build_goal_routes(
         if tap:
             from nous.goals.chat_drafts import choose
 
-            match = re.fullmatch(r"f099:g:([a-f0-9]{32}):(start|change|later)", body.text)
+            if resume := re.fullmatch(r"f099:resume:([a-f0-9]{32})", body.text):
+                from nous.goals.awaiting import resume_current
+
+                try:
+                    goal = await resume_current(database, settings, UUID(resume[1]))
+                except GoalRefused as exc:
+                    return _error(409, str(exc))
+                await refresh_grants(goal.id)
+                return JSONResponse({"message": f"Resumed {format_short_id(goal.short_id)}."})
+            match = re.fullmatch(r"f099:g:([a-f0-9]{32}):(start|allow|change|later)", body.text)
             if not goals or not match:
                 return _error(409, "This goal card is unavailable.")
             try:
@@ -1742,12 +1761,13 @@ def build_goal_routes(
         return await changed_answer(changed, "a change of a goal's sandbox")
 
     def approve(store: GoalStore, goal_id: UUID, body: ApproveGoal, proof: str | None) -> Awaitable[Goal]:
-        if body.server is not None and body.revision is None:
+        if (body.server is not None or body.targets) and body.revision is None:
             raise GoalRefused("Check this draft again before allowing server work.")
         return store.approve(
             goal_id,
             server=body.server,
             chat_choices=body.chat_choices.model_dump() if body.chat_choices else None,
+            targets=[t.model_dump() for t in body.targets],
             revision=body.revision,
             actor=ACTOR,
             proof=proof,

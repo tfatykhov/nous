@@ -76,29 +76,8 @@ async def waiting_counts(
 async def resume_offers(session: AsyncSession, goal: Goal, question_ids: list[UUID], now: datetime) -> dict[UUID, UUID]:
     """Bind a question to the owner's current Pause. Check again under the goal lock when answering.
     Stop now and cancellation also set pause_reason to owner, but never offer to resume them here."""
-    if (
-        not question_ids
-        or goal.state != "paused"
-        or goal.pause_reason != "owner"
-        or goal.pending_request
-        or (goal.deadline_at is not None and goal.deadline_at <= now)
-    ):
-        return {}
-    pause = await session.scalar(
-        select(GoalJournal)
-        .where(
-            GoalJournal.agent_id == goal.agent_id,
-            GoalJournal.goal_id == goal.id,
-            GoalJournal.kind == "state",
-            GoalJournal.actor == "owner",
-            GoalJournal.text.startswith(PAUSED_TEXT)
-            | GoalJournal.text.startswith("Stop asked.")
-            | GoalJournal.text.startswith(RESUMED_TEXT),
-        )
-        .order_by(GoalJournal.seq.desc())
-        .limit(1)
-    )
-    if pause is None or pause.text != PAUSED_TEXT:
+    pause = await current_pause(session, goal, now) if question_ids else None
+    if pause is None:
         return {}
     eligible = await session.scalars(
         select(ResultInbox.source_id)
@@ -148,3 +127,74 @@ async def waiting_total(session: AsyncSession, agent_id: str, *, settings: Any) 
     )
     counts = await waiting_counts(session, agent_id, goal_ids, settings=settings, now=now)
     return sum(counts.values())
+
+
+async def answer_notice(db, agent_id, recorded):
+    """Explain a remaining hold. Only an ordinary owner pause may get a separate Resume button."""
+    from dataclasses import replace
+
+    from nous.goals.store import format_short_id
+
+    async with db.session() as s:
+        goal = await s.scalar(
+            select(Goal)
+            .join(GoalSession, GoalSession.goal_id == Goal.id)
+            .join(IntentionArrival, IntentionArrival.root_id == GoalSession.root_id)
+            .where(Goal.agent_id == agent_id, Goal.state == "paused", IntentionArrival.id == recorded.arrival_id)
+        )
+        if goal is None:
+            return recorded
+        now = await s.scalar(select(func.clock_timestamp()))
+        pause = await current_pause(s, goal, now)
+        why = {
+            "budget": "Review the token budget on Goals.",
+            "deadline": "Review the deadline on Goals.",
+            "waiting_for_owner": "Check the review or completion decision on Goals.",
+        }.get(goal.pause_reason, "Open Goals to review the hold.")
+        text = f"Answer recorded. {format_short_id(goal.short_id)} is still paused."
+        return replace(
+            recorded, hold=text + (" Resume to continue." if pause else " " + why), pause_id=pause.id if pause else None
+        )
+
+
+async def resume_current(db, settings, pause_id):
+    from nous.goals.store import GoalRefused, GoalStore
+
+    store = GoalStore(db, settings.agent_id, settings)
+    async with db.session() as s:
+        goal_id = await s.scalar(
+            select(GoalJournal.goal_id).where(
+                GoalJournal.agent_id == settings.agent_id,
+                GoalJournal.id == pause_id,
+            )
+        )
+    if not goal_id or not settings.goals_enabled:
+        raise GoalRefused("This pause is no longer current.")
+    return await store.resume(goal_id, actor="owner", pause_id=pause_id)
+
+
+async def current_pause(session: AsyncSession, goal: Goal, now: datetime) -> GoalJournal | None:
+    if (
+        goal.state != "paused"
+        or goal.pause_reason != "owner"
+        or goal.pending_request
+        or (goal.deadline_at is not None and goal.deadline_at <= now)
+    ):
+        return None
+    pause = await session.scalar(
+        select(GoalJournal)
+        .where(
+            GoalJournal.agent_id == goal.agent_id,
+            GoalJournal.goal_id == goal.id,
+            GoalJournal.kind == "state",
+            GoalJournal.actor == "owner",
+            GoalJournal.text.startswith(PAUSED_TEXT)
+            | GoalJournal.text.startswith("Stop asked.")
+            | GoalJournal.text.startswith(RESUMED_TEXT),
+        )
+        .order_by(GoalJournal.seq.desc())
+        .limit(1)
+    )
+    if pause is None or pause.text != PAUSED_TEXT:
+        return None
+    return pause

@@ -292,7 +292,7 @@ def decide_commands(view: CommandsView, ctx: ExecutionContext) -> CommandsEntry 
             return None
         if entry.team:
             from nous.goals.server_work import TOOLS
-            if ctx.team_task is None or ctx.worker_tools != frozenset(TOOLS):
+            if ctx.team_task is None or not set(TOOLS).issubset(ctx.worker_tools or ()):
                 return None
         elif ctx.team_task is not None:
             return None

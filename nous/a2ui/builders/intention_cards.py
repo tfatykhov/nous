@@ -88,7 +88,8 @@ def intention_proposal(
     now = now or datetime.now(UTC)
     remaining = _until(deadline, now)
     short = continuation.short_id(proposal_id)
-    words = continuation.ask_words(tool)  # a request that is no call of a tool
+    standing = tool == continuation.TASK_START and continuation.standing_choice(arguments)
+    words = continuation.ask_words(tool, arguments)  # a request that is no call of a tool
     shown_note = continuation.card_text(" ".join((note or "").split()), NOTE_CHARS)
     s = Surface(
         kind="intention_proposal",
@@ -102,6 +103,7 @@ def intention_proposal(
     s.data(
         {
             "proposal_id": str(proposal_id),
+            **({"can_allow_goal": True} if standing else {}),
             "short_id": short,
             "root_id": str(root_id),
             "arrival_id": str(arrival_id) if arrival_id else "",
@@ -139,7 +141,12 @@ def intention_proposal(
         Text("deadline", local_time({"path": "/deadline"}, "'Expires 'MMM d HH:mm'.'"), variant="caption"),
         Text("default", "If you do nothing, it is rejected.", variant="caption"),
         Text("status", {"path": "/status"}, variant="caption"),
-        Row("acts", children=["approve", "reject"], justify="spaceBetween"),
+        *([
+            Column("acts", children=["allow_goal", "approve", "reject"], align="stretch"),
+            Button("allow_goal", child="allow_l", variant="default",
+                   action=event("intention.approve", {"proposalId": str(proposal_id), "scope": "goal"})),
+            Text("allow_l", "Allow for this goal"),
+        ] if standing else [Row("acts", children=["approve", "reject"], justify="spaceBetween")]),
         Button(
             "approve",
             child="approve_l",

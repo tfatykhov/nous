@@ -93,13 +93,13 @@
 
   const partId = (s: Item, part: string) => `goal-b.${goal.ref}.${s.item.short_id}.${part}`;
 
-  async function decide(p: AwaitingProposal, approve: boolean) {
+  async function decide(p: AwaitingProposal, approve: boolean, standing = false) {
     if (busy[p.id] !== undefined) return;
     busy[p.id] = approve ? 'approve' : 'reject';
     delete outcomes[p.id];
     let outcome: AskOutcome;
     try {
-      const answer = await decideProposal(p.id, approve);
+      const answer = await decideProposal(p.id, approve, standing);
       outcome = { text: decisionText(answer?.state, p.short_id, p.words !== undefined), ok: true, final: true, lost: false };
     } catch (err) {
       outcome = askRefusal('proposal', err);
@@ -117,9 +117,9 @@
     let outcome: AskOutcome;
     try {
       const result = await answerQuestion(q.id, text, resume ? q.resume_pause : undefined);
-      const message = !resume ? ANSWER_RECORDED_TEXT : result?.resumed
+      const message = result?.hold ?? (!resume ? ANSWER_RECORDED_TEXT : result?.resumed
         ? 'Answer recorded. Goal resumed.'
-        : 'Answer recorded. Check the current goal status before resuming.';
+        : 'Answer recorded. Check the current goal status before resuming.');
       outcome = { text: message, ok: !resume || !!result?.resumed, final: true, lost: false };
       delete drafts[q.id];
     } catch (err) {
@@ -198,6 +198,10 @@
               {#if p.expires_at}<p class="hint">{proposalExpiryText(p.expires_at)}</p>{/if}
               {#if phase === 'open' || phase === 'busy'}
                 <div class="actions">
+                  {#if p.can_allow_goal}
+                    <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={pressed !== undefined}
+                      onclick={() => void decide(p, true, true)}>Allow for this goal</Button>
+                  {/if}
                   <Button id={partId(s, 'approve')} size="sm" class="max-md:min-h-11 max-md:px-4" disabled={pressed !== undefined}
                     onclick={() => void decide(p, true)}>{pressed === 'approve' ? (p.words ? 'Starting…' : 'Approving…') : (p.words?.yes ?? yes)}</Button>
                   <Button id={partId(s, 'reject')} size="sm" variant="outline" class="max-md:min-h-11 max-md:px-4"

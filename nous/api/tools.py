@@ -505,6 +505,7 @@ class ToolDispatcher:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.server_authorize = None
+        self.check_service = None
         self.publish_app: Callable[..., Any] | None = None
         self.action_watch = None
         self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
@@ -837,6 +838,14 @@ class ToolDispatcher:
                 args["_keep"] = functools.partial(self.background_files, ctx)
             if name == "browser_task" and ctx.chat_delivery is not None:
                 args["_on_view"] = ctx.chat_delivery.view
+            if (
+                self.check_service and ctx.root_intention_id and ctx.kind != "approved_action"
+                and (name.startswith(MCP_TOOL_PREFIX) or name in {"browser_task", "send_email", "send_file"})
+            ):
+                try:
+                    await self.check_service(ctx, name, args)
+                except Exception:
+                    return "Check the approved service and destination before trying again.", True
             if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:
                 outcome.screens = ctx.chat_delivery.screens
             if name in self._BACKGROUND_AWARE_TOOLS:

@@ -71,12 +71,14 @@ def _pre(value: str) -> str:
     return f"<pre>{_esc(value)}</pre>"
 
 
-def proposal_keyboard(proposal_id: UUID, tool: str = "") -> dict[str, Any]:
+def proposal_keyboard(proposal_id: UUID, tool: str = "", arguments=None) -> dict[str, Any]:
     """The inline keyboard of a PROPOSAL message: Approve and Reject (a request of ``tool`` with words of its own has
     its own, ``continuation.ask_words``), each carrying the proposal's id."""
-    words = continuation.ask_words(tool)
+    words = continuation.ask_words(tool, arguments)
     return {
         "inline_keyboard": [
+            *([[{"text":"Allow for this goal","callback_data":f"f099:allow:{proposal_id.hex}"}]]
+              if tool == continuation.TASK_START and continuation.standing_choice(arguments or {}) else []),
             [
                 {
                     "text": words.yes if words else "Approve",
@@ -97,7 +99,7 @@ def render_proposal_html(proposal: Any, note: str | None, line: str | None = Non
     stage-time caps, which count UTF-16 units of what is shown as Telegram does, make the longest message fit one
     Telegram message whole."""
     context = continuation.proposal_note(note)
-    words = continuation.ask_words(proposal.tool)
+    words = continuation.ask_words(proposal.tool, proposal.arguments)
     lines = [
         f"<b>{_esc(words.lead) if words else 'Approval needed'}</b> <code>{proposal.id.hex[:8]}</code>",
         *([] if words else [f"Tool: <code>{_esc(proposal.tool)}</code>"]),
@@ -368,7 +370,7 @@ class OwnerPublisher:
                     now=now,
                 )
                 notify_text = f"Approval needed {continuation.short_id(proposal.id)}: {proposal.tool}"
-                if (words := continuation.ask_words(proposal.tool)) is not None:
+                if (words := continuation.ask_words(proposal.tool, proposal.arguments)) is not None:
                     notify_text = f"{words.lead} {continuation.short_id(proposal.id)}"
                 return built, proposal_key(proposal.id), notify_text
             if row.arrival_id is None:
@@ -432,7 +434,7 @@ class OwnerPublisher:
                 "chat_id": chat_id,
                 "text": render_proposal_html(proposal, note, continuation.proposal_line(proposal.tool, self._settings)),
                 "parse_mode": "HTML",
-                "reply_markup": proposal_keyboard(proposal.id, proposal.tool),
+                "reply_markup": proposal_keyboard(proposal.id, proposal.tool, proposal.arguments),
             }
         # The body gets the room the title leaves, so its [truncated] marker survives the Telegram cut.
         if row.msg_type == continuation.MSG_QUESTION:

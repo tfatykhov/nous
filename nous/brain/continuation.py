@@ -3206,8 +3206,15 @@ TASK_START_WORDS = AskWords(
 )
 
 
-def ask_words(tool: str) -> AskWords | None:
+def standing_choice(arguments: Mapping[str, Any]) -> bool:
+    return bool(arguments.get("help") and "target" in (arguments.get("scope") or {}))
+
+
+def ask_words(tool: str, arguments: Mapping[str, Any] | None = None) -> AskWords | None:
     """The words of a request of ``tool``; None for a call of a tool, which has the usual ones."""
+    if tool == TASK_START and arguments and arguments.get("help"):
+        return AskWords("Allow this work?", "Why", "What will happen",
+                        "Only this time" if standing_choice(arguments) else "Allow for this goal", "No")
     return TASK_START_WORDS if tool == TASK_START else None
 
 
@@ -3215,6 +3222,8 @@ def shown_call(tool: str, arguments: Mapping[str, Any]) -> str:
     """A request as the owner reads it: the task by name for ``TASK_START``, else ``render_arguments``."""
     if tool != TASK_START:
         return render_arguments(arguments)
+    if arguments.get("help"):
+        return render_text(f"{arguments['title']}\n{arguments['description']}")
     task, may_use = arguments.get("task"), arguments.get("may_use")
     lines = [f"Task {task}: {arguments.get('title')}", f"Member: {arguments.get('member')}"]
     if isinstance(may_use, list):
@@ -3232,7 +3241,7 @@ def proposal_text(proposal: IntentionProposal, note: str | None, line: str | Non
     """The plain-text body of a PROPOSAL row: what a chat turn is shown (the owner's Telegram message is
     rendered separately, escaped, by the publisher). The arguments are ``render_arguments``' text and nothing
     else, so every surface shows one rendering; the rationale and the note are ``render_text``'s."""
-    words = ask_words(proposal.tool)
+    words = ask_words(proposal.tool, proposal.arguments)
     if words is not None:  # without what was quoted, and the note, which can repeat it
         return "\n".join(
             [
@@ -3402,6 +3411,8 @@ class AnswerRecorded:
     intention_ids: tuple[UUID, ...]
     woke_arrival: bool
     resumed: bool = False
+    hold: str | None = None
+    pause_id: UUID | None = None
 
 
 async def _lock_root(session: AsyncSession, agent_id: str, root_id: UUID) -> None:
@@ -3532,6 +3543,10 @@ async def _settle_proposal(
     A row the owner personally decided (executed, failed or rejected, ``decided_by`` not the system) carries
     ``OWNER_DECISION_CORRELATION_PREFIX`` plus the actor as its correlation id. ``decided_by`` is read from the row:
     the caller's object can predate the decision's write."""
+    if proposal.tool == TASK_START and proposal.arguments.get("help") and state != PROPOSAL_EXECUTED:
+        from nous.goals.assistance import settled
+
+        await settled(session, proposal)
     arrival_id = proposal.arrival_id
     if arrival_id is None or await _root_end_state(session, agent_id, proposal.root_id) is not None:
         return False
@@ -3626,6 +3641,7 @@ async def decide_proposal(
     actor: str,
     settings: Any,
     now: datetime | None = None,
+    standing: bool = False,
 ) -> ProposalExecution:
     """The owner's decision on a proposal, in the caller's transaction (spec 4.4 item 3).
 
@@ -3662,6 +3678,13 @@ async def decide_proposal(
             return await _end_pending(
                 session, agent_id, proposal, PROPOSAL_EXPIRED, REFUSE_EXPIRED, settings=settings, now=now
             )
+        if proposal.tool == TASK_START and proposal.arguments.get("help"):
+            from nous.goals.assistance import decision
+
+            if actor == AUTO_APPROVAL_ACTOR or not await decision(session, proposal, approve, standing):
+                return ProposalExecution(proposal_id, state, None, None, False, False, REFUSE_STATE)
+        elif standing:
+            return ProposalExecution(proposal_id, state, None, None, False, False, REFUSE_STATE)
         target = PROPOSAL_APPROVED if approve else PROPOSAL_REJECTED
         moved = await _set_proposal_state(
             session,
@@ -5109,10 +5132,11 @@ async def awaiting_items(
                     "short_id": short_id(proposal.id),
                     "tool": render_text(proposal.tool),
                     "arguments": shown_call(proposal.tool, proposal.arguments),
+                    **({"can_allow_goal":True} if proposal.tool == TASK_START and standing_choice(proposal.arguments) else {}),
                     "why": render_text(proposal.rationale),
                     "expires_at": _iso(proposal.deadline),
                     # Of a request that is no call of a tool: its own words.
-                    **({"words": asdict(words)} if (words := ask_words(proposal.tool)) else {}),
+                    **({"words": asdict(words)} if (words := ask_words(proposal.tool, proposal.arguments)) else {}),
                     # Sent only when there is one, so with the owner's switch off an item is as it was.
                     **({"line": line} if (line := proposal_line(proposal.tool, settings)) else {}),
                 }

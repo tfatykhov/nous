@@ -716,6 +716,10 @@ def _build_goals(
 
             _bind_goal_commands(tool_grants, runner)
             dispatcher.server_authorize = partial(server_work.authorize, database, settings)
+    if dispatcher is not None:
+        from nous.goals import assistance
+
+        dispatcher.check_service = partial(assistance.check_service, database, settings)
     store = GoalStore(database, settings.agent_id, settings)
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
@@ -724,7 +728,7 @@ def _build_goals(
     )
     team_task.set_outputs_loader(outputs_loader(database, settings.agent_id))
     team_task.set_review_hooks(review_runs.hooks(database, settings))
-    chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
+    chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client, dispatcher=dispatcher)
     if runner is not None:
         runner.set_team_outward_check(chain.outward_refusal)
         runner.set_team_delivery_check(chain.check_delivery)

@@ -940,7 +940,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             if "bash" in task.tools:
                 if (mode != "commands" or not task.server_run or not access or goal_state != "active"
                         or task.server_run["generation"] != access["generation"] or task.side != "out"
-                        or tuple(task.tools) != server_work.TOOLS):
+                        or not server_work.valid_tools(task.tools, task.help_id)):
                     raise team_task.TeamTaskError(server_work.OFF)
                 extra = "\n" + server_work.instructions(access)
                 if access["needed"] and (user := server_work.account()):

@@ -296,6 +296,21 @@ describe('Allow commands on a goal that exists', () => {
       server: { ...server, memories: true, companies: ['Claude'] } });
   });
 
+  it('offers named destinations unchecked and starts with only the chosen recipient', async () => {
+    const goal = plain({ state: 'draft', approved_at: null, deadline_at: null, actions: ['approve'],
+      objective: 'Publish to demo.example.org and send to help@example.org',
+      updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect((screen.getByLabelText('Publish to demo.example.org') as HTMLInputElement).checked).toBe(false);
+    const address = screen.getByLabelText('Send to help@example.org') as HTMLInputElement;
+    expect(address.checked).toBe(false);
+    await fireEvent.click(address);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, approve' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({revision: goal.updated_at, targets: [{action: 'send', where: 'help@example.org'}]});
+  });
+
   it('keeps timed commands when the command account is unavailable', async () => {
     options.server = {
       available: false, reason: 'Separate account needed', keys: [], companies: [], reader: false,

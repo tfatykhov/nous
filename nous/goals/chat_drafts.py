@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from nous.a2ui.builders.approval import approval_gate
 from nous.cognitive.ledger_store import secret_matches
 from nous.goals import commands, server_work, team
+from nous.goals.assistance import Target
 from nous.goals.store import GoalRefused, GoalStore, format_short_id
 from nous.storage.models import ChatMessage, Goal
 
@@ -33,6 +34,7 @@ class Draft(BaseModel):
     sandbox: StrictBool = False
     internet: Literal["off", "open"] = "off"
     server: server_work.Request | None = None
+    targets: list[Target] = Field(default_factory=list, max_length=6)
 
 
 SCHEMA = {
@@ -130,7 +132,17 @@ def summary(goal):
             lines.append("No memory login for programs.")
     else:
         lines.append("No server programs.")
+    if offer.get("targets"):
+        lines.append("Start leaves these off. Start and allow also approves the following for the whole goal.")
+        lines.extend(Target(**t).line() for t in offer["targets"])
+        lines.append("Programs and tools without a visible destination follow these limits by instruction.")
     return "\n".join(lines)
+
+
+def buttons(goal):
+    if goal.chat_offer.get("targets"):
+        return {"start": "Start", "allow": "Start and allow", "change": "Change", "later": "Not now"}
+    return BUTTONS
 
 
 def card(goal):
@@ -138,7 +150,7 @@ def card(goal):
         {
             "title": f"Start goal {format_short_id(goal.short_id)}. {goal.title}",
             "summary": summary(goal),
-            "options": [{"id": k, "label": v} for k, v in BUTTONS.items()],
+            "options": [{"id": k, "label": v} for k, v in buttons(goal).items()],
             "recommend_first": False,
             "owner_draft": True,
         }
@@ -147,14 +159,14 @@ def card(goal):
 
 async def _telegram(settings, goal):
     nonce = goal.chat_offer["nonce"]
-    buttons = [{"text": v, "callback_data": f"f099:g:{nonce}:{k}"} for k, v in BUTTONS.items()]
+    choices = [{"text": v, "callback_data": f"f099:g:{nonce}:{k}"} for k, v in buttons(goal).items()]
     async with httpx.AsyncClient(timeout=10) as client:
         result = await client.post(
             f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
             json={
                 "chat_id": settings.telegram_chat_id,
                 "text": f"{goal.title}\n{summary(goal)}",
-                "reply_markup": {"inline_keyboard": [buttons]},
+                "reply_markup": {"inline_keyboard": [choices]},
             },
         )
     if not result.json().get("ok"):
@@ -183,7 +195,7 @@ def tool(db, settings, surfaces, turn):
                     draft.server.companies = server_work.required(settings, draft.team)
                 await asyncio.to_thread(server_work.approved, draft.server, settings, team=draft.team)
             args = draft.model_dump()
-            offer = {k: args.pop(k) for k in ("team", "sandbox", "internet", "server")}
+            offer = {k: args.pop(k) for k in ("team", "sandbox", "internet", "server", "targets")}
             offer.update(
                 session=turn.session_id,
                 turn=turn.id,
@@ -221,7 +233,7 @@ async def choose(db, settings, nonce, option, *, proof, session=None):
     if (
         not settings.goals_enabled
         or not settings.companion_chat_enabled
-        or option not in BUTTONS
+        or option not in (*BUTTONS, "allow")
         or not re.fullmatch("[a-f0-9]{32}", nonce)
     ):
         raise GoalRefused(STALE)
@@ -245,7 +257,9 @@ async def choose(db, settings, nonce, option, *, proof, session=None):
             or (proof == "telegram" and goal.origin_channel != f"telegram:{settings.telegram_chat_id}")
         ):
             raise GoalRefused(STALE)
-        if option != "start":
+        if option not in buttons(goal):
+            raise GoalRefused(STALE)
+        if option not in ("start", "allow"):
             goal.chat_offer = {**offer, "state": option, "revision": now.isoformat()}
             goal.updated_at = now
             await s.commit()
@@ -255,5 +269,12 @@ async def choose(db, settings, nonce, option, *, proof, session=None):
                 else "No goal started. The draft is on the Goals page."
             )
         goal_id, revision = goal.id, goal.updated_at
-    started = await store.approve(goal_id, actor="owner", proof=proof, chat_nonce=nonce, revision=revision)
+    started = await store.approve(
+        goal_id,
+        actor="owner",
+        proof=proof,
+        chat_nonce=nonce,
+        revision=revision,
+        targets=offer["targets"] if option == "allow" else None,
+    )
     return f"Goal {format_short_id(started.short_id)} started. Results will come back to this chat."

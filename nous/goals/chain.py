@@ -120,11 +120,13 @@ class GoalChain:
         tool_grants: GoalToolGrants | None = None,
         heart: Any = None,
         api_client: Any = None,
+        dispatcher: Any = None,
     ) -> None:
         self._db = database
         self._settings = settings
         self._store = store
         self._api_client = api_client
+        self._dispatcher = dispatcher
         self._agent_id = store.agent_id
         self._tool_grants = tool_grants
         self._heart = heart
@@ -351,6 +353,10 @@ class GoalChain:
                     "Give it a self-contained brief suitable for the public internet. It can run shell commands, "
                     "select an approved service relay, and return kept files."
                 )
+        if goal.targets:
+            from nous.goals.assistance import Target
+
+            block += "\nApproved destinations for this goal only. " + ". ".join(Target(**t).line() for t in goal.targets)
         if row.team and goal.delivery_rule:
             rule = goal.delivery_rule
             block += (
@@ -378,6 +384,10 @@ class GoalChain:
                 client=self._api_client,
                 outside=outside,
             )
+            from nous.goals.assistance import INSTRUCTIONS
+
+            team_tools.dispatcher = self._dispatcher
+            block += "\n" + INSTRUCTIONS
             tools_of_turn |= make_team_tools(team_tools)
             if not ended:
                 block += await team_tools.start_ready()
@@ -411,6 +421,13 @@ class GoalChain:
             outside=_MarkOfTheTurn(self._marks, root_id),
             parent=intention_id,
         )
+        tools.dispatcher = self._dispatcher
+        if "help" in arguments:
+            from nous.goals.assistance import authorized_start
+
+            tools._deadline = time.monotonic() + float(self._settings.tool_timeout)
+            tools._client = self._api_client
+            return await authorized_start(tools, arguments)
         return await tools.start_asked(arguments)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:

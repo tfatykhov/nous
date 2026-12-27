@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
+  import GoalTargets from './GoalTargets.svelte';
+  import type { GoalTarget } from '../../lib/goals';
   import GoalServer from './GoalServer.svelte';
   import { getGoal, serverBody, type ServerChoice } from '../../lib/goals';
   import GoalDeliveryRule from './GoalDeliveryRule.svelte';
@@ -88,6 +90,7 @@
   const pick = $derived(options.tools ?? null);
   const chosenRows = $derived((pick?.available ?? []).filter((o) => chosen.includes(o.tool)));
 
+  let targets = $state<GoalTarget[]>([]);
   let server = $state<ServerChoice | null>(null);
   const cmd = $derived(options.server?.available ? null : options.commands ?? null);
   let commandsOn = $state(false);
@@ -155,7 +158,7 @@
     if (sending) return;
     confirmingTools = false;
     sending = true;
-    const start = withTeam || !!server;
+    const start = withTeam || !!server || targets.length > 0;
     try {
       const made = await createGoal(body());
       const failed = picked.length ? await attachFiles(made.ref, picked) : [];
@@ -177,10 +180,13 @@
   /** Approve the goal with a team that was just made. A refusal leaves the draft, and says so. */
   async function startIt(ref: string) {
     try {
-      if (server) {
+      if (server || targets.length) {
         const goal = await getGoal(ref);
         if (!goal.enabled) throw new Error();
-        await goalAction(ref, 'approve', serverBody(server, goal.updated_at));
+        await goalAction(ref, 'approve', {
+          ...(server ? serverBody(server, goal.updated_at) : { revision: goal.updated_at }),
+          ...(targets.length && { targets }),
+        });
       } else await goalAction(ref, 'approve');
       onCreated(ref, true);
     } catch (err) {
@@ -361,6 +367,7 @@
       <GoalTools {pick} bind:chosen disabled={sending} team={withTeam} />
     {/if}
 
+    <GoalTargets text={[form.title, form.objective, form.done_when].join(' ')} bind:targets disabled={sending} />
     {#if options.server}
       <GoalServer options={options.server} team={withTeam} bind:choice={server} disabled={sending} />
     {/if}
@@ -419,7 +426,7 @@
       <div class="actions">
         <Button type="submit" id="goal-new-submit" size="sm" class="max-md:min-h-11 max-md:px-4"
           disabled={sending || commandsWrong !== null || madeDraft !== null || !!server?.problem}>
-          {server ? (sending ? 'Starting…' : 'Start goal') : withTeam ? (sending ? 'Starting…' : TEAM_START_LABEL) : sending ? 'Creating…' : 'Create draft'}
+          {server || targets.length ? (sending ? 'Starting…' : 'Start goal') : withTeam ? (sending ? 'Starting…' : TEAM_START_LABEL) : sending ? 'Creating…' : 'Create draft'}
         </Button>
       </div>
     {/if}

@@ -7,6 +7,8 @@
   import GoalTools from './GoalTools.svelte';
   import GoalSandbox from './GoalSandbox.svelte';
   import GoalActivity from './GoalActivity.svelte';
+  import GoalTargets from './GoalTargets.svelte';
+  import type { GoalTarget } from '../../lib/goals';
   import GoalServer from './GoalServer.svelte';
   import { serverBody, type ServerChoice } from '../../lib/goals';
   import GoalAsks from './GoalAsks.svelte';
@@ -93,6 +95,7 @@
   let held = $derived(goal.team && goal.review?.cycle?.phase === 'held');
   let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'
     && !(held && goal.pause_reason === 'waiting_for_owner' && a === 'resume')));
+  let targets = $state<GoalTarget[]>([]);
   let server = $state<ServerChoice | null>(null);
   let chatTeam = $state(false);
   let chatBox = $state(false);
@@ -279,10 +282,11 @@
       if (newDay !== goal.day_budget) body.day = newDay;
       return run('budget', body);
     }
-    if (action === 'approve' && (server || deliveryRule || goal.chat_choices)) return run('approve', {
+    if (action === 'approve' && (server || deliveryRule || goal.chat_choices || targets.length)) return run('approve', {
       ...(goal.chat_choices && { revision: goal.updated_at, chat_choices: {
         team: chatTeam, sandbox: chatTeam && chatBox, internet: chatTeam && chatBox && chatOnline ? 'open' : 'off',
       } }),
+      ...(targets.length && { targets, revision: goal.updated_at }),
       ...(deliveryRule && { delivery_rule: deliveryRule }), ...(server && serverBody(server, goal.updated_at)),
     });
     if (action === 'deadline') return run('deadline', { days: newDays });
@@ -559,6 +563,12 @@
   <div class="card">
     <div class="goal-head">
       <h2 id="goal-h.{goal.ref}" tabindex="-1">{goal.title}</h2>
+      {#if goal.help_counts}
+        <p class="hint">Asked you {goal.help_counts.asked} {goal.help_counts.asked === 1 ? 'time' : 'times'}, solved {goal.help_counts.solved} by itself</p>
+      {/if}
+      {#each goal.targets ?? [] as target}
+        <p class="hint">Allowed to {target.action} to {target.where}</p>
+      {/each}
       <span class="ref">{goal.ref}</span>
     </div>
     <div class="state">
@@ -692,6 +702,9 @@
               {/if}
               {#if goal.chat_choices.server && !options.server?.available}<p>Server work is unavailable and will stay off.</p>{/if}
             </fieldset>
+          {/if}
+          {#if action === 'approve'}
+            <GoalTargets offered={goal.chat_choices?.targets} text={[goal.title, goal.objective, goal.done_when].join(' ')} bind:targets disabled={busy !== null} />
           {/if}
           {#if action === 'approve' && options.server && goal.mode === 'contained'}
             <GoalServer options={options.server} initial={goal.chat_choices?.server} team={goal.chat_choices ? chatTeam : goal.team} bind:choice={server} disabled={busy !== null} />

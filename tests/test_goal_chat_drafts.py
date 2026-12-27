@@ -115,9 +115,15 @@ async def test_change_and_not_now_and_stale_revision(db):
 
 async def test_telegram_only_the_owner_tap_for_this_chat(db, monkeypatch):
     w = make_env(db, **PACING_ON, companion_chat_enabled=True, telegram_bot_token="test-bot", telegram_chat_id="42")
-    monkeypatch.setattr(chat_drafts, "_telegram", AsyncMock())
-    prepare = await chat(db, w, "telegram")
-    assert not (await prepare(**PLAN))[1]
+    from unittest.mock import MagicMock
+
+    send = AsyncMock(return_value=MagicMock(json=lambda: {"ok": True}))
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_drafts.httpx.AsyncClient, "post", send)
+        prepare = await chat(db, w, "telegram")
+        assert not (await prepare(**PLAN, targets=[{"action": "publish", "where": "demo.example.org"}]))[1]
+    choices = send.await_args.kwargs["json"]["reply_markup"]["inline_keyboard"][0]
+    assert [button["text"] for button in choices] == ["Start", "Start and allow", "Change", "Not now"]
     [goal] = await w.store.list()
     body = fields("f099:g:" + goal.chat_offer["nonce"] + ":start")
     proof = {"X-Nous-Telegram-Proof": telegram_intake.signature("test-bot", **body, tap=True)}

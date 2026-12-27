@@ -129,8 +129,11 @@ export interface ServerChoice {
 export const serverBody = (choice: ServerChoice, revision: string | null) =>
   ({ server: { ...choice, problem: undefined }, revision });
 
+export type GoalTarget = { action: 'send' | 'merge' | 'publish'; where: string };
 export interface GoalDetail extends GoalRow {
-  chat_choices?: { team: boolean; sandbox: boolean; internet: 'off' | 'open'; server: ServerChoice | null };
+  chat_choices?: { targets?: GoalTarget[]; team: boolean; sandbox: boolean; internet: 'off' | 'open'; server: ServerChoice | null };
+  targets?: GoalTarget[];
+  help_counts?: { asked: number; solved: number };
   server?: ServerChoice & { generation: string };
   server_cost?: { known: number; incomplete: boolean };
   enabled: true;
@@ -260,6 +263,7 @@ export interface AskWords { lead: string; why: string; call: string; yes: string
 /** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
  * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
 export interface AwaitingProposal {
+  can_allow_goal?: boolean;
   id: string;
   short_id: string;
   tool: string;
@@ -1519,14 +1523,14 @@ export interface DecisionAnswer { proposal_id: string; short_id: string; state: 
 
 /** Approve or reject. An approve answers once the approved call has run (the server bounds it by the tool's time
  * limit), so it is not given up after `REQUEST_TIMEOUT_MS` as the goal changes are. */
-export const decideProposal = (id: string, approve: boolean) =>
+export const decideProposal = (id: string, approve: boolean, standing = false) =>
   apiRequest<DecisionAnswer>(`/intentions/proposals/${encodeURIComponent(id)}/decide`, 'POST', {
-    decision: approve ? 'approve' : 'reject',
+    decision: standing ? 'allow_goal' : approve ? 'approve' : 'reject',
     actor: 'dashboard',
   });
 export const answerQuestion = (id: string, text: string, resume_pause?: string) =>
   timed((signal) =>
-    apiRequest<{ resumed?: boolean }>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST',
+    apiRequest<{ resumed?: boolean; hold?: string }>(`/intentions/questions/${encodeURIComponent(id)}/answer`, 'POST',
       { text, actor: 'dashboard', resume_pause }, signal),
   );
 

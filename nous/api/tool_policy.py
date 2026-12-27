@@ -73,7 +73,7 @@ CONTEXT_POLICY: Mapping[str, ContextPolicy] = MappingProxyType(
         # two spawn tools; _offered_tools and the strict path in
         # _authorize_tool_call narrow it further (the policy is the floor).
         # task_assign is a per-turn extra tool of a coordinator, never registered.
-        "continuation": ContextPolicy(_LOCAL, spawn=frozenset({"spawn_task", "dag_create", "task_assign"})),
+        "continuation": ContextPolicy(_LOCAL, spawn=frozenset({"spawn_task", "dag_create", "task_assign", "ask_nous"})),
         # F099: one owner-approved call, declared_tools=(tool,). Levels wide because the
         # proposed call is by definition outward or a denylisted local tool.
         "approved_action": ContextPolicy(_ALL, spawn=True),
@@ -114,6 +114,7 @@ INTERNAL_ONLY_EXTRA_TOOLS: frozenset[str] = frozenset(
         "goal_plan",
         "task_assign",
         "team_status",
+        "ask_nous",
         "ready_for_review",
         "task_drop",
     }
