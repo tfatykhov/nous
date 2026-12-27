@@ -595,13 +595,6 @@ class DispatchOutcome(NamedTuple):
     timed_out: bool
 
 
-def _helper_turn(ctx, results) -> bool:
-    """An owner turn before any untrusted outside result could direct a helper."""
-    return (ctx.kind == "interactive" and ctx.chat_delivery is not None and bool(ctx.chat_delivery.owner_turn)
-            and not (ctx.suggested_step or ctx.mail.opened or ctx.mail.allowed is not None or ctx.outside)
-            and not any(worker_options.reach(r.tool_name)[1] for r in results))
-
-
 class AgentRunner:
     """Runs conversational turns with cognitive layer hooks.
 
@@ -4758,7 +4751,7 @@ class AgentRunner:
                                                 _snap_blocked,
                                                 "blocked",
                                             )
-                                if tool_name == "message_helper" and not _helper_turn(_ctx, all_tool_results):
+                                if tool_name == "message_helper" and not _ctx.helper_turn:
                                     _snap_blocked = "Send helper messages from a fresh owner chat turn."
                                 if _snap_blocked is not None:
                                     result_text, is_error = _snap_blocked, True
@@ -5854,7 +5847,6 @@ class AgentRunner:
         async def request(kwargs: dict[str, Any], context: Any, tool_window: Any) -> Any:
             """One model request of the loop. In a review role's run, the preflight first, and the model refusing it
             as too long is ReviewRunEnded, not a failure."""
-            evidence.requests += 1
             if ctx.review and tool_window and portable(kwargs.get("model_override") or self._settings.model):
                 review_preflight({**kwargs, "tools": tool_window.portable_tools(tool_window.tools)})
             else:
@@ -6213,9 +6205,6 @@ class AgentRunner:
                     tool_name = block["name"]
                     tool_input = block.get("input", {})
                     tool_use_id = block["id"]
-                    if (cap_evidence and token_cap is None and max_tool_calls
-                            and total_tool_calls + len(tool_results_for_message) - free_answers >= max_tool_calls):
-                        break  # a helper cannot spend its remaining calls twice in a parallel batch
                     call_images: list[dict] | None = None  # set when this call's dispatch returns
                     # F108: the call's place in the turn and its start, and its reason split out of the input
                     # before anything below reads it (the block itself, in the assistant message, is left as is).
@@ -6513,7 +6502,7 @@ class AgentRunner:
                         if extra_tools and tool_name in extra_tools:
                             _schema, executor = extra_tools[tool_name]
                             if tool_name == "message_helper" and (
-                                is_background or not _helper_turn(ctx, all_tool_results)
+                                is_background or not ctx.helper_turn
                             ):
                                 result_text, is_error = "Send helper messages from a fresh owner chat turn.", True
                             else:

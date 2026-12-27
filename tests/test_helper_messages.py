@@ -5,17 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 import worker_options_baseline as baseline
-from f099_support import env_factory, runner_env, use  # noqa: F401
+from f099_support import env_factory, runner_env, say, use  # noqa: F401
 from sqlalchemy import select
 from test_goal_chat_drafts import chat
 from test_worker_options_spawn import _dispatch, _rows
 
 from nous.api.execution_context import ChatDelivery, ExecutionContext
-from nous.api.helper_messages import message_tool
-from nous.api.runner import _helper_turn
+from nous.api.helper_messages import SCHEMA, message_tool
+from nous.api.models import Conversation, Message
 from nous.handlers.subtask_executor import execute_hardened
 from nous.heart.subtasks import corrections
-from nous.judge import brief_judge
 from nous.storage.models import Intention, Subtask
 
 pytestmark = pytest.mark.postgres_only
@@ -49,7 +48,7 @@ async def execute(env):
 
 
 @pytest.mark.parametrize("inline", [True, False])
-async def test_one_answer_inherits_work_rights_and_limits(runner_env, inline):  # noqa: F811
+async def test_one_answer_inherits_work_rights_and_timeout(runner_env, inline):  # noqa: F811
     env, turn, ctx, send = await setup(runner_env, [BLOCKED], [use("submit_final_report", summary=SUMMARY)])
     run, text, _ = await spawn(env, ctx, await_result=inline)
     if not inline:
@@ -60,13 +59,10 @@ async def test_one_answer_inherits_work_rights_and_limits(runner_env, inline):  
     assert sum(not error for _, error in responses) == 1, responses
     [follow] = [r for r in await _rows(env) if r.id != run.id]
     assert run.task in follow.task and SUMMARY in follow.task and "Which year?" in follow.task and NOTE in follow.task
-    assert follow.timeout_seconds < run.timeout_seconds and follow.model == run.model
+    assert follow.timeout_seconds == run.timeout_seconds and follow.model == run.model
     assert follow.metadata_["worker"] == run.metadata_["worker"]
-    limits = follow.metadata_["helper"]
-    assert limits["spent"] == run.tokens_in + run.tokens_out
-    assert limits["attempts"] == env.settings.subtask_max_attempts - run.attempts
-    assert limits["rounds"] == env.settings.max_turns - 1
-    assert limits["calls"] == env.settings.subtask_tool_call_limit - run.tool_calls_made
+    assert follow.metadata_["helper"] == {"turn": turn.id, "previous": str(run.id)}
+    assert (await env.heart.subtasks.get(run.id)).metadata_["answered_by"] == str(follow.id)
     assert (await execute(env)).final_outcome == "completed"
     assert (await send(run=str(follow.id), text=NOTE))[1]
 
@@ -90,7 +86,7 @@ async def test_untrusted_spawner_cannot_claim_an_owner_turn(runner_env, kind):  
         ctx = replace(ctx, suggested_step=True)
     else:
         ctx = ExecutionContext("interactive" if kind == "guest" else kind, session_id=ctx.session_id)
-    assert not _helper_turn(ctx, [])
+    assert not ctx.helper_turn
     run, _, _ = await spawn(env, ctx, _owner_turn=turn.id)
     assert "helper" not in run.metadata_
     assert (await send(run=str(run.id), text=NOTE))[1]
@@ -103,53 +99,74 @@ async def test_session_and_origin_checks_and_live_cancellation(runner_env):  # n
     foreign = message_tool(env.db, env.settings, env.runner, other)[1]
     assert (await foreign(run=str(run.id), text=NOTE))[1]
     assert (await send(run=str(run.id), text=NOTE, tools=["bash"]))[1]
-    assert not _helper_turn(replace(ctx, outside=True), [])
-    assert not _helper_turn(ctx, [type("Result", (), {"tool_name": "web_search"})()])
+    assert not replace(ctx, outside=True).helper_turn
     ctx.mail.opened = True
-    assert not _helper_turn(ctx, [])
+    assert not ctx.helper_turn
     await env.heart.subtasks.cancel(run.id)
     assert (await send(run=str(run.id), text=NOTE))[1]
     assert not corrections(await env.heart.subtasks.get(run.id))
 
 
-async def test_online_needs_verbatim_owner_text_and_check(runner_env, monkeypatch):  # noqa: F811
-    env, turn, ctx, send = await setup(runner_env)
-    run, _, _ = await spawn(env, ctx, only_tools=["web_search"])
-    check = AsyncMock(return_value=brief_judge.BriefVerdict("unavailable"))
-    monkeypatch.setattr(brief_judge, "check_brief", check)
-    assert (await send(run=str(run.id), text="Other private notes"))[1]
-    check.assert_not_called()
-    assert (await send(run=str(run.id), text=NOTE))[1]
-    assert not corrections(await env.heart.subtasks.get(run.id))
-    check.return_value = brief_judge.BriefVerdict("clean")
-    assert not (await send(run=str(run.id), text=NOTE))[1]
+async def test_parallel_batch_answers_every_call_before_closing(runner_env):  # noqa: F811
+    batch = [use("read_file", path=name) for name in ("one.txt", "two.txt", "three.txt")]
+    env, _, ctx, _ = await setup(runner_env, batch, [say("Limit reached.")],
+                                 subtask_tool_call_limit=2, subtask_max_attempts=1)
+    await spawn(env, ctx)
+    await execute(env)
+    assert len(env.model.calls) == 2
+    closing = env.model.calls[-1]
+    assert closing["tools"] is None
+    assistant, user = closing["messages"][-2:]
+    requested = [b["id"] for b in assistant["content"] if b["type"] == "tool_use"]
+    answered = [b["tool_use_id"] for b in user["content"] if b["type"] == "tool_result"]
+    assert requested == answered == [b["id"] for b in batch]
 
 
-async def test_no_continuation_after_attempt_budget(runner_env):  # noqa: F811
-    env, turn, ctx, send = await setup(runner_env, [BLOCKED], subtask_max_attempts=1)
-    run, _, _ = await spawn(env, ctx)
-    assert (await execute(env)).final_outcome == "incomplete_blocked"
-    reason, error = await send(run=str(run.id), text=NOTE)
-    assert error and "limit" in reason and len(await _rows(env)) == 1
+async def test_lookup_then_answer_in_own_words_with_normal_limits(runner_env):  # noqa: F811
+    answer = "Use the edition printed in March."
+    env, _, ctx, send = await setup(runner_env, [BLOCKED], subtask_max_attempts=1)
+    run, _, _ = await spawn(env, ctx, only_tools=None)
+    saved = await execute(env)
+    assert saved.final_outcome == "incomplete_blocked" and saved.attempts == 1
+    assert ExecutionContext.for_subtask(saved, "worker").worker_tools is None
+    env.model._steps = [
+        [use("web_search", query="edition dates")],
+        [use("message_helper", run=str(run.id), text=answer)],
+        [say("Sent.")],
+        [use("submit_final_report", summary=SUMMARY)],
+    ]
+    lookup = AsyncMock(return_value=("March was the newer edition.", False))
+    conversation = Conversation(session_id=ctx.session_id)
+    conversation.messages.append(Message(role="user", content=NOTE))
+    schema = {"description": "Look up the edition.", "input_schema": {"type": "object", "properties": {}}}
+    await env.runner._tool_loop(
+        "", conversation, "conversation", session_id=ctx.session_id, context=ctx,
+        extra_tools={"web_search": ({"name": "web_search", **schema}, lookup),
+                     "message_helper": (SCHEMA, send)},
+    )
+    lookup.assert_awaited_once()
+    [follow] = [r for r in await _rows(env) if r.id != run.id]
+    assert answer in follow.task and follow.timeout_seconds == saved.timeout_seconds
+    assert (await execute(env)).final_outcome == "completed"
 
 
-@pytest.mark.parametrize("change", ["cancelled", "expired", "timed_out", "limits", "permissions", "workflow"])
+@pytest.mark.parametrize("change", ["cancelled", "expired", "timed_out", "deadline", "permissions", "workflow"])
 async def test_refuse_changed_or_finished_work(runner_env, change):  # noqa: F811
     env, turn, ctx, send = await setup(runner_env, [BLOCKED])
     run, _, _ = await spawn(env, ctx)
     saved = await execute(env)
     async with env.db.session() as s:
         row = await s.get(Subtask, run.id)
-        if change in ("expired", "cancelled"):
+        if change in ("expired", "cancelled", "deadline"):
             root = await s.scalar(select(Intention).where(Intention.source_id == str(run.id)))
-            if change == "expired":
+            if change == "deadline":
+                root.deadline = saved.completed_at
+            elif change == "expired":
                 root.root_expired_at = saved.completed_at
             else:
                 root.root_cancelled_at = saved.completed_at
         elif change == "timed_out":
             row.status, row.final_outcome = "failed", "timed_out"
-        elif change == "limits":
-            row.tool_calls_made = env.settings.subtask_tool_call_limit
         elif change == "permissions":
             env.settings._worker_options_mode = "off"
         else:
@@ -163,11 +180,11 @@ async def test_correction_rechecks_after_cancellation_during_filter(runner_env, 
     env, turn, ctx, send = await setup(runner_env)
     run, _, _ = await spawn(env, ctx, only_tools=["web_search"])
 
-    async def cancel(*args):
+    async def cancel(heart, brief):
         await env.heart.subtasks.cancel(run.id)
-        return brief_judge.BriefVerdict("clean")
+        return None, brief
 
-    monkeypatch.setattr(brief_judge, "check_brief", cancel)
+    monkeypatch.setattr("nous.api.helper_messages.gate_subtask_task", cancel)
     assert (await send(run=str(run.id), text=NOTE))[1]
     assert not corrections(await env.heart.subtasks.get(run.id))
 
@@ -200,3 +217,17 @@ async def test_correction_gate_and_expired_clock(runner_env, monkeypatch):  # no
     assert (await send(run=str(run.id), text=NOTE))[1]
     reject.assert_awaited_once()
     assert not corrections(await env.heart.subtasks.get(run.id))
+
+
+async def test_lookup_correction_keeps_spawn_guidance_and_rejects_secrets(runner_env, monkeypatch):  # noqa: F811
+    env, _, ctx, send = await setup(runner_env)
+    run, _, _ = await spawn(env, ctx, only_tools=None)
+    guidance = "Use only the public catalogue."
+
+    async def steer(_heart, brief):
+        return None, brief + "\\n" + guidance
+
+    monkeypatch.setattr("nous.api.helper_messages.gate_subtask_task", steer)
+    assert (await send(run=str(run.id), text="AKIA" + "IOSFODNN7EXAMPLE"))[1]
+    assert not (await send(run=str(run.id), text=NOTE))[1]
+    assert corrections(await env.heart.subtasks.get(run.id)) == [NOTE + "\\n" + guidance]

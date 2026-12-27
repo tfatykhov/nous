@@ -868,11 +868,8 @@ class ToolDispatcher:
                 args = {**args, "_actor": cancel_provenance.context_actor(ctx.kind)}
             if session_id is not None and name == "spawn_task":
                 args = {**args, "_session_id": session_id}
-                if (ctx.kind == "interactive" and ctx.session_id == session_id and ctx.chat_delivery
-                        and ctx.chat_delivery.owner_turn and ctx.authority == intentions.AUTHORITY_OWNER
-                        and ctx.mail.allowed is None
-                        and not (ctx.suggested_step or ctx.mail.opened or ctx.outside or ctx.intention_id)):
-                    args["_owner_turn"] = ctx.chat_delivery.owner_turn
+                if ctx.session_id == session_id and (owner_turn := ctx.helper_turn):
+                    args["_owner_turn"] = owner_turn
             if ctx.decision_id and name in ("spawn_task", "spawn_sync"):
                 # F099 Phase 0a: the spawning turn's Plan decision, stored on the
                 # subtask row so its reason outlives the turn. Not a routing key.
@@ -4323,10 +4320,7 @@ def create_subtask_tools(
             if worker_stamp:
                 _metadata = {**(_metadata or {}), **worker_stamp}
             if _owner_turn and _session_id and not _lookup_token and settings.subtask_hardening_enabled:
-                _metadata = {**(_metadata or {}), "helper": {
-                    "turn": _owner_turn, "calls": settings.subtask_tool_call_limit, "rounds": settings.max_turns,
-                    "attempts": settings.subtask_max_attempts,
-                }}
+                _metadata = {**(_metadata or {}), "helper": {"turn": _owner_turn}}
             if solo_box:
                 _metadata[team_task.SOLO_BOX_KEY] = True
             notes = [

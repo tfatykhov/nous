@@ -335,11 +335,6 @@ async def execute_hardened(
     context = ExecutionContext.for_subtask(subtask, session_id)
     team_run = _team_run(subtask, heart, context.team_task)
     max_tool_calls = settings.subtask_tool_call_limit
-    helper = meta.get("helper") if context.kind == "subtask" and context.team_task is None else None
-    if helper:
-        max_tool_calls = min(max_tool_calls, helper["calls"])
-        max_attempts = min(max_attempts, helper["attempts"])
-        helper_rounds = min(settings.max_turns, helper["rounds"])
     if context.box is not None:  # F125: work in the separate box takes more rounds and calls
         started = subtask.started_at or datetime.now(UTC)
         limit = min(subtask.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
@@ -372,13 +367,6 @@ async def execute_hardened(
             if team_run:
                 spent = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
             try:
-                remaining_calls = max_tool_calls
-                if helper:
-                    remaining_calls -= total_calls
-                    team_run["max_rounds"] = helper_rounds - team_run["cap_evidence"].requests
-                    if min(remaining_calls, team_run["max_rounds"]) <= 0:
-                        state.attempts = attempt = attempt - 1
-                        break
                 response_text, _ctx, usage = await runner.run_turn(
                     session_id=session_id,
                     user_message=user_message,
@@ -386,7 +374,7 @@ async def execute_hardened(
                     system_prompt_prefix=system_prefix,
                     skip_episode=True,
                     is_subtask=True,
-                    max_tool_calls=remaining_calls,
+                    max_tool_calls=max_tool_calls,
                     model_override=subtask.model or settings.background_model,
                     is_background=True,
                     extra_tools=extra_tools,
@@ -635,7 +623,6 @@ async def execute_hardened(
                     synthetic=synthetic,
                     partial_cap=partial_cap,
                     member_details=member_details,
-                    helper_rounds=team_run["cap_evidence"].requests if helper else None,
                 ))
             except asyncio.CancelledError:
                 # F061 PR-3 silent-failure review P1.1: CancelledError
@@ -1026,7 +1013,6 @@ async def _persist_outcome(
     synthetic: bool = False,
     partial_cap: bool = False,
     member_details: dict | None = None,
-    helper_rounds: int | None = None,
 ) -> None:
     """Map ValidationResult onto a heart.subtasks row update.
 
@@ -1067,8 +1053,6 @@ async def _persist_outcome(
             patch["synthesized"] = True
 
     if last_result.outcome == "incomplete_blocked":
-        if helper_rounds is not None:
-            patch["helper_rounds"] = helper_rounds
         # status='completed' (per spec mechanism 6) but final_outcome surfaces
         # the block. _format_subtask_results renders this as a separate
         # "Blocked Subtask" section. A DAG can park a permission blocker here.

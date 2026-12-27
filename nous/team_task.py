@@ -250,7 +250,6 @@ class CapEvidence:
     calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
     text: str = ""
     stopped_at: int | None = None
-    requests: int = 0
     plain_answer: str = ""
     corrections_seen: int = 0
     corrections: list[str] = field(default_factory=list)

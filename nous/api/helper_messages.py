@@ -12,14 +12,13 @@ from nous.cognitive.ledger_store import secret_matches
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.chat_transcript import current_message
 from nous.heart.subtasks import SubtaskQueueFull, corrections, queue_correction
-from nous.judge import brief_judge
 from nous.storage.models import ChatMessage, Intention, Subtask
 
 SCHEMA = {
     "name": "message_helper",
     "description": (
         "Correct a running spawn_task or answer a blocked one in this conversation. "
-        "Use the run ID and a short message. For online helpers quote only the owner's current public instruction."
+        "Use the run ID and a short message with only the details needed for this task."
     ),
     "input_schema": {
         "type": "object", "additionalProperties": False,
@@ -97,21 +96,10 @@ async def _intention(s, run, ctx, settings, blocked):
     return spec
 
 
-async def _checked(runner, settings, run, owner, ctx, text, blocked):
+async def _checked(runner, run, text, blocked):
     previous = corrections(run)
     if not blocked and text in previous:
         raise HelperRefused("That correction is already queued.")
-    if ctx.worker_tools is None or any(worker_options.reach(name)[1] for name in ctx.worker_tools):
-        if not any(text in p.get("text", "") for p in owner.parts if p.get("type") == "text"):
-            raise HelperRefused("For an online helper use the owner's public instruction verbatim.")
-        # Never put an owner conversation or an earlier report into the online check.
-        verdict = await brief_judge.check_brief(
-            runner._api, settings.brief_check_model,
-            brief_judge.BriefPayload("Update a helper", "Apply a public correction", "Helper",
-                                     "Public update", "Update the work", text),
-        )
-        if verdict.result == "unavailable" or verdict.blocks:
-            raise HelperRefused("The online check did not clear this message. No message was sent.")
     parts = [run.task, *previous]
     if blocked:
         report = run.report_jsonb or {}
@@ -121,9 +109,8 @@ async def _checked(runner, settings, run, owner, ctx, text, blocked):
     refused, gated = await gate_subtask_task(runner._heart, brief)
     if refused or not gated.startswith(brief):
         raise HelperRefused("The helper's input check refused this message.")
-    if not blocked and gated != brief:
-        raise HelperRefused("This correction needs new guidance. Start a new task with it.")
-    return gated
+    # The same guidance that spawn_task would append must reach the next worker step.
+    return gated if blocked else text + gated[len(brief):]
 
 
 def message_tool(db, settings, runner, turn):
@@ -135,9 +122,9 @@ def message_tool(db, settings, runner, turn):
             return "Give one message of up to 500 characters without keys or passwords.", True
         try:
             async with db.session() as s:
-                before, owner, ctx, blocked = await _load(s, settings, turn, digits)
+                before, owner, _, blocked = await _load(s, settings, turn, digits)
                 previous = corrections(before)
-            brief = await _checked(runner, settings, before, owner, ctx, text, blocked)
+            checked = await _checked(runner, before, text, blocked)
             async with db.session() as s:
                 row, current, ctx, waiting = await _load(s, settings, turn, digits, lock=True)
                 if (before.id != row.id or before.task != row.task or owner.id != current.id
@@ -146,10 +133,10 @@ def message_tool(db, settings, runner, turn):
                     raise HelperRefused("The helper changed. Check its latest result before sending again.")
                 spec = await _intention(s, row, ctx, settings, blocked)
                 if blocked:
-                    follow = await runner._heart.subtasks.resume_helper(s, row, brief, settings, spec)
+                    follow = await runner._heart.subtasks.resume_helper(s, row, checked, spec)
                     answer = f"Answered. The helper continues in run {follow.id}."
                 else:
-                    if not queue_correction(row, previous, text):
+                    if not queue_correction(row, previous, checked):
                         raise HelperRefused("This helper has reached its correction limit.")
                     answer = "Queued for the helper's next model step if it takes one."
                 if turn.cut or turn.finished or turn.stopped:
@@ -161,6 +148,6 @@ def message_tool(db, settings, runner, turn):
         except SubtaskQueueFull:
             return "The queue is full. Try again later.", True
         except ValueError:
-            return "The helper has no allowance left or its limits changed. No new run started.", True
+            return "The helper cannot continue. No new run started.", True
 
     return SCHEMA, message_helper

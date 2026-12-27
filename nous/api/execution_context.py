@@ -246,6 +246,15 @@ class ExecutionContext:
             raise ValueError("only a continuation context is a coordinator's")
 
     @property
+    def helper_turn(self) -> int | None:
+        """Only a foreground owner chat may create or direct its own standalone helpers."""
+        if (self.kind == "interactive" and self.chat_delivery and self.authority == AUTHORITY_OWNER
+                and self.mail.allowed is None and not (self.suggested_step or self.mail.opened
+                                                       or self.outside or self.intention_id)):
+            return self.chat_delivery.owner_turn
+        return None
+
+    @property
     def is_background(self) -> bool:
         return self.kind not in FOREGROUND_KINDS
 
