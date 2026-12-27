@@ -234,11 +234,12 @@ def test_starting_the_app_imports_none_of_the_chain():
 
 
 @pytest.mark.parametrize("path", ["nous/handlers/continuation_runner.py", "nous/brain/continuation.py"])
-def test_the_runner_and_the_store_import_nothing_of_the_goals(path):
+def test_the_runner_and_the_store_import_nothing_of_the_goals_when_loaded(path):
+    """What only a goal's own row needs is imported inside the function that handles that row."""
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     names = [
         node.module if isinstance(node, ast.ImportFrom) else alias.name
-        for node in ast.walk(tree)
+        for node in tree.body
         if isinstance(node, ast.Import | ast.ImportFrom)
         for alias in (node.names if isinstance(node, ast.Import) else [node])
     ]

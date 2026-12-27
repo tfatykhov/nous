@@ -567,7 +567,12 @@ async def execute_hardened(
             evidence = team_run.get("cap_evidence")
             if (evidence and evidence.stopped_at is not None and last_result.outcome == "incomplete_blocked"
                     and member_details.get("status") != "question" and last_result.report):
-                member_details["status"] = "partial"
+                task = context.team_task
+                files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
+                facts = evidence.report(total_in + total_out, files)  # what the member's own words may leave out
+                member_details = {
+                    **{key: facts[key] for key in ("files", "tokens", "cap", "calls")}, **member_details, "status": "partial",
+                }
                 partial_cap = True
                 last_result = ValidationResult.incomplete(team_task.PARTIAL_CAP, last_result.report)
             if (evidence and evidence.stopped_at is not None and not last_result.ok

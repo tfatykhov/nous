@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import pytest
 from job_support import NOW, VALID, _fence, assert_no_scorer_text
 from test_review_report_tool import SAID, a_run, executed, optional_fields  # noqa: F401  (executed: a fixture)
 
+from nous import team_handoff
 from nous.api.strict_schema import report_format
 from nous.api.subtask_tools import SUBMIT_FINAL_REPORT_SCHEMA
 from nous.brain import continuation
@@ -288,9 +290,10 @@ async def test_a_check_run_gets_the_strict_tool_and_its_verdict_is_stored(execut
 
 
 @pytest.mark.parametrize("meta", [{FIX_KEY: True}, {FIX_SCHEMA_KEY: FIX_SCHEMA}])
-async def test_a_check_started_before_the_field_and_any_other_run_have_the_old_tool(executed, meta):
+async def test_a_check_started_before_the_field_and_any_other_run_have_no_payload_field(executed, meta):
     tool, _, result, _, _ = await executed(a_run(**meta), {"summary": SAID, "payload": VALID["changed_job"]})
-    assert tool == SUBMIT_FINAL_REPORT_SCHEMA and result.outcome == "validation_failed"
+    member = team_handoff.schema(copy.deepcopy(SUBMIT_FINAL_REPORT_SCHEMA))
+    assert tool == member and result.outcome == "validation_failed"
 
 
 def test_a_crlf_report_with_text_after_the_fence_parses():

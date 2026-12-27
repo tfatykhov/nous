@@ -176,13 +176,13 @@ async def test_small_default_keeps_room_for_work_and_review(runner_env, tmp_path
     from test_team_review_ready_fixes import next_session
 
     w = await world(runner_env, tmp_path)
-    await set_goal(w, day_budget=500_000, total_budget=2_000_000)
+    await set_goal(w, session_budget=600_000, day_budget=600_000, total_budget=2_000_000)
     text, error = await assign(w)
-    assert not error and "Allowance reduced to 250,000" in text
-    assert (await rows(w))[0].token_cap == 250_000
+    assert not error and "Allowance reduced to 270,000" in text
+    assert (await rows(w))[0].token_cap == 270_000
     assert (await runs(w))[0].metadata_["reduced_allowance"] is True
     block = (await w.chain.turn_context(w.root.id)).block
-    assert "today 250,000, total 1,750,000. Keep 250,000 for review." in block
+    assert "today 330,000, total 1,730,000. Keep 270,000 for review." in block
     message, failed = await tools(w).ask_nous(
         step="Check list", need="Get help with a missing input", why="The list was cut.", fault=True
     )
@@ -307,7 +307,16 @@ async def test_small_day_releases_review_reserve_for_first_task(runner_env, tmp_
     await set_goal(w, day_budget=250_000, task_token_cap=300_000)
     limit(monkeypatch, day_left=245_000)
     text, error = await assign(w)
-    assert not error and (await rows(w))[0].token_cap == 150_000, text
+    assert not error and (await rows(w))[0].token_cap == 245_000, text
+
+
+async def test_small_day_leaves_room_for_a_second_task(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, session_budget=2_000_000, day_budget=500_000, task_token_cap=300_000, total_budget=10_000_000)
+    assert not (await assign(w, member="Ann"))[1]
+    limit(monkeypatch, day_left=250_000)
+    text, error = await assign(w, member="Bo", on=tools(w, arrival_n=2))
+    assert not error and [r.token_cap for r in await rows(w)][1] == 250_000, text
 
 
 @pytest.mark.parametrize("limited", ["left", "day_left", "goal_left"])

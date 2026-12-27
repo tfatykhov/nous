@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from uuid import uuid4
 import jsonschema
 import pytest
 
-from nous import team_task, worker_options
+from nous import team_handoff, team_task, worker_options
 from nous.api.anthropic_client import ApiResponse
 from nous.api.runner import AgentRunner, Conversation, Message, report_format
 from nous.api.subtask_tools import (
@@ -290,10 +291,11 @@ async def test_a_review_runs_prompt_never_sends_its_findings_to_the_summary():
 
 
 @pytest.mark.parametrize("meta", [{}, REVIEW, {team_task.REVIEW_SCHEMA_KEY: TYPED[team_task.REVIEW_SCHEMA_KEY]}])
-async def test_any_other_run_has_the_old_tool_and_no_review_field(executed, meta):
+async def test_any_other_run_has_no_review_field(executed, meta):
     """A member's task, a role's run queued before the field, and a schema on a run that is not a review's."""
+    plain = copy.deepcopy(SUBMIT_FINAL_REPORT_SCHEMA)
     tool, _, result, _, _ = await executed(a_run(**meta), {"summary": SAID, "review": approve()})
-    assert tool == SUBMIT_FINAL_REPORT_SCHEMA and result.outcome == "validation_failed"
+    assert tool == (plain if meta is REVIEW else team_handoff.schema(plain)) and result.outcome == "validation_failed"
     _, _, result, stored, _ = await executed(a_run(**meta), {"summary": SAID})
     assert result.ok and "review" not in stored
 

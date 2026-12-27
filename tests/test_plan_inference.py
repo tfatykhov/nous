@@ -254,11 +254,11 @@ async def test_chat_only_changes_chat(app, target, default):
     p.choices.clear()
     p.default = default
     d.publish(2, p, {}, {})
-    before = {job: (d.selected(job), d.fallback(job, SECOND)) for job in JOBS if job != "chat"}
+    before = {job: (d.selected(job), d.fallback(job, SECOND)) for job in JOBS if job not in ("chat", "goal_help")}
     workers = worker_options.model_list(d.settings)
     p.choices["chat"] = Choice(model=target)
     d.publish(3, p, {}, {})
-    assert d.settings.model == target
+    assert d.settings.model == d.selected("goal_help") == target  # Nous itself answers a goal's lead
     assert {job: (d.selected(job), d.fallback(job, SECOND)) for job in before} == before
     assert d.selected("team_lead") == (default or d.defaults["chat"])
     assert worker_options.model_list(d.settings) == workers
@@ -345,7 +345,7 @@ async def test_existing_profiles_keep_routes_except_implicit_external_review(app
             "file_analysis pdf_transcription"
         ).split()
     )
-    for job in JOBS.keys() - {"team_lead"}:
+    for job in JOBS.keys() - {"team_lead", "goal_help"}:
         expected = "claude-haiku-5-5" if job in small else "claude-sonnet-4-6"
         backup = None
         if job == "goal_review":
@@ -379,7 +379,7 @@ async def test_chat_without_another_provider_does_not_opt_other_jobs_into_the_pl
     d = app.directory
     d.publish(2, Profile(choices={"chat": Choice(model=PLAN, fallback="ChatGPT/alpha")}), {}, {})
     assert d.selected("chat") == PLAN
-    for job in JOBS.keys() - {"chat"}:
+    for job in JOBS.keys() - {"chat", "goal_help"}:
         assert not d.selected(job).startswith("ChatGPT/")
         assert not d.fallback(job, d.selected(job))
     action = CallContext(purpose="chat", plan_origin="agent_action")

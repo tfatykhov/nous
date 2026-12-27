@@ -127,7 +127,8 @@ async def test_cache_writes_count_toward_the_cap_and_cache_reads_do_not(runner_e
     assert (row.tokens_in, row.tokens_out) == (3 * 1100, 3 * 10)  # uncached input plus writes, never reads
 
 
-async def test_a_members_own_partial_report_at_the_cap_can_be_resumed(runner_env):  # noqa: F811
+async def test_a_members_own_partial_report_at_the_cap_can_be_resumed(runner_env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(team_task, "task_files", lambda *_: ["notes.md"])
     call = use("submit_final_report", status="partial", summary=SUMMARY, unchecked="Archive installation.")
     w, root = await world(runner_env, [LOOK], [call])
     run = await run_of(w, root, cap=COST)
@@ -136,6 +137,7 @@ async def test_a_members_own_partial_report_at_the_cap_can_be_resumed(runner_env
     assert result.reason == team_task.PARTIAL_CAP and text == SUMMARY
     assert saved.metadata_["partial_cap"] and not saved.metadata_.get("synthesized")
     assert saved.report_jsonb["unchecked"] == "Archive installation."
+    assert saved.report_jsonb["files"] == ["notes.md"] and saved.report_jsonb["cap"] == COST
 
 
 async def test_below_the_cap_the_run_is_asked_for_nothing(runner_env):  # noqa: F811

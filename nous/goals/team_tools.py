@@ -907,6 +907,11 @@ def review_reserve(settings: Any, goal: Goal) -> int:
     )
 
 
+def _day_room(goal: Goal, day_left: int, reserve: int) -> int:
+    """A day smaller than a session is for building: a review short of the day goes on by itself on the next one."""
+    return day_left - (reserve if goal.day_budget >= goal.session_budget else 0)
+
+
 async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> tuple[int, int, int]:
     now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
     spent = (await spend.session_spent(s, goal.agent_id, [row.root_id])).get(row.root_id, 0)
@@ -1873,10 +1878,8 @@ class TeamTools:
             raise _Refused(f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out")
         reserve = n.review if asked.purpose == "build" else 0
         useful = max(20_000, (n.needed + 1) // 2)
-        if not n.tasks and goal.day_budget - reserve <= useful:
-            # On a small day leave space even after the lead's first turn and the brief check.
-            reserve = min(reserve, max(0, n.day_left - useful))
-        cap = min(n.needed, n.left - reserve, n.day_left - reserve, n.goal_left - reserve)
+        day_left = _day_room(goal, n.day_left, reserve)
+        cap = min(n.needed, n.left - reserve, day_left, n.goal_left - reserve)
         minimum = n.needed if asked.waited or asked.approved else useful
         if cap < minimum:
             if asked.waited and cap >= useful:
@@ -1886,7 +1889,7 @@ class TeamTools:
                     f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
                     f" plus {reserve:,} for review"
                 )
-            shortage = _NextDay if n.day_left - reserve < minimum else _NextSession
+            shortage = _NextDay if day_left < minimum else _NextSession
             raise shortage(
                 f"{max(0, n.left):,} of {goal.session_budget:,} tokens of this session are left, {n.needed:,} needed"
                 f" ({max(0, n.day_left):,} left today, {reserve:,} kept for review)"
@@ -3009,7 +3012,7 @@ class TeamTools:
 
     @staticmethod
     def _say_left(goal: Goal, n: Numbers) -> str:
-        left = min(n.left, n.day_left, n.goal_left) - n.review
+        left = min(min(n.left, n.goal_left) - n.review, _day_room(goal, n.day_left, n.review))
         return (
             f"Left in this session: {max(0, left):,} tokens for tasks ({n.needed:,} each), "
             f"{max(0, goal.tasks_per_session - n.tasks)} of {goal.tasks_per_session} tasks, "
