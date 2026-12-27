@@ -49,7 +49,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import review, review_flow, review_runs, spend
+from nous.goals import commands, review, review_flow, review_runs, server_work, spend
 from nous.goals.store import FinishMoved, GoalStore, format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -1079,7 +1079,8 @@ class TeamTools:
             asked_for = [asked_for]
         named = asked_for if isinstance(asked_for, list) else []
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
-        if later is not None:
+        server = type_named == "Server"
+        if later is not None and not server:
             raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
         connected = sorted({name for name in named if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)})
         if "relay" in kwargs or any("-svc__" in name for name in connected):
@@ -1088,7 +1089,9 @@ class TeamTools:
                     raise _Refused(sandbox.OFFLINE)
         rest: Any = [name for name in named if name not in connected] if connected else asked_for
         tools: tuple[str, ...] = ()
-        if rest or not connected:
+        if server:
+            tools = server_work.TOOLS
+        elif rest or not connected:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
             await self._tools_allowed(tools)
         tokens = await self._connected(connected, tools) if connected else {}
@@ -1245,6 +1248,10 @@ class TeamTools:
             raise _Refused(REVIEW_ONLY)
         if kwargs.get("tools") is not None:
             raise _Refused("give a member a type or tools, not both")
+        if kwargs["type"] == "Server":
+            if kwargs.get("persona"):
+                raise _Refused("Server has a fixed role.")
+            return {**kwargs, "tools": list(server_work.TOOLS)}
         name, types = kwargs["type"], worker_options.member_types(self._settings)
         member_type = types.get(name) if isinstance(name, str) else None
         if member_type is None:
@@ -1359,8 +1366,12 @@ class TeamTools:
         """What a coordinator that asked for a shell can do."""
         async with self._db.session() as s:
             goal = await s.get(Goal, self._ref.goal_id)
+        if goal is not None and goal.server_access and goal.state == "active":
+            return server_work.GUIDE
         if goal is not None and self._box_refusal(goal, ("box_run",)) is None:
             return f"Give it {worker_options.SET_PREFIX}box: it runs its commands in the sandbox with box_run"
+        if commands.enabled(self._settings):
+            return server_work.OFF
         return "Commands are only for a goal that has the sandbox"
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
@@ -1523,6 +1534,14 @@ class TeamTools:
             raise _Refused(f"the goal is {goal.state}")
         if goal.pending_request in ("stop", "cancel"):
             raise _Refused("the owner has asked for this goal to stop")
+        if "bash" in asked.tools:
+            now = await s.scalar(select(func.clock_timestamp()))
+            if (not goal.server_access or asked.tools != server_work.TOOLS or asked.side != "out"
+                    or commands.not_usable(goal, now=now, settings=self._settings) or not server_work.account()):
+                raise _Refused(server_work.OFF)
+            if (goal.server_access["memories"]
+                    and server_work.provider_name(asked.model) not in goal.server_access["companies"]):
+                raise _Refused("Choose an approved model company for this Server member.")
         if goal.sandbox_net == "off" and (asked.relay or any("-svc__" in name for name in asked.tools)):
             raise _Refused(sandbox.OFFLINE)
         if (why := self._box_refusal(goal, asked.tools)) is not None:
@@ -1976,6 +1995,10 @@ class TeamTools:
             "selection": asked.selection,
             "model_policy": None if asked.difficulty is None else worker_options.DIFFICULTY_POLICY,
             "tools": list(asked.tools),
+            "server_run": (
+                {"generation": goal.server_access["generation"], "outside": bool(self._outside)}
+                if "bash" in asked.tools else None
+            ),
             "relay": self._relay_row(asked),
             "inputs": [
                 *({"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)),
@@ -2047,6 +2070,8 @@ class TeamTools:
                 _fits_cap(goal, asked, files)
                 round_n = self._round(views, asked)
                 task = self._task_row(views, asked, digest, digests, goal)
+                if task.server_run and task.server_run["generation"] != goal.server_access["generation"]:
+                    raise _Refused("Server approval changed. Give the work out as a new task.")
                 if checked:
                     task.check_rounds = round_n
                 if review_flow.enabled(settings):  # a new or redone task changes the work a review would see
@@ -2097,7 +2122,9 @@ class TeamTools:
                 # nothing, and none is picked instead.
                 _model_allowed(settings, asked.model)
                 run = await self._heart.subtasks.create(
-                    task=self._text_of(asked),
+                    task=self._text_of(asked) + (
+                        "\n" + server_work.instructions(goal.server_access) if task.server_run else ""
+                    ),
                     priority="low",
                     timeout=min(
                         settings.subtask_default_timeout
@@ -2836,7 +2863,8 @@ class TeamTools:
         settings = self._settings
         connected = [name for name in task.tools if name.startswith(MCP_TOOL_PREFIX)]
         rest = tuple(name for name in task.tools if name not in connected)
-        await self._tools_allowed(rest)
+        if not (task.server_run and rest == server_work.TOOLS):
+            await self._tools_allowed(rest)
         tokens = await self._connected(connected, rest) if connected else {}
         _model_allowed(settings, task.model)  # a model taken off the list since blocks it: none is picked instead
         persona = None
@@ -3091,6 +3119,8 @@ class TeamTools:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
         lines.append(left)
+        if goal.server_access:
+            lines += [server_work.GUIDE, server_work.instructions(goal.server_access)]
         if types := worker_options.member_types(self._settings):
             lines.append("Member types, for task_assign type (each: its tools, then what it is for):")
             for name, member_type in sorted(types.items()):

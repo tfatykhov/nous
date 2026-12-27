@@ -599,7 +599,7 @@ class GoalToolGrants:
             return {}
         remaining = func.extract("epoch", Goal.mode_until - func.clock_timestamp())
         query = (
-            select(GoalSession.root_id, GoalSession.n, Goal.id, remaining)
+            select(GoalSession.root_id, GoalSession.n, Goal.id, remaining, Goal.team)
             .join(GoalSession, and_(GoalSession.goal_id == Goal.id, GoalSession.agent_id == Goal.agent_id))
             .where(
                 Goal.agent_id == self._agent_id,
@@ -617,7 +617,10 @@ class GoalToolGrants:
             query = query.where(Goal.id == goal_id)
         rows = (await session.execute(query)).all()
         now, wall_now = self._clock(), self._wall_clock()
-        return {root: CommandsEntry(goal, n, now + float(left), wall_now + float(left)) for root, n, goal, left in rows}
+        return {
+            root: CommandsEntry(goal, n, now + float(left), wall_now + float(left), team)
+            for root, n, goal, left, team in rows
+        }
 
     async def _read_grants(
         self, session: AsyncSession, root_id: UUID | None, goal_id: UUID | None

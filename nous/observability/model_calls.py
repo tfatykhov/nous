@@ -449,6 +449,7 @@ class CallContext:
     turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
     review: bool = False
     required_tools: frozenset[str] = frozenset()
+    goal_root: UUID | None = None
     plan_origin: str | None = None
     effort: str = ""  # Requested by the owner, before translating for each attempt.
 

@@ -660,6 +660,8 @@ class GoalDriver:
                         sandbox_files.goals_change_with(s)
                 if no_room is None:
                     await s.commit()
+                    if recorded.resumed and self.tool_grants is not None:
+                        await self.tool_grants.refresh_goal(row.goal_id)
                     if recorded.woke_arrival:
                         self._runner.wake()
                     return recorded
@@ -668,6 +670,8 @@ class GoalDriver:
                 except continuation.CancelRefused:
                     # Nothing of the chain was left to end: the answer is recorded as any other, and wakes the chain.
                     await s.commit()
+                    if recorded.resumed and self.tool_grants is not None:
+                        await self.tool_grants.refresh_goal(row.goal_id)
                     if recorded.woke_arrival:
                         self._runner.wake()
                     return recorded

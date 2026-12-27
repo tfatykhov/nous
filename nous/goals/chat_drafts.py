@@ -1,0 +1,257 @@
+"""A chat tool can propose a draft. Only an authenticated card or bot callback can accept it."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime, timedelta
+from typing import Literal
+from uuid import uuid4
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from sqlalchemy import func, select
+
+from nous.a2ui.builders.approval import approval_gate
+from nous.cognitive.ledger_store import secret_matches
+from nous.goals import commands, server_work, team
+from nous.goals.store import GoalRefused, GoalStore, format_short_id
+from nous.storage.models import ChatMessage, Goal
+
+PREFIX = "goal-draft:"
+BUTTONS = {"start": "Start", "change": "Change", "later": "Not now"}
+STALE = "This card is no longer current. Check the draft on the Goals page."
+
+
+class Draft(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=100)
+    objective: str = Field(min_length=1, max_length=750)
+    done_when: str = Field(min_length=1, max_length=400)
+    preset: Literal["small", "medium", "large"] = "small"
+    team: StrictBool = False
+    sandbox: StrictBool = False
+    internet: Literal["off", "open"] = "off"
+    server: server_work.Request | None = None
+
+
+SCHEMA = {
+    "name": "prepare_goal",
+    "description": (
+        "Prepare a goal for the owner's Start button. Use their words for the objective. "
+        "Suggest at most once for work needing multiple sittings. Never after a refusal. "
+        "After Change use the owner's next message to revise the draft. Request only necessary permissions. "
+        "Use key names only. cents is the outside spending limit for the whole goal."
+    ),
+    "input_schema": Draft.model_json_schema(),
+}
+
+
+async def previous(s, agent_id, offer):
+    """Serialize competing suggestions. A later turn may revise a draft only after Change."""
+    session = offer["session"]
+    lock = func.hashtextextended(f"goal-chat:{agent_id}:{session}", 0)
+    await s.execute(select(func.pg_advisory_xact_lock(lock)))
+    reply = await s.scalar(
+        select(ChatMessage).where(
+            ChatMessage.agent_id == agent_id,
+            ChatMessage.id == offer["turn"],
+            ChatMessage.session_id == session,
+            ChatMessage.origin == offer["origin"],
+            ChatMessage.role == "assistant",
+            ChatMessage.status == "running",
+        )
+    )
+    owner = await s.get(ChatMessage, reply.reply_to) if reply and reply.reply_to else None
+    if (
+        not owner
+        or owner.role != "user"
+        or owner.session_id != session
+        or owner.agent_id != agent_id
+        or owner.origin != offer["origin"]
+    ):
+        raise GoalRefused("Prepare a goal only during the owner's own chat.")
+    old = await s.scalar(
+        select(Goal)
+        .where(
+            Goal.agent_id == agent_id,
+            Goal.chat_offer["session"].astext == session,
+        )
+        .with_for_update()
+    )
+    if old and (
+        old.state != "draft"
+        or old.chat_offer["state"] != "change"
+        or old.chat_offer["turn"] >= offer["turn"]
+        or old.updated_at != datetime.fromisoformat(old.chat_offer["revision"])
+    ):
+        raise GoalRefused("A goal was already offered in this conversation. Do not ask again.")
+    return old
+
+
+def validate(goal, nonce, now):
+    offer = goal.chat_offer or {}
+    if (
+        goal.state != "draft"
+        or offer.get("state") != "open"
+        or offer.get("nonce") != nonce
+        or goal.updated_at != datetime.fromisoformat(offer["revision"])
+        or now >= goal.updated_at + timedelta(hours=24)
+    ):
+        raise GoalRefused(STALE)
+    return offer
+
+
+def summary(goal):
+    offer = goal.chat_offer
+    lines = [
+        goal.objective,
+        f"Done when {goal.done_when}",
+        f"{goal.deadline_days} days, {goal.total_budget:,} tokens total, {goal.day_budget:,} per day.",
+        "Results come back to this chat.",
+        "This goal may do without asking",
+        "Work with a team." if offer["team"] else "Work alone.",
+        f"Use the sandbox with internet {offer['internet']}." if offer["sandbox"] else "No sandbox.",
+    ]
+    if access := offer["server"]:
+        lines += [
+            "Run programs on the server until the deadline.",
+            server_work.RULES,
+            server_work.STOP,
+            "Keys given to programs: " + (", ".join(access["keys"]) or "none") + ".",
+            "Keys still needed: " + (", ".join(access["needed"]) or "none") + ".",
+            server_work.KEYS,
+            f"Outside spending limit for the goal is ${access['cents'] / 100:.2f}.",
+            server_work.MONEY,
+        ]
+        if access["memories"]:
+            lines += [server_work.MEMORY, "Model companies: " + ", ".join(access["companies"]), server_work.PROVIDERS]
+        else:
+            lines.append("No memory login for programs.")
+    else:
+        lines.append("No server programs.")
+    return "\n".join(lines)
+
+
+def card(goal):
+    return approval_gate(
+        {
+            "title": f"Start goal {format_short_id(goal.short_id)}. {goal.title}",
+            "summary": summary(goal),
+            "options": [{"id": k, "label": v} for k, v in BUTTONS.items()],
+            "recommend_first": False,
+            "owner_draft": True,
+        }
+    )
+
+
+async def _telegram(settings, goal):
+    nonce = goal.chat_offer["nonce"]
+    buttons = [{"text": v, "callback_data": f"f099:g:{nonce}:{k}"} for k, v in BUTTONS.items()]
+    async with httpx.AsyncClient(timeout=10) as client:
+        result = await client.post(
+            f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
+            json={
+                "chat_id": settings.telegram_chat_id,
+                "text": f"{goal.title}\n{summary(goal)}",
+                "reply_markup": {"inline_keyboard": [buttons]},
+            },
+        )
+    if not result.json().get("ok"):
+        raise GoalRefused("The draft is saved. Open Goals to review it.")
+
+
+def tool(db, settings, surfaces, turn):
+    telegram = turn.origin == "telegram"
+
+    async def prepare_goal(**values):
+        try:
+            draft = Draft.model_validate(values)
+            if turn.stopped or turn.finished or turn.suggested or turn.card_shown:
+                raise GoalRefused("Prepare a goal in a fresh owner message.")
+            for text in (draft.title, draft.objective, draft.done_when):
+                if not text.isprintable() or secret_matches(text):
+                    raise GoalRefused("Use plain text without credentials.")
+            if draft.team and (why := team.off(settings)):
+                raise GoalRefused(why)
+            if draft.sandbox and not draft.team:
+                raise GoalRefused("Choose a team for sandbox work.")
+            if draft.server:
+                if not commands.enabled(settings):
+                    raise GoalRefused(commands.NOT_ALLOWED)
+                await asyncio.to_thread(server_work.approved, draft.server, settings)
+            args = draft.model_dump()
+            offer = {k: args.pop(k) for k in ("team", "sandbox", "internet", "server")}
+            offer.update(
+                session=turn.session_id,
+                turn=turn.id,
+                origin=turn.origin,
+                nonce=uuid4().hex,
+                state="open",
+                proof="telegram" if telegram else "companion",
+            )
+            store = GoalStore(db, settings.agent_id, settings)
+            goal = await store.create(**args, proposed_by="agent", team=False, chat_offer=offer)
+            if telegram:
+                await _telegram(settings, goal)
+            else:
+                await surfaces.push_built(
+                    card(goal),
+                    session_id=turn.session_id,
+                    dedup_key=PREFIX + offer["nonce"],
+                    reserved_key_ok=True,
+                    telegram_ping=False,
+                    notify=False,
+                )
+            turn.card_shown = True
+            return "Draft shown. Only the owner's Start button starts it.", False
+        except ValidationError:
+            return "Check the goal fields. Never include secret values.", True
+        except (GoalRefused, ValueError) as exc:
+            return str(exc), True
+        except Exception:
+            return "Could not confirm the card. Check Goals before trying again.", True
+
+    return SCHEMA, prepare_goal
+
+
+async def choose(db, settings, nonce, option, *, proof, session=None):
+    if (
+        not settings.goals_enabled
+        or not settings.companion_chat_enabled
+        or option not in BUTTONS
+        or not re.fullmatch("[a-f0-9]{32}", nonce)
+    ):
+        raise GoalRefused(STALE)
+    store = GoalStore(db, settings.agent_id, settings)
+    async with db.session() as s:
+        goal = await s.scalar(
+            select(Goal)
+            .where(
+                Goal.agent_id == settings.agent_id,
+                Goal.chat_offer["nonce"].astext == nonce,
+            )
+            .with_for_update()
+        )
+        if not goal:
+            raise GoalRefused(STALE)
+        now = await s.scalar(select(func.clock_timestamp()))
+        offer = validate(goal, nonce, now)
+        if (
+            offer["proof"] != proof
+            or (proof == "companion" and offer["session"] != session)
+            or (proof == "telegram" and goal.origin_channel != f"telegram:{settings.telegram_chat_id}")
+        ):
+            raise GoalRefused(STALE)
+        if option != "start":
+            goal.chat_offer = {**offer, "state": option, "revision": now.isoformat()}
+            goal.updated_at = now
+            await s.commit()
+            return (
+                "Send the changes in your next message."
+                if option == "change"
+                else "No goal started. The draft is on the Goals page."
+            )
+        goal_id, revision = goal.id, goal.updated_at
+    started = await store.approve(goal_id, actor="owner", proof=proof, chat_nonce=nonce, revision=revision)
+    return f"Goal {format_short_id(started.short_id)} started. Results will come back to this chat."

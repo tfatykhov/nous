@@ -208,6 +208,7 @@ async def bash_tool(
     _gh_repo: str = "",
     _lineage_runner: bool = True,
     _goal_commands: bool = False,
+    _server_access: dict | None = None,
 ) -> dict[str, Any]:
     """Execute a shell command in the workspace directory.
 
@@ -252,6 +253,17 @@ async def bash_tool(
 
         if (outcome := current_outcome()) and outcome.watch:
             await outcome.watch.check("deletion", outcome.watch.command, command)
+        extra = {}
+        if _server_access is not None:
+            from nous.goals import server_work
+
+            try:
+                extra = await asyncio.to_thread(server_work.environment, _workspace_dir, _server_access)
+            except Exception:
+                return _tool_error("Server work needs its command account and selected keys. Check the goal page.")
+            env = {**_lineage_env(True), **extra}
+        else:
+            env = _lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env()
         proc = await asyncio.create_subprocess_shell(
             command,
             stdin=asyncio.subprocess.DEVNULL
@@ -260,9 +272,7 @@ async def bash_tool(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
-            **command_start(
-                _lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env()
-            ),
+            **command_start(env),
             # Own process group, so a timeout or a cancelled turn can stop the
             # whole command (``a; b``, pipelines), not only the /bin/sh parent.
             start_new_session=True,
@@ -292,6 +302,11 @@ async def bash_tool(
         stdout_text = stdout.decode("utf-8", errors="replace")
         stderr_text = stderr.decode("utf-8", errors="replace")
 
+        for value in sorted(set(extra.values()), key=len, reverse=True):
+            if value:
+                stdout_text = stdout_text.replace(value, "[redacted]")
+                stderr_text = stderr_text.replace(value, "[redacted]")
+
         # Truncate if needed
         if len(stdout_text) > _MAX_OUTPUT_CHARS:
             stdout_text = stdout_text[:_MAX_OUTPUT_CHARS] + "\n... [output truncated at 100KB]"
@@ -316,6 +331,8 @@ async def bash_tool(
         return _mcp_response(output)
 
     except Exception as e:
+        if _server_access is not None:
+            return _tool_error("The server command could not run. Check its account and chosen keys.")
         logger.exception("bash_tool error")
         return _tool_error(f"Error executing command: {e}")
 
@@ -1352,6 +1369,7 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
         _actor: dict | None = None,
         _lineage_runner: bool = True,
         _goal_commands: bool = False,
+        _server_access: dict | None = None,
     ) -> dict[str, Any]:
         return await bash_tool(
             command,
@@ -1364,6 +1382,7 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
             _gh_repo=gh_repo,
             _lineage_runner=_lineage_runner,
             _goal_commands=_goal_commands,
+            _server_access=_server_access,
         )
 
     async def _read_file(

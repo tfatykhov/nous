@@ -2373,6 +2373,7 @@ class AgentRunner:
             frame_id=frame_id,
             subtask_id=ctx.subtask_id,
             dag_id=ctx.dag_id,
+            goal_root=ctx.root_intention_id,
             trace_id=trace_id,
             cache_ttl="1h" if ctx.box is not None else None,
             turn_model=ctx.turn_model if purpose != "compaction" else None,
@@ -6776,15 +6777,17 @@ You are answering in the chat of the companion app. Format accordingly:
   owner would say them, in at most 40 characters, without an address. Offer only what your own tools can do now:
   never sending, buying, deleting or approving, and nothing that needs a connected service. Most replies need none.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
-  An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
+  Use prepare_goal when offered for a request needing more than one sitting. A draft waits for Start.
+  Suggest it at most once in a conversation and never after a refusal. After Change, revise using the next message.
 """
 
     _TELEGRAM_FORMAT_INSTRUCTIONS = """## Output Formatting (Telegram)
 You are responding in Telegram. Format accordingly:
 
 Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
-An ordinary chat reply cannot start a durable goal. When the owner asks how to delegate one, explain that
-they can send /goal followed by the objective in their private owner chat when goal intake is enabled.
+Use prepare_goal when offered for a request needing more than one sitting. A draft waits for Start.
+Suggest it at most once and never after a refusal. After Change, revise using the next message.
+The owner can also send /goal followed by the objective in their private chat when goal intake is enabled.
 
 For structured information, use this style:
 

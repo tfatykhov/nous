@@ -118,7 +118,19 @@ export interface JournalRow {
 /** A plan step: only the keys the server found with the right type. */
 export interface PlanStep { text?: string; status?: string; evidence?: string[]; closed_session?: number }
 
+export interface ServerOptions {
+  available: boolean; reason: string | null; keys: string[]; companies: string[]; reader: boolean;
+  rules: string; keys_note: string; money: string; memory: string; providers: string; stop: string;
+}
+export interface ServerChoice {
+  keys: string[]; needed: string[]; cents: number; memories: boolean; companies: string[]; problem?: string;
+}
+export const serverBody = (choice: ServerChoice, revision: string | null) =>
+  ({ server: { ...choice, problem: undefined }, revision });
+
 export interface GoalDetail extends GoalRow {
+  server?: ServerChoice & { generation: string };
+  server_cost?: { known: number; incomplete: boolean };
   enabled: true;
   objective: string;
   done_when: string;
@@ -335,6 +347,7 @@ export interface GoalOptions {
   tools?: NewGoalTools;
   /** With goals that may run any command: the forms' part. */
   commands?: CommandsOptions;
+  server?: ServerOptions;
   /** Goal pacing, with its flag on: the zone of once-a-day goals, the stall limit's range, the form's default time. */
   pacing?: PacingOptions;
   /** With the goal activity panel on: a goal's page reads what it is doing now and its sections fold. */

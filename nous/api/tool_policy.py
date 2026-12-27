@@ -570,9 +570,13 @@ def internal_only_allowed(
     return True
 
 
+SERVER_PATH = (
+    "For approved server work, give each step to a member using task_assign with type Server. "
+    "Otherwise ask the owner to allow server work on the goal page."
+)
 COORDINATOR_REFUSAL = (
-    "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. Give that work "
-    "to a member of the team, or end this step and say what is missing."
+    "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. "
+    + SERVER_PATH
 )
 
 
@@ -592,11 +596,13 @@ def coordinator_allows(name: str) -> bool:
 TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
 TEAM_SHELL_TEXT = (
-    "a goal with a team runs no commands on the server itself: its members run them in the sandbox, if the owner "
-    "allowed the goal that"
+    "A coordinator cannot run commands. With sandbox approval its members run them in the sandbox. " + SERVER_PATH
 )
 TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
-TEAM_MEMBER_TEXT = "{tool} is a member's tool in a goal with a team: give this to a member"
+TEAM_MEMBER_TEXT = (
+    "A coordinator cannot propose {tool}. For online research give this to a member with web tools. "
+    + SERVER_PATH
+)
 TEAM_OTHER_TEXT = "in a goal with a team {tool} is not proposed: only a call that acts outside Nous is"
 
 

@@ -916,6 +916,7 @@ def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:
 def task_loader(database: Database, agent_id: str, settings: Any = None) -> team_task.TaskLoader:
     """The lookup of a task's record for ``team_task.set_task_loader``: this agent's tasks that have a run. A read that
     takes longer than ``RECORD_SECONDS`` raises."""
+    from nous.goals import server_work
     from nous.goals.grants import connected_tokens
 
     async def load(task_id: UUID) -> team_task.CheckedTask | None:
@@ -924,7 +925,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
                 await s.execute(
                     select(
                         TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments,
-                        Subtask.status, Goal.sandbox_net,
+                        Subtask.status, Goal.sandbox_net, Goal.server_access,
                     )
                     .join(Goal, Goal.id == TeamTask.goal_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
@@ -933,7 +934,14 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when, goal_state, attached, run_status, net = found
+            task, goal_title, goal_done_when, goal_state, attached, run_status, net, access = found
+            extra = ""
+            if "bash" in task.tools:
+                if (not task.server_run or not access or goal_state != "active"
+                        or task.server_run["generation"] != access["generation"] or task.side != "out"
+                        or tuple(task.tools) != server_work.TOOLS):
+                    raise team_task.TeamTaskError(server_work.OFF)
+                extra = "\n" + server_work.instructions(access)
             if net == "off" and (task.relay or any("-svc__" in name for name in task.tools)):
                 raise team_task.TeamTaskError(sandbox.OFFLINE)
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
@@ -961,7 +969,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             model=task.model,
             input_digests=tuple(item["digest"] for item in task.inputs if "kind" not in item),
             text_hash=task.text_hash,
-            task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
+            task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when) + extra,
             bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
             artifacts=artifacts,
             service_run_live=goal_state == "active" and run_status == "running",

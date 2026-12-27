@@ -167,7 +167,8 @@ class OwnerUpdates:
         """Mirror a public-to-owner REPORT in its own savepoint inside the inbox transaction."""
         if not self.settings.companion_chat_enabled or agent_id != self.settings.agent_id:
             return
-        if channel != f"telegram:{str(self.settings.telegram_chat_id or '').strip()}":
+        chat = channel.removeprefix("owner-chat:") if channel.startswith("owner-chat:") else None
+        if not chat and channel != f"telegram:{str(self.settings.telegram_chat_id or '').strip()}":
             return
         try:
             async with s.begin_nested():
@@ -175,7 +176,7 @@ class OwnerUpdates:
                 # Let Postgres cancel just the blocked statement and roll back this savepoint.
                 previous = await s.scalar(select(func.current_setting("statement_timeout")))
                 await s.scalar(select(func.set_config("statement_timeout", str(int(1000 * WRITE_TIMEOUT)), True)))
-                session_id = None
+                session_id = chat
                 source = "Goal"
                 if intention_id is not None:
                     source = "Background task"

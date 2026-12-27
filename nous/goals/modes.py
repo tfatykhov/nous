@@ -127,7 +127,7 @@ class ModeSweeper:
         """Under the goal row's lock: an end later than ``ceiling`` from now moves to it, with one harness row."""
         async with self._db.session() as s:
             goal, now = await self._locked(s, goal_id)
-            if goal is None or goal.mode == MODE_CONTAINED or goal.mode_until is None:
+            if goal is None or goal.mode == MODE_CONTAINED or goal.mode_until is None or goal.server_access:
                 return False
             until = now + ceiling
             if goal.mode_until <= until:

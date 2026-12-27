@@ -337,6 +337,7 @@ const RAISE: Record<string, (v: string) => string> = {
   intention_proposal_ttl_hours: (v) => `Questions and proposals wait longer: up to ${v} hours.`,
   subtask_default_timeout: (v) => `Tasks that name no time limit may run longer: up to ${v} seconds.`,
   subtask_max_timeout: (v) => `Tasks may ask for longer: up to ${v} seconds.`,
+  goal_server_max_goals: (v) => `Server work can be allowed for up to ${v} goals.`,
   goal_commands_max_goals: (v) => `More goals may run any command at a time: up to ${v}.`,
   goal_commands_max_hours: (v) => `You can allow a goal to run any command for longer: up to ${v} hours.`,
   goal_attachment_max_mb: (v) => `Larger files can be attached to a goal: up to ${v} MB each.`,
@@ -355,6 +356,7 @@ const LOWER: Record<string, string> = {
   intention_proposal_ttl_hours: 'Questions and proposals lapse sooner.',
   subtask_default_timeout: 'Tasks that name no time limit stop sooner.',
   subtask_max_timeout: 'Tasks that start from now on stop sooner.',
+  goal_server_max_goals: 'Fewer goals can have server work. Current approvals stay in place.',
   goal_commands_max_goals: 'Fewer goals may run any command at a time. A goal already allowed runs on to its end.',
   goal_commands_max_hours:
     'From now on a goal is allowed for less time. A goal already allowed keeps its end until Nous next restarts.',

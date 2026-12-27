@@ -157,18 +157,32 @@ class Router:
                         current = dataclasses.replace(ctx, stats=stats)
             yield _with_effort(sent, choice), current, None if index else backup
 
+    goal_model_allowed = None
+
+    async def _check_goal(self, ctx, model):
+        if ctx.goal_root and self.goal_model_allowed and not await self.goal_model_allowed(ctx.goal_root, model):
+            raise ProviderError("Choose a company approved for this goal's private memories.")
+
     def stream(self, payload, *, call_context=None):
         ctx = call_context or current_fallback() or CallContext()
         if ctx.job in LOOPS and self.directory.revision:
             return self._stream_turn(payload, ctx)
         self._require_claude(payload)
+        if ctx.goal_root:
+            return self._goal_stream(payload, ctx)
         return self.claude.stream(payload, call_context=call_context)
+
+    async def _goal_stream(self, payload, ctx):
+        await self._check_goal(ctx, payload["model"])
+        async for part in self.claude.stream(payload, call_context=ctx):
+            yield part
 
     async def _stream_turn(self, payload, ctx):
         visible = False
         prior = None
         for sent, current, backup in self._turns(payload, ctx):
             model = sent["model"]
+            await self._check_goal(current, model)
             try:
                 if "/" in model:
                     stream = chat.stream(self.compat, sent, current)
@@ -216,6 +230,7 @@ class Router:
         prior = None
         for sent, current, backup in self._turns(payload, ctx):
             model = sent["model"]
+            await self._check_goal(current, model)
             try:
                 if "/" in model:
                     response = await chat.complete_turn(self.compat, sent, current, kind)
@@ -249,6 +264,7 @@ class Router:
         if ctx.job in LOOPS and self.directory.revision:
             return await self._turn(payload, ctx, "aggregated")
         self._require_claude(payload)
+        await self._check_goal(ctx, payload["model"])
         return await self.claude.call_streaming_aggregated(payload, call_context=call_context)
 
     async def call(self, payload, *, call_context=None):
@@ -257,6 +273,7 @@ class Router:
             return await self._turn(payload, ctx, "call")
         if not self.routes(ctx.job):
             self._require_claude(payload)
+            await self._check_goal(ctx, payload["model"])
             return await self.claude.call(payload, call_context=call_context)
         return await self.route(payload, ctx)
 
@@ -277,6 +294,7 @@ class Router:
         limit = d.limit(job)
         deadline = time.monotonic() + limit * 0.97 if limit else None
         for number, model in enumerate([target, backup] if backup else [target]):
+            await self._check_goal(ctx, model)
             # Asked again for the fallback: the owner may have changed the server while the first model answered.
             if d.stays_home(job) and not d.profile.local(model):
                 raise ProviderError("The job must stay on the home network")

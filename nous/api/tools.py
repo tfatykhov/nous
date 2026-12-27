@@ -504,6 +504,7 @@ class ToolDispatcher:
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
+        self.server_authorize = None
         self.publish_app: Callable[..., Any] | None = None
         self.action_watch = None
         self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
@@ -922,7 +923,16 @@ class ToolDispatcher:
                 # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
                 command = str(args.get("command", ""))
                 runner = lineage_runs_runner(command)
+                if ctx.team_task is not None and (not goal_commands or not self.server_authorize):
+                    return "Server work is not available. Check the approval on the goal page.", True
                 if goal_commands:
+                    if self.server_authorize:
+                        try:
+                            access = await self.server_authorize(ctx, command)
+                        except Exception:
+                            return "Server work could not be verified. Check the approval on the goal page.", True
+                        if access:
+                            args["_server_access"] = access
                     # A call that runs any command: the lineage environment, never the build one (so git push
                     # keeps the code-host token), and no stdin.
                     args = {

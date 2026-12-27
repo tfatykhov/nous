@@ -673,7 +673,11 @@ class Goal(Base):
             "AND task_token_cap IS NOT NULL AND task_token_cap BETWEEN 20000 AND 500000)",
             name="chk_goals_team",
         ),
-        CheckConstraint("NOT (team AND mode = 'commands')", name="chk_goals_team_mode"),
+        CheckConstraint(
+            "(server_access IS NULL AND NOT (team AND mode = 'commands')) OR "
+            "(server_access IS NOT NULL AND mode = 'commands' AND server_access ? 'generation')",
+            name="chk_goals_team_mode",
+        ),
         CheckConstraint(
             "(team_formation IN ('eligible', 'requested') AND NOT team) OR (team_formation = 'formed' AND team)",
             name="chk_goals_team_formation",
@@ -712,6 +716,9 @@ class Goal(Base):
     mode: Mapped[str] = mapped_column(Text, nullable=False, default="contained", server_default="contained")
     # 'commands': the goal's tasks may run any command for mode_hours hours (migration 118); mode_until is that end, set
     # when a draft is approved, or at once when the owner allows an approved goal.
+    chat_offer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    memory_companies: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    server_access: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     mode_hours: Mapped[int | None] = mapped_column(Integer)
     mode_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Goal pacing (migration 120): one session a day, from this minute of the day in NOUS_GOALS_TIMEZONE; NULL runs as
@@ -925,6 +932,7 @@ class TeamTask(Base):
     root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     n: Mapped[int] = mapped_column(Integer, nullable=False)
     assign_key: Mapped[str] = mapped_column(Text, nullable=False)
+    server_run: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     member: Mapped[str] = mapped_column(Text, nullable=False)
     side: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)

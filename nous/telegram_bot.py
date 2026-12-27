@@ -1127,6 +1127,25 @@ class NousTelegramBot:
         if not self._is_owner(chat_id, user_id):
             await self._answer_callback(query_id, "Not authorized.")
             return
+        data = query.get("data")
+        if isinstance(data, str) and re.fullmatch(r"f099:g:[a-f0-9]{32}:(start|change|later)", data):
+            headers = self._owner_headers()
+            message_id = message.get("message_id")
+            if not headers or not message_id or user_id != chat_id or chat_id <= 0 or query["from"].get("is_bot"):
+                await self._answer_callback(query_id, "This card is unavailable.")
+                return
+            await self._answer_callback(query_id, "Checking the draft")
+            headers["X-Nous-Telegram-Proof"] = telegram_intake.signature(
+                self.bot_token, chat_id, user_id, message_id, data, tap=True
+            )
+            status, result = await self._owner_post(
+                "/goals/telegram-choice",
+                {"chat_id": chat_id, "sender_id": user_id, "message_id": message_id, "text": data},
+                headers,
+            )
+            text = result.get("message") if status == 200 else None
+            await self._send_owner(chat_id, text or "Could not confirm that choice. Check Goals.")
+            return
         parsed = parse_callback(query.get("data"))
         if parsed is None:
             await self._answer_callback(query_id, "Unknown button.")

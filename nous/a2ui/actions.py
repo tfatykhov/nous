@@ -628,6 +628,19 @@ def _register_default_handlers(router: ActionRouter) -> None:
         offered = {str(o.get("id")) for o in (ctx.surface.data_model or {}).get("options", []) if isinstance(o, dict)}
         if option not in offered:
             return ActionResult(ok=False, message=f"option {option!r} was not offered by this surface")
+        key = getattr(ctx.surface, "dedup_key", None) or ""
+        if key.startswith("goal-draft:"):
+            from nous.goals import chat_drafts
+            from nous.goals.store import GoalRefused
+
+            try:
+                text = await chat_drafts.choose(
+                    router._db, router._settings, key.removeprefix(chat_drafts.PREFIX), option,
+                    proof="companion", session=ctx.surface.session_id,
+                )
+            except GoalRefused as exc:
+                return ActionResult(ok=False, message=str(exc))
+            return ActionResult(message=text, resolve_surface=True, data_patches=[("/summary", text)])
         node_id = node_id_from_dedup_key(getattr(ctx.surface, "dedup_key", None))
         if node_id is not None:
             return await _dag_approval_choose(ctx, node_id, option)

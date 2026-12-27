@@ -623,7 +623,14 @@ class OwnerChat:
             turn.media_shown += 1
             return (chat_media.lines(media) if telegram else "Shown."), False
 
+        extra = {}
+        if (self.enabled and getattr(self._settings, "goals_enabled", False) and not turn.suggested
+                and (self._surfaces if not telegram else self._owner_id and self._settings.telegram_bot_token)):
+            from nous.goals import chat_drafts
+
+            extra["prepare_goal"] = chat_drafts.tool(self._db, self._settings, self._surfaces, turn)
         return {
+            **extra,
             "show_web_media": (chat_media.SCHEMA, show_web_media),
             "show_chart": (chat_chart.SCHEMA, show_chart if telegram else chat_chart.for_app),
             "ask_with_card": (chat_card.SCHEMA, ask_with_card),

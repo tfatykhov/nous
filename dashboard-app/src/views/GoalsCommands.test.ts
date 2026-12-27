@@ -274,6 +274,30 @@ describe('Allow commands on a goal that exists', () => {
   const type = (form: HTMLElement, label: string, value: string) =>
     fireEvent.input(within(form).getByLabelText(label), { target: { value } });
 
+  it('shows the conditions and submits only the selected server access with the current revision', async () => {
+    options.server = {
+      available: true, reason: null, keys: ['paint', 'paper'], companies: ['Claude'], reader: true,
+      rules: 'Rules for programs', keys_note: 'Programs can open other files', money: 'Limit the key at the provider',
+      memory: 'Programs can read memories and go online', providers: 'Model companies', stop: 'Detached work may continue',
+    };
+    const goal = plain({ updated_at: new Date(NOW).toISOString() });
+    await show(goal);
+    expect(screen.queryByText('Allow server work')).toBeNull();
+    await fireEvent.click(screen.getByLabelText(/Run programs on the server/));
+    expect(screen.getByText(options.server.money)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('paint'));
+    await fireEvent.input(screen.getByLabelText(/Outside spending for/), {target: {value:'2.01'}});
+    await fireEvent.click(screen.getByLabelText('Read private memories'));
+    const allow = screen.getByRole('button', { name: 'Allow server work' }) as HTMLButtonElement;
+    expect(allow.disabled).toBe(true);
+    await fireEvent.click(screen.getByLabelText('Claude'));
+    await fireEvent.click(allow);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({
+      server: { keys: ['paint'], needed: [], cents: 201, companies: ['Claude'], memories: true }, revision: goal.updated_at,
+    });
+  });
+
   it('is shown once, with the mode and not among the other actions, only where the server offers it', async () => {
     await show(plain());
     const card = screen.getByRole('heading', { name: 'May run any command' }).closest('.card') as HTMLElement;
