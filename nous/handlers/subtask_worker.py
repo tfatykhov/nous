@@ -550,6 +550,8 @@ class SubtaskWorkerPool:
                         state=state,
                     )
                     executed = True
+                    if _result.outcome == "cancelled":
+                        return
                     # Telemetry parity with the legacy path. Persistence is
                     # already done inside execute_hardened.
                     if _result.ok or (

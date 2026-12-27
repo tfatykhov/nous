@@ -55,7 +55,8 @@ def queue_correction(run: Subtask, previous: list[str], text: str) -> bool:
     """Append under the caller's row lock, only to the exact brief it checked."""
     if run.status not in ("pending", "running") or previous != corrections(run) or len(previous) >= 4:
         return False
-    if not text or len(text) > 500 or text in previous:
+    # Both callers cap the message before the spawn gate appends any required guidance.
+    if not text or text in previous:
         return False
     run.metadata_ = {**(run.metadata_ or {}), "lead_corrections": [*previous, text]}
     return True

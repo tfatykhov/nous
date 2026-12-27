@@ -179,7 +179,9 @@ async def resume(session, subtasks, proposal, settings):
         select(live_attempt(proposal.agent_id, proposal.root_id, tid, proposal.intention_id, datetime.now(UTC)))
     ):
         return
-    row = await session.get(Subtask, tid)
+    row = await session.get(Subtask, tid, with_for_update=True, populate_existing=True)
+    if not row or (row.metadata_ or {}).get("answered_by"):
+        return
     if row.dag_node_id:
         node = await session.scalar(
             select(DAGNode)
@@ -204,7 +206,7 @@ async def resume(session, subtasks, proposal, settings):
     if worker_options.STAMP_KEY in (row.metadata_ or {}):
         meta[worker_options.STAMP_KEY] = row.metadata_[worker_options.STAMP_KEY]
     source = await session.get(Intention, proposal.intention_id)
-    await subtasks.create(
+    follow = await subtasks.create(
         task=brief,
         metadata=meta,
         timeout=row.timeout_seconds,
@@ -219,3 +221,4 @@ async def resume(session, subtasks, proposal, settings):
         intention=follow_up(source.id, source.intent, settings),
         session=session,
     )
+    row.metadata_ = {**(row.metadata_ or {}), "answered_by": str(follow.id)}

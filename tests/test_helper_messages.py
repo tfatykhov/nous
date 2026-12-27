@@ -222,12 +222,114 @@ async def test_correction_gate_and_expired_clock(runner_env, monkeypatch):  # no
 async def test_lookup_correction_keeps_spawn_guidance_and_rejects_secrets(runner_env, monkeypatch):  # noqa: F811
     env, _, ctx, send = await setup(runner_env)
     run, _, _ = await spawn(env, ctx, only_tools=None)
-    guidance = "Use only the public catalogue."
+    guidance = "Use only the public catalogue." * 20
 
     async def steer(_heart, brief):
         return None, brief + "\\n" + guidance
 
     monkeypatch.setattr("nous.api.helper_messages.gate_subtask_task", steer)
     assert (await send(run=str(run.id), text="AKIA" + "IOSFODNN7EXAMPLE"))[1]
+    assert (await send(run=str(run.id), text="x" * 501))[1]
     assert not (await send(run=str(run.id), text=NOTE))[1]
     assert corrections(await env.heart.subtasks.get(run.id)) == [NOTE + "\\n" + guidance]
+
+
+@pytest.mark.parametrize("chat_first", [True, False])
+async def test_chat_and_permission_resume_share_one_successor(runner_env, chat_first):  # noqa: F811
+    from f099_support import CHAN, register_send_email
+    from test_f099_phase2d_actions import _cont
+    from test_permission_resume import _ask, _block
+
+    from nous.heart.result_inbox import record_subtask_result
+
+    env, _, ctx, send = await setup(runner_env)
+    register_send_email(env)
+    run, _, _ = await spawn(env, replace(ctx, channel=CHAN), wake_policy="continue")
+    await env.heart.subtasks.dequeue("worker")
+    async with env.db.session() as s:
+        root = await s.scalar(select(Intention).where(Intention.source_id == str(run.id)))
+    row = await _block(env, run.id)
+    await record_subtask_result(env.heart.result_inbox, row, env.settings)
+    pid = await _ask(env, root, row.id)
+    if chat_first:
+        text, error = await send(run=str(run.id), text=NOTE)
+        assert not error, text
+    assert (await _cont(env).decide_proposal(pid, approve=True, actor="telegram:42")).woke_arrival
+    assert await _cont(env).run_arrival(root.id)
+    text, error = await send(run=str(run.id), text=NOTE)
+    assert error and "already answered" in text
+    [follow] = [r for r in await _rows(env) if r.id != run.id]
+    assert (await env.heart.subtasks.get(run.id)).metadata_["answered_by"] == str(follow.id)
+    assert ("resume_proposal_id" in follow.metadata_) != chat_first
+
+
+@pytest.mark.parametrize("policy", ["continue", "remember", "none"])
+async def test_display_id_and_wake_policy(runner_env, policy):  # noqa: F811
+    env, _, ctx, send = await setup(runner_env, [BLOCKED])
+    run, _, _ = await spawn(env, ctx, wake_policy=policy)
+    await execute(env)
+    helper_id = str(run.id) if policy == "continue" else f"subtask-{run.id.hex[:8]}"
+    text, error = await send(run=helper_id, text=NOTE)
+    assert not error, text
+    [follow] = [r for r in await _rows(env) if r.id != run.id]
+    async with env.db.session() as s:
+        child = await s.scalar(select(Intention).where(Intention.source_id == str(follow.id)))
+    assert child.wake_policy == policy
+
+
+async def test_helper_locks_root_before_run(runner_env):  # noqa: F811
+    from sqlalchemy import event
+
+    env, _, ctx, send = await setup(runner_env)
+    run, _, _ = await spawn(env, ctx)
+    locks = []
+
+    def capture(_conn, _cursor, sql, *_):
+        if "FOR UPDATE" in sql:
+            locks.extend(name for name in ("brain.intentions", "heart.subtasks") if f"FROM {name}" in sql)
+
+    event.listen(env.db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        text, error = await send(run=str(run.id), text=NOTE)
+    finally:
+        event.remove(env.db.engine.sync_engine, "before_cursor_execute", capture)
+    assert not error, text
+    assert locks == ["brain.intentions", "heart.subtasks"]
+
+
+async def test_telegram_database_failure_is_a_refusal(runner_env, monkeypatch):  # noqa: F811
+    from sqlalchemy.exc import OperationalError
+
+    env, _, ctx, _ = await setup(runner_env)
+    run, _, _ = await spawn(env, ctx)
+    turn, _ = await chat(env.db, env, origin="telegram", session=ctx.session_id, note=NOTE)
+    send = message_tool(env.db, env.settings, env.runner, turn)[1]
+    fail = AsyncMock(side_effect=OperationalError("internal", {}, Exception()))
+    monkeypatch.setattr("nous.api.helper_messages._intention", fail)
+    answer, error = await send(run=str(run.id), text=NOTE)
+    fail.assert_awaited_once()
+    assert error and "confirm delivery" in answer and "internal" not in answer
+    assert not corrections(await env.heart.subtasks.get(run.id))
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_cancelled_helper_exits_once_without_failure_notice(runner_env, final):  # noqa: F811
+    from nous.handlers.subtask_worker import SubtaskWorkerPool
+
+    async def stop(_kwargs):
+        assert await env.heart.subtasks.cancel(run.id)
+        return [BLOCKED] if final else [use("read_file", path="missing.md")]
+
+    env, _, ctx, _ = await setup(runner_env, stop, subtask_max_attempts=3)
+    await spawn(env, ctx, notify=True)
+    run = await env.heart.subtasks.dequeue("worker")
+    assert run.notify
+    pool = SubtaskWorkerPool(runner=env.runner, heart=env.heart, settings=env.settings)
+    pool._notify_telegram = AsyncMock()
+    pool._emit_event = AsyncMock()
+    await pool._process_subtask(run)
+    saved = await env.heart.subtasks.get(run.id)
+    assert saved.status == saved.final_outcome == "cancelled"
+    assert saved.attempts == len(env.model.calls) == 1 and saved.tokens_in > 0
+    pool._notify_telegram.assert_not_awaited()
+    assert not any(call.args[0] == "subtask_failed" for call in pool._emit_event.await_args_list)

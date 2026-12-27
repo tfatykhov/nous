@@ -427,6 +427,12 @@ async def execute_hardened(
             state.tokens_out = total_out
             state.tool_calls_made = total_calls
 
+            # A helper may have been cancelled during the last model call or between rounds.
+            # Its terminal row owns the outcome. Do not retry a missing report.
+            if meta.get("helper") and await team_run["stop_check"]():
+                last_result = ValidationResult.failed("cancelled", "The helper was cancelled.")
+                last_payload = None
+                break
             last_payload = collector.get()
             prose = False
             if member:
@@ -689,7 +695,7 @@ async def execute_hardened(
                 "emit the subtask_outcome event using state=HardenedRunState",
                 subtask.id.hex[:8],
             )
-    if notify_telegram:
+    if notify_telegram and last_result.outcome != "cancelled":
         try:
             # Normalized here too: the notification is an emission of the
             # report, and must not show a forged confidence_reported either.
@@ -1025,6 +1031,11 @@ async def _persist_outcome(
     by the same UPDATE as a completed outcome. None leaves ``complete``'s arguments as they were.
     ``synthetic``: the result is the harness's, not a run's; the row's metadata says so (``SYNTHETIC_KEY``).
     """
+    if last_result.outcome == "cancelled":
+        await heart.subtasks.record_cancelled_usage(
+            subtask.id, attempts=attempts, tokens_in=tokens_in, tokens_out=tokens_out, tool_calls_made=tool_calls_made
+        )
+        return
     common = dict(
         attempts=attempts,
         tokens_in=tokens_in,

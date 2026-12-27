@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from sqlalchemy import String, cast, func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from nous import team_handoff, worker_options
 from nous.api.execution_context import ExecutionContext
@@ -88,7 +89,7 @@ async def _intention(s, run, ctx, settings, blocked):
     spec = intentions.with_bounds(intentions.IntentionSpec(
         intent=root.intent, origin_kind=root.origin_kind, origin_authority=root.authority,
         origin_session_id=root.origin_session_id, origin_channel=root.origin_channel,
-        wake_policy=intentions.WAKE_REPORT,
+        wake_policy=root.wake_policy,
     ), settings)
     if root.deadline:
         hours = (root.deadline - now).total_seconds() / 3600
@@ -115,23 +116,24 @@ async def _checked(runner, run, text, blocked):
 
 def message_tool(db, settings, runner, turn):
     async def message_helper(run=None, text=None, **other):
-        digits = run.replace("-", "").lower() if isinstance(run, str) else ""
+        digits = run.lower().removeprefix("subtask-").replace("-", "") if isinstance(run, str) else ""
         if other or len(digits) not in (8, 32) or any(c not in "0123456789abcdef" for c in digits):
             return "Give one full helper ID or its unique first eight characters.", True
         if not isinstance(text, str) or not text.strip() or len(text) > 500 or "\0" in text or secret_matches(text):
             return "Give one message of up to 500 characters without keys or passwords.", True
         try:
             async with db.session() as s:
-                before, owner, _, blocked = await _load(s, settings, turn, digits)
+                before, owner, ctx, blocked = await _load(s, settings, turn, digits)
                 previous = corrections(before)
             checked = await _checked(runner, before, text, blocked)
             async with db.session() as s:
-                row, current, ctx, waiting = await _load(s, settings, turn, digits, lock=True)
+                # Cancellation also takes the root before the worker. Recheck the whole stamp below.
+                spec = await _intention(s, before, ctx, settings, blocked)
+                row, current, _, waiting = await _load(s, settings, turn, digits, lock=True)
                 if (before.id != row.id or before.task != row.task or owner.id != current.id
                         or owner.parts != current.parts
                         or waiting != blocked or previous != corrections(row) or before.metadata_ != row.metadata_):
                     raise HelperRefused("The helper changed. Check its latest result before sending again.")
-                spec = await _intention(s, row, ctx, settings, blocked)
                 if blocked:
                     follow = await runner._heart.subtasks.resume_helper(s, row, checked, spec)
                     answer = f"Answered. The helper continues in run {follow.id}."
@@ -145,6 +147,8 @@ def message_tool(db, settings, runner, turn):
             return answer, False
         except HelperRefused as exc:
             return str(exc), True
+        except (SQLAlchemyError, OSError, TimeoutError):
+            return "Could not confirm delivery. Check the helper before trying again.", True
         except SubtaskQueueFull:
             return "The queue is full. Try again later.", True
         except ValueError:
