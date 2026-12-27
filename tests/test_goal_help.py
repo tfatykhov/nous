@@ -260,3 +260,165 @@ async def test_one_owner_decision_for_build_and_upload(runner_env, tmp_path, rel
         lead.ask_owner = AsyncMock()
         await lead.ask_nous(**request)
         lead.ask_owner.assert_not_awaited()
+
+
+@pytest.mark.parametrize("word", ["payment", "payments", "order", "book", "subscribe", "transfer", "swap"])
+def test_exact_actions_are_whole_words(word):
+    assert helpdesk.requires_exact_approval("mcp__shop__make_" + word, {})
+    for field in ("method", "operation", "action"):
+        assert helpdesk.requires_exact_approval("request", {field: word.upper()})
+    assert not helpdesk.requires_exact_approval("mcp__shop__not" + word, {})
+
+
+def test_actions_and_destinations():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        helpdesk.Target(action="publish", where="exаmple.org")  # Cyrillic a
+    helpdesk.check_targets([TARGET], {"url": "https://demo.example.org/"})
+    repo = {"action": "merge", "where": "desk/project"}
+    helpdesk.check_targets([repo], {"owner": "desk", "repo": "project"})
+    with pytest.raises(GoalRefused):
+        helpdesk.check_targets([repo], {"owner": "other", "repo": "project"})
+    assert not helpdesk.actions("mcp__shop__read", {"url": "unrelated.org"})
+
+
+@pytest.mark.parametrize("used", [True, False])
+async def test_once_is_only_for_the_helper_and_never_enters_goal_grants(runner_env, tmp_path, used):  # noqa: F811
+    from test_goal_teams_assign import assign
+    from test_goal_teams_tools import MAKES
+
+    from nous.goals.grants import GoalToolGrants
+    from nous.goals.team_work import task_loader
+
+    req = {**REQUEST, "tool": MAKE, "target": TARGET, "fault": True}
+    w = await allowed(runner_env, tmp_path, **APPROVAL, steps=([use("ask_nous", **req)], [ASK]))
+    w.chain._dispatcher = w.env.dispatcher
+    w.env.dispatcher.register(MAKE, AsyncMock(), {"type": "object", "properties": {}})
+    view = w.chain._tool_grants = GoalToolGrants(w.db, w.env.settings)
+    assert await view.refresh()
+    await turn(w, client=Client())
+    [proposal] = await proposals(w)
+    assert proposal.arguments["scope"].keys() == {"target", "service"}
+    await w.store.add_note(w.goal.id, "Keep a copy.", actor="owner")
+    result = await w.cont.decide_proposal(proposal.id, approve=True, actor="owner")
+    assert result.state == "executed", result
+    [run] = await runs(w)
+    [task] = await rows(w)
+    ctx = ExecutionContext.for_subtask(run, "helper")
+    assert not await w.store.tool_grants(w.goal.id)
+    assert view.grant(w.root.id, MAKE) is None
+    assert view.lifts(ctx, MAKE)
+    assert (await task_loader(w.db, w.agent, w.env.settings)(task.id)).bound
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == run.id).values(status="running" if used else "failed"))
+        await s.commit()
+    if used:
+        await helpdesk.check_service(w.db, w.env.settings, ctx, MAKE, {"url": TARGET["where"]})
+    with pytest.raises(GoalRefused):
+        await helpdesk.check_service(w.db, w.env.settings, ctx, MAKE, {"url": TARGET["where"]})
+    assert await view.refresh() and not view.lifts(ctx, MAKE)
+    assert not await w.store.tool_grants(w.goal.id)
+    message, failed = await assign(w, MAKES, member="Other", tools=[MAKE])
+    assert failed and "only when the owner allowed" in message, message
+
+
+async def test_consultation_routes_to_chat_with_thinking_room_and_explicit_override(
+    runner_env, tmp_path,  # noqa: F811
+):  # noqa: F811
+    from nous.llm.directory import Directory
+    from nous.llm.jobs import Choice
+    from nous.llm.router import Router
+
+    w = await allowed(runner_env, tmp_path, MAKE)
+    directory = Directory(w.env.settings, w.db)
+    directory.claude, directory.revision = True, 1
+    directory.profile.choices["chat"] = Choice(model="claude-chat")
+    directory.profile.choices["subtask"] = Choice(model="claude-worker")
+    calls = []
+
+    class Thinking(Client):
+        async def call(self, payload, call_context=None):
+            calls.append((payload["model"], payload["max_tokens"], call_context))
+            reply = await super().call(payload, call_context)
+            reply.usage["output_tokens"] += 600
+            if payload["max_tokens"] < 640:
+                reply.stop_reason = "max_tokens"
+            return reply
+
+    lead = tools(w, client=Router(directory, Thinking({"decision": "advice", "reason": "Check the size."})))
+    text, error = await lead.ask_nous(**REQUEST, fault=True)
+    assert not error and "Check the size." in text, text
+    [(model, maximum, context)] = calls
+    assert model == directory.selected("chat") == "claude-chat"
+    assert maximum == 4000 and context.job == "goal_help" and context.effort == "low"
+    assert context.goal_root == w.root.id and (await needs(w))[0].tokens == 1540
+    directory.profile.choices["goal_help"] = Choice(model="claude-other", effort="medium")
+    assert directory.selected("goal_help") == "claude-other"
+
+
+async def test_refusal_cannot_be_reworded(runner_env, tmp_path):  # noqa: F811
+    req = {**REQUEST, "tool": MAKE, "target": TARGET}
+    w = await allowed(runner_env, tmp_path, MAKE, steps=([use("ask_nous", **req)], [ASK]))
+    await turn(w, client=Client())
+    [proposal] = await proposals(w)
+    await w.cont.decide_proposal(proposal.id, approve=False, actor="owner")
+    lead = tools(w, arrival_n=2)
+    lead.ask_owner = AsyncMock()
+    text, _ = await lead.ask_nous(**{**req, "step": "Try again", "need": "Upload", "fault": True})
+    assert "declined" in text
+    lead.ask_owner.assert_not_awaited()
+
+
+async def test_standing_destination_allows_a_later_version_but_not_a_duplicate(
+    runner_env, tmp_path, monkeypatch,  # noqa: F811
+):  # noqa: F811
+    from test_goal_teams_assign import finish
+
+    req = {**REQUEST, "tool": MAKE, "target": TARGET}
+    w = await allowed(runner_env, tmp_path, MAKE, steps=([use("ask_nous", **req)], [ASK]))
+    await turn(w, client=Client())
+    [proposal] = await proposals(w)
+    await w.cont.decide_proposal(proposal.id, approve=True, actor="owner", standing=True)
+    lead = tools(w, arrival_n=2)
+    lead.ask_owner = AsyncMock()
+    monkeypatch.setattr(helpdesk, "consult", AsyncMock(return_value=("help", "Ready")))
+    await lead.ask_nous(**req)
+    assert len(await runs(w)) == 1
+    await finish(w, (await runs(w))[0])
+    text, error = await lead.ask_nous(**{**req, "step": "Second version"})
+    assert not error and len(await runs(w)) == 2, text
+    lead.ask_owner.assert_not_awaited()
+
+
+async def test_unrelated_read_and_existing_owner_grant_keep_working(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_tools import FIND
+
+    req = {**REQUEST, "tool": MAKE, "target": TARGET}
+    w = await allowed(runner_env, tmp_path, MAKE, FIND, steps=([use("ask_nous", **req)], [ASK]))
+    await turn(w, client=Client())
+    [proposal] = await proposals(w)
+    await w.cont.decide_proposal(proposal.id, approve=True, actor="owner", standing=True)
+    ctx = SimpleNamespace(root_intention_id=w.root.id, team_task=None)
+    assert (await w.store.get(w.goal.id)).targets
+    await helpdesk.check_service(w.db, w.env.settings, ctx, FIND, {"url": "another.example.org"})
+    await helpdesk.check_service(w.db, w.env.settings, ctx, FIND, {"action": "payment"})
+    with pytest.raises(GoalRefused):
+        await helpdesk.check_service(w.db, w.env.settings, ctx, MAKE, {"url": "another.example.org"})
+    with pytest.raises(GoalRefused):
+        await helpdesk.check_service(w.db, w.env.settings, ctx, FIND, {"action": "deploy", "site": "other.example.org"})
+
+
+async def test_two_different_open_cards_survive_the_first_approval(runner_env, tmp_path):  # noqa: F811
+    steps = [
+        [use("ask_nous", **REQUEST, tool=MAKE, target={**TARGET, "where": site})]
+        for site in ("first.example.org", "second.example.org")
+    ]
+    w = await allowed(runner_env, tmp_path, MAKE, steps=(*steps, [ASK]))
+    await turn(w, client=Client())
+    cards = await proposals(w)
+    assert len(cards) == 2
+    for card in cards:
+        result = await w.cont.decide_proposal(card.id, approve=True, actor="owner", standing=True)
+        assert result.state == "executed", result
+    assert len((await w.store.get(w.goal.id)).targets) == len(await runs(w)) == 2

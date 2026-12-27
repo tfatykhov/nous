@@ -15,11 +15,11 @@ from sqlalchemy import func, select
 from nous.api.tool_classes import MCP_TOOL_PREFIX, mcp_tool_identity
 from nous.cognitive.ledger_store import redact_output, secret_matches
 from nous.goals import server_work, spend
-from nous.goals.store import GoalRefused
-from nous.storage.models import GoalNeed, TeamMessage, TeamTask
+from nous.goals.store import GoalRefused, GoalStore
+from nous.storage.models import GoalNeed, Subtask, TeamMessage, TeamTask
 
 LIMIT = 3
-RESERVE = 12000
+RESERVE = 24000  # two requests with up to 6k context tokens, schema and 4k output apiece
 QUESTION = "ask_nous"
 INSTRUCTIONS = (
     "When a step cannot proceed, try one other permitted way, then ask_nous with the same step and need. "
@@ -50,9 +50,10 @@ class Target(BaseModel):
         formats = {
             "send": r"[^@\s,;<>]+@[\w.-]+\.[a-zA-Z]{2,}|[0-9]{1,20}",
             "merge": r"[\w.-]+/[\w.-]+",
-            "publish": r"(?:https://)?[\w.-]+(?:/[\w./-]+)?",
+            "publish": r"(?:https://)?[\w.-]+(?:/[\w./-]*)?",
         }
-        if not re.fullmatch(formats[self.action], self.where) or any(w in self.where for w in ("..", "*", "?")):
+        if (not self.where.isascii() or not re.fullmatch(formats[self.action], self.where)
+                or any(w in self.where for w in ("..", "*", "?"))):
             raise ValueError("Give one exact site, repository or address.")
         return self
 
@@ -83,11 +84,10 @@ class Request(BaseModel):
 
     def fingerprint(self):
         subject = (
-            self.step.casefold(),
-            self.tool or self.need.casefold(),
+            self.tool,
             self.server,
-            self.target.line() if self.target else "",
-            self.fault,
+            (self.target.action, normalized(self.target.action, self.target.where)) if self.target else None,
+            () if self.tool or self.target else (self.step.casefold(), self.need.casefold(), self.fault),
         )
         return hashlib.sha256(json.dumps(subject).encode()).hexdigest()
 
@@ -113,11 +113,9 @@ def route(request, goal, usable):
     """Return the cause group, and the route that code can establish before a consultation."""
     if requires_exact_approval(request.tool, {}):
         return 4, "Use propose_action for this exact purchase or trade. Never rely on a destination approval."
-    if request.fault:
-        return 3, "consult"
     if request.tool == "dag_create":
         return 1, "Plan the workflow as task_assign steps. Use after for dependencies and artifacts for outputs."
-    if request.target and request.target.model_dump() not in (goal.targets or []):
+    if request.target and not covered(request.target, goal.targets):
         return 4, "owner"
     if request.server and not server_work.current(goal):
         return 2, "server"
@@ -125,6 +123,8 @@ def route(request, goal, usable):
         return 2, "sandbox"
     if (request.tool.startswith(MCP_TOOL_PREFIX) or request.tool == "browser_task") and request.tool not in usable:
         return 2, "service"
+    if request.fault:
+        return 3, "consult"
     if request.server and request.tool in ("", "bash") and not request.target:
         return 1, server_work.GUIDE
     if request.tool in ("web_search", "web_fetch", "box_run", "box_keep") and not request.server and not request.target:
@@ -180,14 +180,14 @@ async def consult(tools, item, goal, request, usable):
         "goal": [goal.title, goal.objective[:1200], goal.done_when[:600]],
         "request": request.model_dump(),
         "owner_notes": notes,
-        "tools": {name: catalog[name][:100] for name in sorted(catalog)},
+        "lessons": [redact_output(lesson.lesson)[:350] for lesson in lessons],
+        "allowed": [g.tool for g in await tools._store.tool_grants(goal.id, include_standing=True)],
         "services": {
             k: ("allowed" if k in usable else "connected" if mcp_tool_identity(k) else "unavailable")
             for k in catalog
             if k.startswith(MCP_TOOL_PREFIX)
         },
-        "lessons": [redact_output(lesson.lesson)[:350] for lesson in lessons],
-        "allowed": [g.tool for g in await tools._store.tool_grants(goal.id, include_standing=True)],
+        "tools": {name: catalog[name][:100] for name in sorted(catalog)},
     }
     usage = {}
     try:
@@ -200,10 +200,10 @@ async def consult(tools, item, goal, request, usable):
                 "guide_goal",
                 "Give a decision about this step only.",
                 ADVICE,
-                purpose="subtask",
-                max_tokens=350,
+                purpose="goal_help",
+                max_tokens=4000,
                 usage_out=usage,
-                max_requests=1,
+                max_requests=2,
                 goal_root=tools._ref.root_id,
                 log_failure=False,
             ),
@@ -261,9 +261,19 @@ async def ask(tools, values):
         )
         group, path = route(request, goal, usable)
         if old:
-            if old.state in ("held", "fault", "refused") and path.startswith("Use task_assign"):
-                return path, False
-            return old.answer or "Already checking this step. Work on independent steps.", False
+            retry = (old.session_id != row.id and old.state in ("fault", "consulting", "checking")
+                     and not old.asked)
+            if old.state == "started" and path == "consult":
+                status = await s.scalar(select(Subtask.status).join(TeamTask, TeamTask.run_id == Subtask.id)
+                                        .where(TeamTask.help_id == old.id))
+                retry = status in ("completed", "failed", "cancelled")
+            if not retry:
+                if old.state in ("held", "fault", "refused") and path.startswith("Use task_assign"):
+                    return path, False
+                return old.answer or "Already checking this step. Work on independent steps.", False
+            # Preserve the previous run, its cost and the owner's decision. Only the active fingerprint is unique.
+            old.fingerprint = f"prior:{old.id}"
+            await s.flush()
         consulting = path == "consult"
         if consulting:
             count = await s.scalar(select(func.count()).where(GoalNeed.session_id == row.id, GoalNeed.consulted))
@@ -337,7 +347,7 @@ def changes(request, goal, usable):
         if identity is None:
             raise GoalRefused("The service is disconnected. Try an available alternative.")
         result["service"] = identity_token(identity)
-    if request.target and request.target.model_dump() not in (goal.targets or []):
+    if request.target and not covered(request.target, goal.targets):
         result["target"] = request.target.model_dump()
     return result
 
@@ -366,7 +376,7 @@ async def offer(tools, item, request, goal, path):
             item,
             "held",
             None,
-            "Use propose_action for one exact action. For a tool fault, describe the fault and offer a working alternative.",
+            "Use propose_action for one exact action. For a tool fault, describe the fault and offer an alternative.",
         ), False
     lines = [request.need, "Tool " + request.tool if request.tool else "Server work."]
     if grants.get("server"):
@@ -386,22 +396,23 @@ async def offer(tools, item, request, goal, path):
         )
     if grants.get("sandbox"):
         lines.append("Use the sandbox without the home network or internet.")
+    scope = "for this helper only, or for this goal if chosen" if grants.get("target") else "for this goal"
     if grants.get("browser"):
-        lines.append("Allow the browser for this goal.")
+        lines.append(f"Allow the browser {scope}.")
     if grants.get("service"):
-        lines.append(f"Allow {request.tool} for this goal on {mcp_tool_identity(request.tool).server_name}.")
+        lines.append(f"Allow {request.tool} {scope} on {mcp_tool_identity(request.tool).server_name}.")
     if grants.get("target"):
         lines.append(
             request.target.line() + ". Choose once or for this goal for this destination. "
             "Programs and tools without a visible destination follow this by instruction."
         )
+    lines.append("Purchases and trades need separate approval. Browsers and programs follow this by instruction.")
     args = {
         "help": str(item.id),
         "title": request.step,
         "scope": grants,
         "description": " ".join(lines),
         "generation": (server_work.current(goal) or {}).get("generation"),
-        "revision": goal.updated_at.isoformat(),
     }
     try:
         proposal = await tools.ask_owner(args, request.why)
@@ -473,7 +484,6 @@ async def authorized_start(tools, args):
             or goal.pending_request
             or goal.state != "active"
             or goal.deadline_at <= now
-            or goal.updated_at.isoformat() != args["revision"]
             or (server_work.current(goal) or {}).get("generation") != args["generation"]
             or changes(request, goal, usable) != grant
         ):
@@ -498,9 +508,13 @@ async def authorized_start(tools, args):
                 or await tools._store._active_grant(s, goal.id, name)
             ):
                 return "Check this service on the goal page. Nothing started.", False
-            await tools._store._grant_room(s, goal.id)
-            identity = mcp_tool_identity(name) if grant.get("service") else None
-            tools._store._add_grant(s, goal.id, name, identity, proof="owner")
+            if grant.get("target") and not item.standing:
+                # Never expose a one-use grant under the root. Identity is checked on load and again at dispatch.
+                item.spec = {**item.spec, "once": grant.get("service") or "browser"}
+            else:
+                await tools._store._grant_room(s, goal.id)
+                identity = mcp_tool_identity(name) if grant.get("service") else None
+                tools._store._add_grant(s, goal.id, name, identity, proof="goal_help")
         if item.standing:
             if len(goal.targets or []) >= 12:
                 return "The destination list is full. Nothing started.", False
@@ -530,6 +544,8 @@ async def launch(tools, item, request, goal):
         artifacts=request.artifacts,
     )
     if request.target:
+        if not item.asked and not covered(request.target, goal.targets):
+            return await record(tools, item, "held", None, "Check the destination approval."), True
         args["brief"] += " Only this destination is approved. " + request.target.line() + "."
     if request.server:
         args["type"] = "Server"
@@ -537,7 +553,9 @@ async def launch(tools, item, request, goal):
         args["tools"] = [request.tool, "write_file"] if service else [request.tool]
     tools.help_key = f"help:{item.id}"
     try:
-        asked = await tools._asked(args, helper_service=service if request.server else "")
+        asked = await tools._asked(
+            args, helper_service=service if request.server else "", once=item.spec.get("once"),
+        )
         if isinstance(asked, str):
             return await record(tools, item, "held", None, asked), True
         answer, failed = await tools._answered(tools._assigned(replace(asked, help_id=item.id)))
@@ -569,9 +587,29 @@ async def started(s, task):
 def requires_exact_approval(name, arguments):
     words = [name.split("__")[-1], *(str(arguments.get(key, "")) for key in ("action", "operation", "method"))]
     return any(
-        re.search(r"(?:^|[_ .-])(?:buy|sell|trade|place[_ .-]order|purchase|checkout|pay)(?:$|[_ .-])", word.casefold())
+        re.search(r"(?:^|[\W_])(?:buy|sell|trade|purchase|checkout|pay|payments?|order|book|subscribe|transfer|swap)"
+                  r"(?:$|[\W_])", word.casefold())
         for word in words
     )
+
+
+def normalized(action, value):
+    if action == "publish":
+        host, _, path = value.removeprefix("https://").partition("/")
+        return (host.lower(), path.rstrip("/"))
+    return value
+
+
+def covered(target, allowed):
+    return any(t["action"] == target.action and normalized(target.action, t["where"])
+               == normalized(target.action, target.where) for t in allowed or [])
+
+
+def actions(name, arguments):
+    text = " ".join([name.split("__")[-1], *(str(arguments.get(k, "")) for k in ("action", "operation", "method"))])
+    words = set(re.split(r"[\W_]+", text.casefold()))
+    return {action for action, verbs in (("publish", {"publish", "deploy"}), ("merge", {"merge"}),
+                                         ("send", {"send", "post", "deliver"})) if words & verbs}
 
 
 def destinations(arguments):
@@ -580,6 +618,10 @@ def destinations(arguments):
         for action, fields in DESTINATIONS.items():
             if key.casefold() in fields:
                 for recipient in value if isinstance(value, list) else [value]:
+                    if action == "merge" and key.casefold() in ("repo", "repository") and "owner" in arguments:
+                        owner = arguments["owner"]
+                        valid = isinstance(owner, str) and isinstance(recipient, str)
+                        recipient = f"{owner}/{recipient}" if valid else None
                     yield action, str(recipient) if type(recipient) in (str, int) else None
                 break
         else:
@@ -590,14 +632,14 @@ def destinations(arguments):
 
 def check_targets(approved, arguments, *, exact=False):
     for action, where in destinations(arguments):
-        matches = [target["where"] for target in approved if target["action"] == action]
-        if (matches or exact) and where not in matches:
+        matches = [normalized(action, target["where"]) for target in approved if target["action"] == action]
+        if (matches or exact) and (not where or not where.isascii() or normalized(action, where) not in matches):
             raise GoalRefused("Use only the approved destination.")
 
 
 async def check_service(db, settings, ctx, name, args):
     from nous.goals.grants import connected_tokens, identity_token
-    from nous.storage.models import Goal, GoalSession, Subtask
+    from nous.storage.models import Goal, GoalSession
 
     async with db.session() as s:
         goal = await s.scalar(
@@ -619,11 +661,27 @@ async def check_service(db, settings, ctx, name, args):
         ):
             raise GoalRefused("This task changed.")
         targets = goal.targets or []
-        if requires_exact_approval(name, args):
+        store = GoalStore(db, settings.agent_id, settings)
+        explicit = await store._active_grant(s, goal.id, name)
+        if requires_exact_approval(name, args) and (not explicit or explicit.granted_by == "goal_help"):
             raise GoalRefused("Propose the exact purchase or trade for owner approval.")
+        if targets:
+            applies = actions(name, args)
+            named = await s.scalars(select(GoalNeed.spec).where(
+                GoalNeed.agent_id == settings.agent_id, GoalNeed.goal_id == goal.id, GoalNeed.standing,
+                GoalNeed.spec["tool"].astext == name,
+            ))
+            applies.update(spec["target"]["action"] for spec in named if spec.get("target"))
+            targets = [t for t in targets if t["action"] in applies]
         if not task or not task.help_id:
-            if targets:
-                check_targets(targets, args)
+            if task and name.startswith(MCP_TOOL_PREFIX):
+                allowed = await connected_tokens(s, settings.agent_id, goal.id, [name], settings)
+                identity = mcp_tool_identity(name)
+                if not identity or not allowed or allowed.get(name) != identity_token(identity):
+                    raise GoalRefused("This service is no longer approved.")
+            if task and name == "browser_task" and not explicit:
+                raise GoalRefused("This browser is not approved for the goal.")
+            check_targets(targets, args)
             return
         item = await s.get(GoalNeed, task.help_id, with_for_update=True)
         run = await s.get(Subtask, task.run_id)
@@ -643,12 +701,14 @@ async def check_service(db, settings, ctx, name, args):
             raise GoalRefused("Check the helper's current approval.")
         if name.startswith(MCP_TOOL_PREFIX):
             identity = mcp_tool_identity(name)
-            tokens = await connected_tokens(s, settings.agent_id, goal.id, [name], settings)
+            tokens = await connected_tokens(s, settings.agent_id, goal.id, [name], settings, task=task)
             if not identity or not tokens or tokens.get(name) != identity_token(identity):
                 raise GoalRefused("This service is no longer approved.")
+        if name == "browser_task" and not explicit and item.spec.get("once") != "browser":
+            raise GoalRefused("This browser is no longer approved.")
         raw = item.spec.get("target")
         check_targets([raw] if raw else targets, args, exact=bool(raw))
-        if raw and raw not in targets:
+        if raw and (item.spec.get("once") or not covered(Target.model_validate(raw), goal.targets)):
             if not item.asked or item.standing or item.used_at:
                 raise GoalRefused("This destination has no remaining approval.")
             item.used_at = await s.scalar(select(func.clock_timestamp()))

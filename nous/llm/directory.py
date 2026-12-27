@@ -67,7 +67,7 @@ class Directory:
         self.limits = {
             job: getattr(settings, field) / (1000 if job == "critic" else 1) for job, field in LIMITS.items()
         }
-        self.limits.update(brief_judge=30, outside_judge=60)
+        self.limits.update(brief_judge=30, outside_judge=60, goal_help=40)
         self.revision = 0
         self.invalid = False
         self.start_retention = None

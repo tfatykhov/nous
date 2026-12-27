@@ -99,7 +99,24 @@ def required(settings, team: bool, lead: str | None = None) -> list[str]:
         ]
     else:
         models = [settings.background_model, override(settings, "continuation", settings.background_model)]
-    return sorted({provider_name(m) for m in models if m})
+    jobs = {"file_analysis": getattr(settings, "file_analysis_model", None)}
+    if team:
+        jobs["goal_help"] = settings.model
+        if getattr(settings, "brief_check_mode", None) == "check":
+            jobs["brief_judge"] = settings.brief_check_model
+        if getattr(settings, "goal_review_enabled", False):
+            from nous.goals import review
+
+            choice = settings.goal_review_model
+            jobs["goal_review"] = review.SMALL_MODEL if choice == "auto" else choice
+    if getattr(settings, "action_gating_enabled", False):
+        jobs["action_gate"] = settings.action_gating_model
+    if getattr(settings, "a2ui_compose_enabled", False):
+        jobs["a2ui_compose"] = settings.a2ui_compose_model
+    if getattr(settings, "browser_task_enabled", False):
+        models.append(settings.browser_task_model)
+    models.extend(override(settings, job, default) for job, default in jobs.items())
+    return sorted({provider_name(m) for m in models if m and m != "auto"})
 
 
 def companies(settings):

@@ -12,7 +12,7 @@ from nous.llm import chat, provider_log
 from nous.llm.capabilities import claude_effort, native_loading, portable
 from nous.llm.jobs import JOBS, LOOPS
 from nous.llm.openai_compat import ContextFull, OpenAICompatible, ProviderError, Unsupported
-from nous.observability.model_calls import CallContext, current_fallback
+from nous.observability.model_calls import CallContext, current_fallback, scoped_call
 
 
 def _with_effort(payload, choice):
@@ -164,7 +164,7 @@ class Router:
             raise ProviderError("Choose a company approved for this goal's private memories.")
 
     def stream(self, payload, *, call_context=None):
-        ctx = call_context or current_fallback() or CallContext()
+        ctx = scoped_call(call_context or current_fallback() or CallContext())
         if ctx.job in LOOPS and self.directory.revision:
             return self._stream_turn(payload, ctx)
         self._require_claude(payload)
@@ -260,7 +260,7 @@ class Router:
                     raise
 
     async def call_streaming_aggregated(self, payload, *, call_context=None):
-        ctx = call_context or current_fallback() or CallContext()
+        ctx = scoped_call(call_context or current_fallback() or CallContext())
         if ctx.job in LOOPS and self.directory.revision:
             return await self._turn(payload, ctx, "aggregated")
         self._require_claude(payload)
@@ -268,7 +268,7 @@ class Router:
         return await self.claude.call_streaming_aggregated(payload, call_context=call_context)
 
     async def call(self, payload, *, call_context=None):
-        ctx = call_context or current_fallback() or CallContext()
+        ctx = scoped_call(call_context or current_fallback() or CallContext())
         if ctx.job in LOOPS and self.directory.revision:
             return await self._turn(payload, ctx, "call")
         if not self.routes(ctx.job):
@@ -283,6 +283,7 @@ class Router:
     async def route(self, payload, ctx, *, structured=None, has_room=None):
         """One deadline and one fallback across the whole job, including format negotiation."""
         d = self.directory
+        ctx = scoped_call(ctx)
         job = ctx.job
         choice = d.profile.effort_for(job)
         if choice:

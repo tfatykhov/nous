@@ -41,7 +41,7 @@
         {t.action === 'send' ? 'Send to' : t.action === 'merge' ? 'Merge into' : 'Publish to'} {t.where}
       </label>
     {/each}
-    <p>Programs and tools that hide the destination follow these limits by instruction. Purchases and trades still need your approval each time.</p>
+    <p>Purchases and trades need separate approval. Browsers, programs and tools with hidden destinations follow these limits by instruction.</p>
   </fieldset>
 {/if}
 

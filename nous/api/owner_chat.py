@@ -509,6 +509,7 @@ class OwnerChat:
             .where(
                 self._mine,
                 ChatMessage.role.in_(("user", "assistant")),
+                ChatMessage.origin != "background",
                 ChatMessage.id > func.coalesce(last_new, 0),
                 or_(
                     ChatMessage.id.in_(list(self._turns)),
@@ -866,7 +867,7 @@ class OwnerChat:
                         return
                     last = await s.execute(
                         select(ChatMessage.role)
-                        .where(self._mine, ChatMessage.status != "deleted")
+                        .where(self._mine, ChatMessage.status != "deleted", ChatMessage.origin != "background")
                         .order_by(ChatMessage.id.desc())
                         .limit(1)
                     )

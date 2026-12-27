@@ -842,8 +842,12 @@ class ToolDispatcher:
                 self.check_service and ctx.root_intention_id and ctx.kind != "approved_action"
                 and (name.startswith(MCP_TOOL_PREFIX) or name in {"browser_task", "send_email", "send_file"})
             ):
+                from nous.goals.store import GoalRefused
+
                 try:
                     await self.check_service(ctx, name, args)
+                except GoalRefused as exc:
+                    return str(exc), True
                 except Exception:
                     return "Check the approved service and destination before trying again.", True
             if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:
@@ -1042,7 +1046,10 @@ class ToolDispatcher:
             result = None
             try:
                 self._card_progress(ctx, name)
-                result = await handler(**args)  # P0-6: **kwargs unpacking
+                from nous.observability.model_calls import goal_scope
+
+                async with goal_scope(ctx.root_intention_id):
+                    result = await handler(**args)  # P0-6: **kwargs unpacking
             finally:
                 _outcome_var.reset(token)
                 if outcome is not None and outcome.watch is not None:

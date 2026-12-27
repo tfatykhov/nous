@@ -1468,7 +1468,10 @@ class ContinuationRunner:
         # The arrival's state lives here, not in _turn, so that every failure below charges what the turn spent.
         state = ArrivalState()
         try:
-            return await self._decide(claim, state)
+            from nous.observability.model_calls import goal_scope
+
+            async with goal_scope(root_id):
+                return await self._decide(claim, state)
         except asyncio.CancelledError:
             if cancel_requested():
                 # A stop or a cancel: free the claim so the result is not stuck for a lease, without charging an

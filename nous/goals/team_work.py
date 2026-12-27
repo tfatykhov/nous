@@ -948,7 +948,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
                     missing = tuple(name for name in access["needed"] if name not in available)
             if net == "off" and (task.relay or any("-svc__" in name for name in task.tools)):
                 raise team_task.TeamTaskError(sandbox.OFFLINE)
-            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
+            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings, task=task)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])
                 for item in task.inputs

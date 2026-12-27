@@ -344,3 +344,48 @@ async def test_draft_defaults_and_rechecks_model_companies(db, released, tmp_pat
                 chat_choices={"team": True, "sandbox": False, "internet": "off"},
                 server=server.Request(memories=True, companies=[company], cents=0),
             )
+
+
+@pytest.mark.postgres_only
+async def test_helper_companies_are_named_and_brief_check_inherits_the_goal(
+    runner_env, tmp_path, released, monkeypatch,  # noqa: F811
+):  # noqa: F811
+    from unittest.mock import AsyncMock
+
+    from test_goal_teams_assign import Client
+
+    from nous.judge import brief_judge
+    from nous.llm.directory import Directory
+    from nous.llm.jobs import Choice
+    from nous.llm.router import Router
+    from nous.observability.model_calls import CallContext, goal_scope, scoped_call
+
+    w = await allowed(runner_env, tmp_path)
+    settings = w.env.settings
+    directory = Directory(settings, w.db)
+    directory.revision, directory.claude = 1, True
+    settings._model_providers = directory
+    settings._goal_review_enabled = True
+    mapping = {"brief_judge": "Proof", "file_analysis": "Reading", "goal_help": "Main", "goal_review": "Review"}
+    original = server.override
+    monkeypatch.setattr(server, "override", lambda s, job, default: mapping[job] + "/small" if job in mapping
+                        else original(s, job, default))
+    monkeypatch.setenv("NOUS_READER_DB_PASSWORD", "test-reader")
+    companies = server.required(settings, True)
+    assert set(mapping.values()).issubset(companies)
+    with pytest.raises(ValueError, match="Proof"):
+        server.approved(server.Request(memories=True, cents=0, companies=[v for v in companies if v != "Proof"]),
+                        settings, team=True)
+    server.approved(server.Request(memories=True, cents=0, companies=companies), settings, team=True)
+    directory.profile.choices["brief_judge"] = Choice(model="claude-check")
+    client = Client()
+    router = Router(directory, client)
+    router.goal_model_allowed = AsyncMock(return_value=False)
+    payload = brief_judge.BriefPayload("Build", "Checked", "Editor", "List", "Ready", "Inspect the output")
+    async with goal_scope(w.root.id):
+        refused = await brief_judge.check_brief(router, "claude-check", payload)
+        assert refused.result == "unavailable" and not client.payloads
+        router.goal_model_allowed.assert_awaited_with(w.root.id, "claude-check")
+        router.goal_model_allowed.return_value = True
+        assert (await brief_judge.check_brief(router, "claude-check", payload)).result == "clean"
+    assert scoped_call(CallContext()).goal_root is None

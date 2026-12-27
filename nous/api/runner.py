@@ -121,6 +121,7 @@ from nous.observability.model_calls import (
     analyze_sections,
     context_kwargs,
     current_fallback,
+    goal_scope,
     model_call_context,
     payload_preamble,
     system_sections,
@@ -2619,7 +2620,7 @@ class AgentRunner:
         # internal awaits while a fresh run_turn coroutine has interleaved
         # and is mid-turn — the new turn would be orphaned. The lock is
         # released automatically on every exit path (return, raise).
-        async with self._get_session_lock(session_id):
+        async with self._get_session_lock(session_id), goal_scope(_ctx.root_intention_id):
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: the turn row's start
             conversation = await self._get_or_create_conversation(session_id)
 

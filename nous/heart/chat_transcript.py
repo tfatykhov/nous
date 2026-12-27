@@ -174,6 +174,7 @@ class ChatTranscript:
         last = (
             select(ChatMessage.session_id, func.max(ChatMessage.updated_at).label("at"))
             .where(
+                ChatMessage.origin != "background",
                 ChatMessage.agent_id == self._agent_id,
                 ChatMessage.role.in_(("user", "assistant")),
                 ChatMessage.status != "deleted",

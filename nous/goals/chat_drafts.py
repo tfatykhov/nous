@@ -135,7 +135,8 @@ def summary(goal):
     if offer.get("targets"):
         lines.append("Start leaves these off. Start and allow also approves the following for the whole goal.")
         lines.extend(Target(**t).line() for t in offer["targets"])
-        lines.append("Programs and tools without a visible destination follow these limits by instruction.")
+        lines.append("Purchases and trades need separate approval. Browsers, programs and tools with hidden "
+                     "destinations follow these limits by instruction.")
     return "\n".join(lines)
 
 

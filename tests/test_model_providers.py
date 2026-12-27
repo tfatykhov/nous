@@ -1010,7 +1010,7 @@ async def test_effort_save_reload_clear_and_log(db):
         "background_check",
         "dag_summary",
     }
-    assert len(jobs) == 46
+    assert len(jobs) == 47
 
 
 async def test_effort_validation():

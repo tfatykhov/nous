@@ -427,8 +427,13 @@ class GoalChain:
 
             tools._deadline = time.monotonic() + float(self._settings.tool_timeout)
             tools._client = self._api_client
-            return await authorized_start(tools, arguments)
-        return await tools.start_asked(arguments)
+            tools.grant_view = self._tool_grants
+        from nous.observability.model_calls import goal_scope
+
+        async with goal_scope(root_id):
+            if "help" in arguments:
+                return await authorized_start(tools, arguments)
+            return await tools.start_asked(arguments)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

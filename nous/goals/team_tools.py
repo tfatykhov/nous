@@ -1059,7 +1059,9 @@ class TeamTools:
             return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
-    async def _asked(self, kwargs: dict[str, Any], *, helper_service: str = "") -> Asked | str:
+    async def _asked(
+        self, kwargs: dict[str, Any], *, helper_service: str = "", once: str | None = None,
+    ) -> Asked | str:
         """The call checked, or the answer to it when it is a replay of this step. The checks of the call itself come
         first, as a refused call takes no key; then the replay; then the rules of the model, which the owner may have
         changed since the call was first made."""
@@ -1109,8 +1111,9 @@ class TeamTools:
             tools = server_work.TOOLS
         elif rest or not connected:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
-            await self._tools_allowed(tools)
-        tokens = await self._connected(connected, () if helper_service else tools) if connected else {}
+            if once != "browser" or tools != (BROWSER_TOOL,):
+                await self._tools_allowed(tools)
+        tokens = await self._connected(connected, () if helper_service else tools, once=once) if connected else {}
         # Every member reads skills, whatever its list (a saved type's too); its class reads nothing private.
         tools = tuple(sorted({*tools, *connected, READ_SKILL}))
         relay = None
@@ -1300,7 +1303,9 @@ class TeamTools:
         }
         return next(f"{label} {k}" for k in range(1, len(busy) + 2) if _seat(f"{label} {k}") not in busy)
 
-    async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
+    async def _connected(
+        self, names: Sequence[str], tools: tuple[str, ...], *, once: str | None = None,
+    ) -> dict[str, str]:
         """Which server each of ``names``, tools of a connected service, is. Raises unless the owner allowed each to the
         goal and it can be used now, they are of one server, and nothing but ``CONNECTED_WITH`` stands beside them."""
         from nous.goals.grants import identity_token
@@ -1317,6 +1322,15 @@ class TeamTools:
                 f"{', '.join(beside)}. Give that, and the web, to another member"
             )
         granted, usable = await self._granted()
+        if once and len(names) == 1:
+            from nous.goals.grants import offered_now
+
+            identity = mcp_tool_identity(names[0])
+            if (not self._settings.goal_tool_grants_enabled or not identity
+                    or identity_token(identity) != once or not offered_now(names[0], lifted=True)):
+                raise _Refused("The approved service changed or is unavailable")
+            granted[names[0]] = identity
+            usable.append(names[0])
         tokens, servers = {}, set()
         for name in names:
             identity = granted.get(name)
@@ -2190,7 +2204,12 @@ class TeamTools:
                 if asked.out:  # before the commit: cut off in it, the turn is marked
                     self._outside.set()
                 try:
-                    await s.commit()
+                    view = getattr(self, "grant_view", None)
+                    if task.help_id and view:
+                        async with view.publishing(s, root_id):
+                            await s.commit()
+                    else:
+                        await s.commit()
                 finally:  # and the mark of a turn that began meanwhile (GoalChain.start_task)
                     if asked.out:
                         self._outside.set()
