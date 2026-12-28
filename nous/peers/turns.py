@@ -118,7 +118,7 @@ class Turns:
         try:
             if (
                 _ctx.review
-                or _ctx.suggested_step
+                or (_ctx.suggested_step and action not in {"read", "recall"})
                 or _ctx.team_task is not None
                 or _ctx.authority != "owner"
                 or not (_ctx.chat_delivery or _ctx.kind in {"subtask", "background", "heartbeat", "heartbeat_check"})

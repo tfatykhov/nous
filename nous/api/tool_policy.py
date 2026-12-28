@@ -2419,6 +2419,8 @@ def suggested_step_violation(
         and tool_input.get("step_id") is None
     ):
         return None
+    if tool_name == "message_nous" and tool_input.get("action") in ("read", "recall"):  # shows what already came in
+        return None
     # What it starts is stamped internal_only: tools.py, _origin_args and heartbeat_check_create.
     if tool_name == "heartbeat_check_create" or (stamps and tool_name in _STAMPED_SPAWN_TOOLS):
         return None
