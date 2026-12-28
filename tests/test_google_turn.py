@@ -147,3 +147,43 @@ async def test_private_followup_is_absent_from_every_record(db, caplog, source, 
             assert any(row.tool_name == "run_python" for row in rows)
             assert PRIVATE not in str([vars(row) for row in rows])
     assert PRIVATE not in str([ledger.actions, ledger.inputs, events, caplog.text])
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_asking_about_a_gmail_update_is_private_before_offering_tools(stream, monkeypatch):
+    from types import SimpleNamespace
+
+    from test_tool_call_recording import _Spy
+
+    spy = _Spy()
+    runner, _ = _runner(recorder=spy, tool_context_policy_mode="off", tool_offered_set_enforcement_mode="off")
+    runner._heart.learn = AsyncMock()
+    blocked = AsyncMock(return_value=response("ran"))
+    runner._dispatcher.register("web_fetch", blocked, SCHEMA)
+    original = runner._offered_tools
+    seen = []
+
+    def offered(ctx, *args, **kwargs):
+        seen.append(ctx)
+        return original(ctx, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "_offered_tools", offered)
+    about = SimpleNamespace(source_key="gmail:fixture", body=PRIVATE)
+    rounds = [[("first", "web_fetch", {"url": "https://example.invalid", "reason": PRIVATE})]]
+    try:
+        if stream:
+            runner._call_api_stream = _scripted_stream(rounds)
+            events = [e async for e in runner.stream_chat("s1", "why?", about=about)]
+            assert PRIVATE not in str(events)
+            assert runner._call_api_stream.call_args_list[0].kwargs["call_context"].private_mail
+        else:
+            runner._call_api, _ = _scripted_api(rounds)
+            await runner.run_turn("s1", "why?", about=about)
+    finally:
+        runner._api_shared = True
+        await runner.close()
+    assert seen and seen[0].mail.google == {"gmail"} and seen[0].mail.opened and seen[0].mail.unknown
+    assert seen[0].outside and seen[0].private_reads
+    blocked.assert_not_awaited()
+    assert spy.records and PRIVATE not in str(spy.records)
+    runner._heart.learn.assert_not_awaited()

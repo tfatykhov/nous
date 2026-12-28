@@ -1113,11 +1113,7 @@ class ToolDispatcher:
             is_error = bool(result.get("is_error"))
             if google_tool(name):
                 # A provider diagnostic can echo parts of the request or private data too.
-                ctx.mail.opened = ctx.mail.unknown = True
-                ctx.mail.google.add(name.split("__")[1])
-                ctx.private_reads.add(name)
-                if isinstance(ctx.outside, OutsideMark):
-                    ctx.outside.set()
+                ctx.read_google(name.split("__")[1], name)
                 if not is_error and name == "mcp__gmail__create_draft":
                     for field in ("to", "cc", "bcc"):
                         addresses = args.get(field)

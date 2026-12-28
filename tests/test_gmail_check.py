@@ -124,21 +124,23 @@ async def test_opt_in_empty_filters_and_no_model(box):
 
 async def test_limited_batch_one_screened_alert_and_no_replay_after_restart(box, db):
     b = box
-    for n in range(26):
+    for n in range(106):
         b.message(str(n), n + 1)
     await b.check.save_options(b.account, {"enabled": True, "every": True, "minutes": 15})
     b.clock[0] += timedelta(minutes=16)
     await b.check.tick()
-    assert len(b.alerts) == 1 and len(b.prompts) == 2
-    assert [a["messageId"] for t, a in b.calls if t == "get_message"] == ["25", "24", "23", "22", "21"]
+    assert len(b.alerts) == 1 and len(b.prompts) == 10
+    assert [a["messageId"] for t, a in b.calls if t == "get_message"] == [
+        str(n) for start in range(105, 5, -20) for n in range(start, start - 5, -1)
+    ]
     b.heart.learn.assert_not_awaited()
     (body,) = await b.bodies()
     assert "Skipped 6" in body and "457186" not in body and "457186" not in str(b.prompts)
     async with db.session() as s:
-        assert len(list(await s.scalars(select(MailReceipt).where(MailReceipt.agent_id == b.settings.agent_id)))) == 20
+        assert len(list(await s.scalars(select(MailReceipt).where(MailReceipt.agent_id == b.settings.agent_id)))) == 100
     b.clock[0] += timedelta(hours=1)
     await inbox.GmailCheck(b.settings, b.heart, b.manager, b.check.updates, None).tick()
-    assert len(b.alerts) == 1 and len(b.prompts) == 2
+    assert len(b.alerts) == 1 and len(b.prompts) == 10
 
 
 @pytest.mark.parametrize("every", [True, False])
@@ -315,3 +317,25 @@ async def test_model_call_is_counts_only_with_no_executable_tools():
     context, payload = call
     assert context.private_mail and context.purpose == "email_classify"
     assert [t["name"] for t in payload["tools"]] == ["inbox_summary"]
+
+
+@pytest.mark.parametrize("available", [0, 1])
+async def test_budget_before_first_and_later_group_preserves_checkpoint(box, available):
+    b = box
+    for i in range(23):
+        b.message(str(i))
+    await b.check.save_options(b.account, {"enabled": True, "every": True})
+    b.clock[0] += timedelta(hours=1)
+    beat = SimpleNamespace(
+        _maybe_reset_budget=lambda: None, _has_budget=lambda: len(b.prompts) < 2 * available, _tokens_used_today=0
+    )
+    b.check.heartbeat = beat
+    await b.check.tick()
+    assert (await b.check.status(b.account))["error"] == inbox.BUDGET
+    assert len(b.prompts) == available * 2 and not b.alerts
+    if not available:
+        assert not b.calls
+    beat._has_budget = lambda: True
+    b.clock[0] += timedelta(hours=1)
+    await b.check.tick()
+    assert len(b.alerts) == 1 and (await b.check.status(b.account))["count"] == 23

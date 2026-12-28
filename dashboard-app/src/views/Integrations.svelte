@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { fmtUtc } from '../lib/harness';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { Button } from '../lib/ui/button';
   import { makePollStore } from '../lib/stores/registry';
@@ -949,11 +950,11 @@
                       void setMailCheck(s, { remember: !prefs.remember });
                     }} /> Remember important things from my mail
                   </label>
-                  <p class="hint">Updates arrive between 7 AM and 10 PM in {prefs.zone}. Each check reviews up to 20 new inbox messages.</p>
+                  <p class="hint">Updates arrive between 7 AM and 10 PM in {prefs.zone}. Each check reviews up to 100 new inbox messages.</p>
                 {:else}
                   <p class="hint">Allow search_threads, get_thread and get_message below. Only new inbox mail will be checked.</p>
                 {/if}
-                <p class="hint">{prefs.last ? 'Last check ' + new Date(prefs.last).toLocaleString() : 'No checks yet'}{prefs.count != null ? ' · ' + prefs.count + ' new' : ''}</p>
+                <p class="hint">{prefs.last ? 'Last check ' + fmtUtc(prefs.last) : 'No checks yet'}{prefs.count != null ? ' · ' + prefs.count + ' new' : ''}</p>
               </fieldset>
               {#if prefs.error}<p class="note note-err" role="alert">{prefs.error}</p>{/if}
             {/if}
