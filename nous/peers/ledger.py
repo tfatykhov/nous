@@ -221,7 +221,7 @@ class Ledger:
                     PeerEvent.agent_id == self.agent,
                     PeerEvent.peer_id == peer.id,
                     PeerEvent.target == target.id,
-                    PeerEvent.status == "approval",
+                    (PeerEvent.status == "approval") | ((PeerEvent.status == "waiting") & PeerEvent.seq.is_(None)),
                 )
                 .values(status="cancelled")
             )

@@ -23,6 +23,11 @@ CREDENTIAL = re.compile(
     r"|(?:\d[\s.-]*){8,})",
     re.I,
 )
+# A calendar date is no account number. Only whole dates count, not a part of a longer number.
+DATE = re.compile(
+    r"(?<![\d.-])(?:(?:19|20)\d\d([.-])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])"
+    r"|(?:0?[1-9]|[12]\d|3[01])([.-])(?:0?[1-9]|[12]\d|3[01])\2(?:19|20)?\d\d)(?!\d|[.-]\d)"
+)
 ACK = re.compile(
     r"(?:ok(?:ay)?|noted|received|got it|understood|thank(?:s| you)(?: so much)?|confirmed|you're welcome)"
     r"[\s.!👍]*",
@@ -33,7 +38,7 @@ SENSITIVE = re.compile(r"\b(?:private|health|medical|money|financial|finance|mai
 
 def blocked(text):
     normalized = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) not in {"Cf", "Mn"})
-    return bool(CREDENTIAL.search(text) or CREDENTIAL.search(normalized))
+    return any(CREDENTIAL.search(DATE.sub("(date)", t)) for t in (text, normalized))
 
 
 def tokens(usage):

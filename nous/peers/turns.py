@@ -314,6 +314,18 @@ class Turns:
     async def answer(self, peer, row, text, sensitive=False):
         return await self.propose(peer.id, "answer", text, "Answer", row.topic, {}, target=row.id, sensitive=sensitive)
 
+    async def reply(self, peer, row, text):
+        """The person's own answer. When it cannot go out the question stays open."""
+        try:
+            return await self.answer(peer, row, text)
+        except Refused as exc:
+            async with self.net.locked(peer.id) as (s, _, _):
+                question = await s.get(PeerEvent, (self.net.agent, peer.id, row.id))
+                if not question.body:  # taken back meanwhile
+                    raise
+                question.status = "question"
+            raise Refused(f"{exc} Nothing was sent. To answer later: /answer {row.id.hex} your answer") from exc
+
     async def command(self, parts):
         """Only the admitted phone chat calls this. No proxy, model or forwarded text."""
         if len(parts) == 2 and parts[1] in {"pause", "resume"} and parts[0] == "/between":
@@ -352,12 +364,7 @@ class Turns:
                         raise Refused(decisions.STALE)
                     card = decisions.reserve(root, peer, "withdraw", [row])
             if answer:
-                try:
-                    return await self.answer(peer, row, value)
-                except Refused:  # nothing was sent, so the person can answer again
-                    async with self.net.locked(peer.id) as (s, _, _):
-                        (await s.get(PeerEvent, (self.net.agent, peer.id, row.id))).status = "question"
-                    raise
+                return await self.reply(peer, row, value)
             await decisions.push(self.surfaces, card)
             return "Check the phone card to take this back."
         async with self.net.db.session() as s:

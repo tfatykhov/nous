@@ -210,6 +210,48 @@ async def test_ask_the_person_with_typed_reply_and_checked_answer(nodes):
     assert (await rows(a, ab))[-1].body == "Meet after one."
 
 
+async def test_a_tapped_answer_that_cannot_go_out_leaves_the_question_open(nodes, monkeypatch):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    q = await queue(a, ab)
+    await a.dispatch(ab)
+    b.model.action = "ask"
+    await receive.receive_one(b.turns, ab)
+    with monkeypatch.context() as m:
+        m.setattr("nous.peers.turns.limits", AsyncMock(side_effect=Refused("The daily limit is reached.")))
+        await tap(b, await card(b))
+    assert (await rows(b, ab))[0].status == "question"
+    await b.phone(f"/answer {q.id.hex} Yes.")
+    assert await tap(b, await card(b)) == 200
+    await b.dispatch(ab)
+    assert (await rows(a, ab))[-1].body == "Yes."
+
+
+async def test_a_question_taken_back_stops_the_answer_that_waits(nodes):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    q = await queue(a, ab)
+    await a.dispatch(ab)
+    b.model.action = "ask"
+    await receive.receive_one(b.turns, ab)
+    await b.phone(f"/answer {q.id.hex} Meet after one.")
+    assert await tap(b, await card(b)) == 200
+    await queue(a, ab, kind="withdraw", target=q.id, body="", topic=q.topic)
+    await a.dispatch(ab)
+    await b.dispatch(ab)
+    assert [r.status for r in await rows(b, ab) if r.kind == "answer"] == ["cancelled"]
+    assert not [r for r in await rows(a, ab) if r.kind == "answer"]
+
+
+def test_a_date_is_no_account_number():
+    from nous.peers.privacy import blocked
+
+    for text in ("Can we meet on 2026-12-28?", "Meet on 28.12.2026.", "From 12-28-2026 to 12-30-2026, at 15:30."):
+        assert not blocked(text), text
+    for text in ("4111-1111-1111-1111", "1234 5678", "2026-12-28-4111", "88 2026-12-28 4111 1111", "PIN: 2026-12-28"):
+        assert blocked(text), text
+
+
 async def test_sensitive_reads_and_failed_classification_require_phone(nodes, monkeypatch):
     a, b = nodes.a, nodes.b
     ab = await pair(a, b)

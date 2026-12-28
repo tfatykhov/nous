@@ -510,8 +510,8 @@ def grant_refusal(name: str) -> str | None:
         "ask_with_card",
     ):
         return "harness"
-    if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_SPAWN_TOOLS:
-        return "never"
+    if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_SPAWN_TOOLS or name == "message_nous":
+        return "never"  # message_nous: the owner's setting for each connected person decides, not a goal
     if cls.spawns:
         return "spawns"
     if cls.side_effect not in ("external", "irreversible"):

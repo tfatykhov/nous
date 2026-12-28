@@ -154,7 +154,7 @@ async def decide(turns, surface, option):
                     if draft.seq is not None:
                         mismatch(peer)  # a lost acknowledgement cannot safely be skipped
     if answer:
-        return await turns.answer(*answer)
+        return await turns.reply(*answer)
     return "Queued." if option == "yes" else "Cancelled."
 
 
