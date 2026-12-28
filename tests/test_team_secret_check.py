@@ -44,7 +44,6 @@ def test_names_placeholders_hashes_and_digests_pass(text):
         "DB_PASSWORD=hunter2",
         "TOKEN=abc123def456ghi789",
         "SESSION_ID=Zx9Qw8Er7Ty6Ui5Op4",
-        f"an id {DIGEST}",
         "an id " + "0123456789abcdef" * 2,
         "COMMIT_A=" + COMMIT.upper(),
         "https://user:pass@example.com/x",
@@ -58,8 +57,8 @@ def test_every_secret_form_is_still_refused(text):
     assert holds_secret(text)
 
 
-def test_a_digest_without_its_label_is_refused_and_with_it_passes():
-    assert holds_secret(f"see {DIGEST}")
+def test_a_digest_with_context_needs_no_specific_label():
+    assert not holds_secret(f"see {DIGEST}")
     assert not holds_secret(f"see sha256 {DIGEST}")
 
 
@@ -123,11 +122,20 @@ def test_random_keys_with_slashes_are_no_paths():
         f"sha256 of medical.py: {DIGEST}",
         f"SHA256 (medical.py) = {DIGEST}",
         f"DATA_SHA256={DIGEST}",
-        f"the key file, digest {DIGEST}",  # right after its label, as before
+        f'{{"freeze": "{DIGEST}"}}',
+        f'{{"config": "{DIGEST}"}}',
+        f'{{"hash": "{DIGEST.upper()}"}}',
+        f"frozen {DIGEST}",
+        f'{{"input_sha256": {{\n  "out/fixture.csv": "{DIGEST}"\n}}}}',
+        f"an id {DIGEST}",
+        f"use {DIGEST}  medical.py",
+        f"sha256 of the file is below\nand this: {DIGEST}",
+        f"the frozen inputs are not these: '{DIGEST}'",
     ],
 )
 def test_a_files_hash_passes(text):
     assert not holds_secret(text)
+    assert redact_output(text) != text
 
 
 @pytest.mark.parametrize(
@@ -138,12 +146,28 @@ def test_a_files_hash_passes(text):
         f"{DIGEST} medical.py",  # one space: no line of sha256sum
         f"{DIGEST}  is the signing value",
         f"{DIGEST}  password",
-        f"use {DIGEST}  medical.py",
+        f"api_key {DIGEST}",
+        f'"secret": "{DIGEST}"',
+        f"token={DIGEST}",
+        f"HMAC_KEY={DIGEST}",
+        f'"privateKey": "{DIGEST}"',
+        f'"private": "{DIGEST}"',
+        f"signingKey {DIGEST}",
+        f"APIKey {DIGEST}",
+        f"APISecret {DIGEST}",
+        f"APIkey {DIGEST}",
+        f"sha256 {DIGEST}, APIKey {DIGEST}",
+        f"password {DIGEST}, {DIGEST}",
+        f"seed: {DIGEST}",
+        f"wallet {DIGEST}",
+        f'"name": "API_KEY",\n "value": "{DIGEST}"',
+        f"the key file, digest {DIGEST}",
+        f"password {'x ' * 100}hash {DIGEST}",
+        f"hash {DIGEST}1",
+        f"hash {DIGEST[:-1]}",
         f"sha256 signing key for the relay: x {DIGEST}",
-        f"sha256 of the file is below\nand this: {DIGEST}",  # the label is on another line
         f"digest\n{DIGEST}",
         f"PASSWORD_SHA256={DIGEST}",
-        f"AssertionError: assert [] == ['{DIGEST[:9]}...']\nthe frozen inputs are not these: '{DIGEST}'",
     ],
 )
 def test_a_hash_that_is_not_plainly_a_files_is_refused(text):
@@ -188,3 +212,12 @@ def test_a_key_the_cut_of_what_is_handed_on_would_split_is_seen_whole(tmp_path):
     read = team_task.outputs_of(str(tmp_path), root, 1, "", 1000)
     [cut] = (file.text for file in team_task.handed_files(read, 1, 1000, 100))
     assert key not in cut and holds_secret(read)
+
+
+def test_a_long_line_of_hashes_is_quick():
+    from time import perf_counter
+
+    text = "sha256: [" + ", ".join([DIGEST] * 5000) + "] " + ", ".join([f"sha256: {DIGEST}"] * 5000)
+    start = perf_counter()
+    assert not holds_secret(text)
+    assert perf_counter() - start < 10

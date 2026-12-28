@@ -224,6 +224,8 @@ _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 
 def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
     """The files a task wrote, relative to its folder, with what a name may hold here only."""
+    from nous.cognitive.ledger_store import redact_output
+
     folder = task_folder(root_id, n)
     base = Path(workspace_dir).joinpath(*folder.parts)
     shown: list[str] = []
@@ -233,7 +235,7 @@ def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
         dirs.sort()
         for name in sorted(names):
             relative = Path(current, name).relative_to(base).as_posix()
-            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
+            shown.append(_FILE_UNSAFE.sub("", redact_output(relative))[:80])
             if len(shown) >= FILES_SHOWN:
                 return shown
     return shown
@@ -807,7 +809,10 @@ def _read_copy(workspace: Path, target: Path) -> InputFile:
     return InputFile(data, image=image) if image and len(data) <= IMAGE_BYTES_MAX else _text_file(data, len(data))
 
 
-def outputs_of(workspace_dir: str, root_id: UUID, n: int, report: str, chars: int) -> str:
+def outputs_of(
+    workspace_dir: str, root_id: UUID, n: int, report: str, chars: int,
+    *, accept: Callable[[str, str], bool] | None = None,
+) -> str:
     """What task ``n`` hands on to a task that waited for it, as one text: its final report, then each UTF-8 text file
     under its ``HANDED_DIRS``, in order, read until a little more than ``chars`` characters are there. A file that is
     hidden, a link or not UTF-8 text is named and left out. ``handed_files`` cuts the text."""
@@ -828,6 +833,8 @@ def outputs_of(workspace_dir: str, root_id: UUID, n: int, report: str, chars: in
             text = codecs.getincrementaldecoder("utf-8")().decode(data)[: budget - size]
             if "\x00" in text:
                 raise PathRefused("it is not UTF-8 text")
+            if accept and not accept(shown, _text_of(text.encode("utf-8"))):
+                continue
             added = [f"File {shown}:", text]
         except (PathRefused, UnicodeDecodeError) as e:
             added = [
@@ -1495,6 +1502,8 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
     )
     if _metadata(subtask).get("reduced_allowance"):
         block += f"\nReduced allowance: {task.cap:,} tokens including inputs. Record progress before it runs out."
+    if notice := _metadata(subtask).get("held_file_notice"):
+        block += "\n\n" + notice
     block += record.page
     if record.missing_keys:
         block += "\n\nMissing keys: " + ", ".join(record.missing_keys)

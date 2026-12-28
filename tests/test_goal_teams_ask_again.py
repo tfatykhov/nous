@@ -604,3 +604,85 @@ async def test_the_row_a_chat_turn_is_shown_holds_no_quote(runner_env, tmp_path)
     assert "Task 1: Find the price\nMember: Researcher 1" in row.body
     assert "Details found: 1. They are on the Teams screen." in row.body
     assert "kettle" not in row.body + row.title and "kettle" in proposal.rationale
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_offer_without_web_once_before_asking_the_owner(runner_env, tmp_path, monkeypatch, repeat):  # noqa: F811
+    from nous import team_task, worker_options
+    from nous.api.execution_context import ExecutionContext
+    from nous.goals.team_tools import TASK_ASSIGN_SCHEMA
+
+    w = await world(runner_env, tmp_path)
+    monkeypatch.setattr(team_task, "box_ready", lambda: True)
+    w.env.settings._box_mode = "on"
+    await set_goal(w, memory_companies=["Claude"], sandbox=True, sandbox_net="open")
+    client = Client(FOUND)
+    lead, seen = asking(w, on=tools(w, client=client))
+    text, error = await assign(w, OUT, on=lead)
+    assert not error and "without web access" not in text and not seen
+    text, error = await assign(w, OUT, task=1, on=lead)
+    assert not error and "without web access" in text and "web_fetch" in text and "web_search" in text, text
+    assert not seen and not await runs(w)
+    assert "must look something up" in TASK_ASSIGN_SCHEMA["description"]
+    [held] = await rows(w)
+    assert held.not_started == "found_twice"
+    lead, seen = asking(w, on=tools(w, arrival_n=2, client=client))
+    status, error = await lead.team_status()
+    assert not error and "without web access" not in status and not seen
+    if repeat:
+        _, error = await assign(w, OUT, task=1, brief="Different text", on=lead)
+        assert error and not seen
+        text, error = await assign(w, OUT, task=1, on=lead)
+        assert not error and "owner is asked" in text, text
+        await lead.team_status()
+        assert len(seen) == 1 and seen[0]["text_hash"] == held.text_hash
+        assert not await runs(w) and (await rows(w))[0].not_started == "found_twice"
+    else:
+        text, error = await assign(w, OUT, tools=["read_skill"], on=lead)
+        assert not error and not seen, text
+        old, new = await rows(w)
+        assert old.not_started == "dropped" and old.text_hash == held.text_hash and new.side != "out"
+        [run] = await runs(w)
+        ctx = ExecutionContext.for_subtask(run, "subtask-1")
+        assert ctx.team_task and ctx.box is None and ctx.worker_tools == {"read_skill"}
+        for name in ("web_fetch", "web_search", "browser_task", "box_run", "box_keep", "bash"):
+            assert not worker_options.may_call(ctx.worker_tools, name)
+    assert len(client.payloads) == 2
+
+
+@pytest.mark.parametrize("other", ["box_run", "box_keep", "browser_task", "unapproved", "unset"])
+async def test_no_web_offer_when_still_online_or_company_unapproved(runner_env, tmp_path, monkeypatch, other):  # noqa: F811
+    from nous import team_task
+
+    w = await world(runner_env, tmp_path)
+    monkeypatch.setattr(team_task, "box_ready", lambda: True)
+    w.env.settings._box_mode = "on"
+    companies = {"unapproved": ["Elsewhere"], "unset": None}.get(other, ["Claude"])
+    await set_goal(w, memory_companies=companies, sandbox=True, sandbox_net="open")
+    if other == "browser_task":
+        await w.store.grant_tool(w.goal.id, other, None, actor="owner", proof="owner")
+    names = ["web_fetch"] if other in ("unapproved", "unset") else ["web_fetch", other]
+    lead, seen = asking(w, on=tools(w, client=Client(FOUND)))
+    assert not (await assign(w, OUT, tools=names, on=lead))[1]
+    text, error = await assign(w, OUT, tools=names, task=1, on=lead)
+    assert not error and "without web access" not in text and len(seen) == 1, text
+    assert not await runs(w)
+
+
+async def test_unchanged_web_repeat_needs_an_actual_owner_yes(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_ask import TWICE
+
+    w = await world(runner_env, tmp_path, *TWICE, TWICE[1], [ASK])
+    await set_goal(w, memory_companies=["Claude"])
+    assert await turn(w) is not None
+    offered = str(w.model.calls[2]["messages"][-1])
+    assert "without web access" in offered and "owner is asked" not in offered
+    assert "owner is asked" in str(w.model.calls[3]["messages"][-1])
+    [proposal] = await proposals(w)
+    [held] = await rows(w)
+    assert proposal.state == "pending" and proposal.arguments["text_hash"] == held.text_hash
+    assert held.check_rounds == 2 and not await runs(w)
+    await yes(w, proposal)
+    [run] = await runs(w)
+    [started] = await rows(w)
+    assert started.run_id == run.id and started.text_hash == held.text_hash

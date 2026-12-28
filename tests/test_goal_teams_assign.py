@@ -3045,3 +3045,50 @@ async def test_retry_replay_keeps_the_position_of_a_continuation(runner_env, tmp
         said, error = await assign(w, continues=1, on=turn)
         assert not error and ("already given out" in said) == (attempt > 0), said
     assert [task.assign_key for task in await rows(w)] == ["1:1", "2:1:continues:1"]
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_only_the_suspect_file_is_withheld(runner_env, tmp_path, waiting):  # noqa: F811
+    from test_team_communication import execute
+
+    report = use("submit_final_report", summary="I checked the prices in the supplied package. " * 2)
+    w = await world(runner_env, tmp_path, [report])
+    lead = tools(w)
+    assert not (await assign(w, member="Ann", on=lead))[1]
+    if waiting:
+        assert not (await assign(w, member="Bo", after=[1], on=lead))[1]
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    put(w, 1, "out/credentials.txt", "excluded text\n" + secret)
+    put(w, 1, f"out/{secret}.txt", "excluded text")
+    put(w, 1, "out/prices.csv", "price,12")
+    put(w, 1, "notes/extra.txt", "check later")
+    await finish(w, (await runs(w))[0], result="Here are the prices.")
+    if waiting:
+        assert "was started" in await lead.start_ready()
+    else:
+        assert not (await assign(w, member="Bo", after=[1], on=lead))[1]
+    _old, run = await runs(w)
+    copied = task_path(w, 2, "inputs/input-1").read_text()
+    assert all(part in copied for part in ("Here are the prices.", "price,12", "check later"))
+    assert "excluded text" not in copied
+    status, error = await tools(w, arrival_n=2).team_status()
+    assert not error
+    _, outcome = await execute(w, run)
+    assert outcome.ok
+    prompt = str(w.model.calls[0])
+    for where in (prompt, status):
+        assert "credentials.txt" in where and "held back" in where and "Do not ask for its content" in where
+    assert secret not in copied + prompt + status + str(run.metadata_)
+
+
+async def test_safe_file_cannot_override_a_refused_report_or_brief(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    lead = tools(w)
+    assert not (await assign(w, member="Ann", on=lead))[1]
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    put(w, 1, "out/prices.csv", "price,12")
+    await finish(w, (await runs(w))[0], result=secret)
+    for brief in (secret, "Check the prices."):
+        text, error = await assign(w, member="Bo", on=lead, after=[1], brief=brief)
+        assert error and secret not in text, text
+    assert len(await runs(w)) == 1
