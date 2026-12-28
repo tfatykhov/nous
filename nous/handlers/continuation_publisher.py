@@ -193,7 +193,7 @@ class OwnerPublisher:
                         self._due_kinds() if token else ResultInbox.msg_type == continuation.MSG_REPORT,
                     ))
                 if chat:
-                    routes.append(and_(ResultInbox.channel.like("owner-chat:%"), self._due_kinds()))
+                    routes.append(and_(ResultInbox.channel.like(continuation.APP_CHANNEL + "%"), self._due_kinds()))
                 rows = (
                     (
                         await session.execute(
@@ -223,7 +223,7 @@ class OwnerPublisher:
                 mirrored = False
                 if chat and row.msg_type != continuation.MSG_REPORT:
                     mirrored = await self._chat_request(row, proposal, part)
-                if row.channel.startswith("owner-chat:"):
+                if row.channel.startswith(continuation.APP_CHANNEL):
                     stored = row.msg_type == continuation.MSG_REPORT and await self._in_updates(row)
                     if not (mirrored or part or stored):
                         continue
@@ -281,12 +281,17 @@ class OwnerPublisher:
         return proposals, notes
 
     async def _chat_request(self, row, proposal, part) -> bool:
-        """Only the conversation that created this goal. An inbox channel alone is not proof of origin."""
+        """The card owns the alert. Only a goal with a verified chat origin can also add a chat message."""
         try:
             async with self._db.session() as session:
                 updates = session.info.get("owner_updates")
                 if not updates or not updates.chat or not updates.chat.enabled:
                     return False
+                if part and row.channel.startswith(continuation.APP_CHANNEL):
+                    title = "Approval needed" if proposal else "Question"
+                    await updates.record(
+                        f"inbox:{row.id}", title, row.title or title, row.body, kind="warning", notify=False
+                    )
                 session_id = await session.scalar(
                     select(Goal.chat_offer["session"].astext)
                     .join(GoalSession, GoalSession.goal_id == Goal.id)
@@ -338,7 +343,7 @@ class OwnerPublisher:
         except Exception as exc:  # never the message: it may carry model text
             why = exc.reason if isinstance(exc, CardNotBuilt) else type(exc).__name__  # a fixed word either way
             logger.warning(
-                "F099: the companion card of row %s was not pushed (%s); Telegram carries it", row.id.hex[:8], why
+                "F099: the companion card of row %s was not pushed (%s)", row.id.hex[:8], why
             )
 
     async def _card_for(

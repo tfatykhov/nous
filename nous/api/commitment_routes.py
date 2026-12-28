@@ -135,6 +135,7 @@ def runtime_status(settings: Any, heartbeat: Any, now: datetime) -> dict[str, An
     running = bool(heartbeat and heartbeat.is_running)
     configured = settings.promise_watcher_enabled and parse_since(settings.promise_watcher_since) is not None
     telegram = bool(settings.telegram_bot_token and settings.telegram_chat_id)
+    updates = getattr(watcher, "updates_available", False) is True
     active = bool(watcher and watcher.active)
     stalled = active and watcher.stalled(now)
     last = watcher.last_tick_at if watcher and watcher.has_ticked else None
@@ -164,9 +165,9 @@ def runtime_status(settings: Any, heartbeat: Any, now: datetime) -> dict[str, An
     )
     check(
         "telegram",
-        ("Telegram is configured", "The watcher cannot use Telegram"),
-        watcher is not None and telegram,
-        "NOUS_TELEGRAM_BOT_TOKEN and NOUS_TELEGRAM_CHAT_ID",
+        ("Updates are available" if updates else "Telegram is configured", "The watcher needs Updates or Telegram"),
+        watcher is not None and (telegram or updates),
+        "Enable companion chat or configure Telegram.",
         missing,
     )
     if stalled:
@@ -225,7 +226,7 @@ def runtime_status(settings: Any, heartbeat: Any, now: datetime) -> dict[str, An
     )
     return {
         "checks": checks,
-        "can_act": running and configured and telegram and active and not stalled and all(wake.values()),
+        "can_act": running and configured and (telegram or updates) and active and not stalled and all(wake.values()),
         "last_check_at": last.isoformat() if last else None,
         "next_check_at": next_check.isoformat() if next_check else None,
         "in_quiet_hours": in_quiet_hours(settings, now),

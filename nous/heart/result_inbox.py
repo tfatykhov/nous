@@ -55,7 +55,8 @@ def derive_channel(body: dict[str, Any], telegram_chat_id: str | None) -> str | 
     """
     explicit = body.get("channel")
     if isinstance(explicit, str) and explicit.strip():
-        return explicit.strip()
+        # Reserved for turns accepted through OwnerChat, including sessions that outlive a phone.
+        return None if explicit.strip().startswith(continuation.APP_CHANNEL) else explicit.strip()
     if body.get("platform") != "telegram":
         return None
     chat_id = body.get("chat_id")
@@ -746,7 +747,7 @@ async def record_dag_result(
                 settings.result_inbox_body_max_chars,
                 f"dag_manage status {dag_uuid.hex[:8]}",
             )
-            scheduled = settings.result_inbox_dag_scheduled and settings.telegram_chat_id
+            scheduled = settings.result_inbox_dag_scheduled
             return await route_result(
                 store,
                 settings,
@@ -756,7 +757,7 @@ async def record_dag_result(
                 env=Envelope(dag_msg_type(status, blocked), name or "DAG", body),
                 channel=origin_channel,
                 session_id=origin_session_id,
-                default_channel=f"telegram:{settings.telegram_chat_id}" if scheduled else None,
+                default_channel=continuation.owner_channel(settings, None) if scheduled else None,
                 correlation_id=str(dag_uuid),
                 created_at=created_at,
                 empty_title=name or "DAG",
@@ -765,9 +766,9 @@ async def record_dag_result(
         intention_id = await close_intention_quietly(store, settings, SOURCE_DAG, dag_uuid)
         channel = origin_channel
         if not channel and not origin_session_id:
-            if not (settings.result_inbox_dag_scheduled and settings.telegram_chat_id):
+            channel = continuation.owner_channel(settings, None) if settings.result_inbox_dag_scheduled else None
+            if not channel:
                 return False
-            channel = f"telegram:{settings.telegram_chat_id}"
         body = _cap(
             summary or f"DAG '{name}' {status}",
             settings.result_inbox_body_max_chars,

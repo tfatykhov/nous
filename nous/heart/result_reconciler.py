@@ -231,7 +231,7 @@ class InboxDagPass:
             .order_by(ExecutionDAG.completed_at)
             .limit(limit)
         )
-        if not (settings.result_inbox_dag_scheduled and settings.telegram_chat_id):
+        if not (settings.result_inbox_dag_scheduled and continuation.owner_channel(settings, None)):
             routable = or_(ExecutionDAG.origin_channel.is_not(None), ExecutionDAG.origin_session_id.is_not(None))
             if continuation.enabled(settings):
                 # F099 Phase 2: a DAG a continuation spawned has no origin, and its row is keyed by its

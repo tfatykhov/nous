@@ -124,7 +124,9 @@ async def test_only_the_phone_that_asked_is_told_at_once_and_without_words(w) ->
     await drained(w)
     (message,) = w.network.sent
     assert message["token"] == "A"
-    assert message["data"] == {"type": "reply", "id": str(reply), "status": "done"}  # no "v": older apps ignore it
+    # no "v": older apps ignore it
+    phone_a = f"{w.settings.agent_id}-A"
+    assert message["data"] == {"type": "reply", "id": str(reply), "status": "done", "installation": phone_a}
     assert message["android"]["priority"] == "HIGH" and message["android"]["ttl"] == "3600s"
     await ask(w, phone(OTHER_TOKEN))
     await drained(w)
@@ -136,7 +138,9 @@ async def test_a_failed_reply_says_so(w) -> None:
     reply = await ask(w)
     await drained(w)
     assert await status_of(w, reply) == "failed"
-    assert [m["data"] for m in w.network.sent] == [{"type": "reply", "id": str(reply), "status": "failed"}]
+    assert [m["data"] for m in w.network.sent] == [
+        {"type": "reply", "id": str(reply), "status": "failed", "installation": f"{w.settings.agent_id}-A"}
+    ]
 
 
 async def test_the_web_telegram_and_background_results_send_none(w) -> None:

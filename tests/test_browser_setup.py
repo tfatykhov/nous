@@ -388,13 +388,21 @@ async def test_browser_install_service_proofs_are_separate(db, files):
             await service.post("/chat", json={}, headers=telegram)
         ).status_code == 400  # reached chat, missing message
         assert (await service.post("/chat", json={}, headers={"X-Nous-Owner-Secret": "bad"})).status_code == 403
-        opened = await owner.post("/a2ui/devices/pairings", json={})
+        public = await service.get("/connect")
+        assert public.status_code == 200 and "Open in the Nous app" in public.text
+        assert public.headers["referrer-policy"] == "no-referrer"
+        assert public.headers["cache-control"] == "no-store"
+        assert "frame-ancestors 'none'" in public.headers["content-security-policy"]
+        assert (await service.get("/a2ui/push/config")).status_code == 200
+        assert (await service.get("/a2ui/push/installations")).status_code == 403
+        opened = await owner.post("/a2ui/devices/pairings", json={"person": "Garden", "name": "Tablet"})
         assert opened.status_code == 200
         redeemed = await service.post(
             "/a2ui/devices/redeem", json={"code": opened.json()["code"], "installation_id": "test-home"}
         )
         assert redeemed.status_code == 200
         device = redeemed.json()
+        assert device["person"] == "Garden" and device["name"] == "Tablet"
         phone = {"X-Nous-Device-Token": device["token"]}
         try:
             assert (await service.get("/conversation/messages", headers=phone)).status_code == 403
