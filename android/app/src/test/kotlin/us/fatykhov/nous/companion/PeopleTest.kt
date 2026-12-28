@@ -462,6 +462,21 @@ class PeopleTest {
         assertEquals("", people.shown.home.id)
     }
 
+    @Test fun whoIsAloneCanSetAName() {
+        before()
+        val people = people()
+        rule.setContent { CompanionRoot(people, route) { route = it } }
+        rule.runOnIdle { route = Route.Settings }
+        rule.waitForIdle()
+        rule.onNode(hasText("Set your name") and hasClickAction()).performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNode(hasSetTextAction() and hasText("Name")).performTextReplacement("Bea")
+        rule.onNode(hasText("Save") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertEquals("Bea", people.shown.settings.personName)
+        rule.onNode(hasText("Change your name") and hasClickAction()).assertExists()
+    }
+
     @Test fun behindTheScreenLockNothingIsShownOrSaid() {
         before()
         ctx.applicationContext.getSystemService(KeyguardManager::class.java).let { shadowOf(it).setIsDeviceSecure(true) }

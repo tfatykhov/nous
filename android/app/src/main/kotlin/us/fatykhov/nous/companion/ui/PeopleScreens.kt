@@ -146,15 +146,13 @@ internal fun PeopleGroup(graph: AppGraph) {
     GroupHeading("People", Modifier.padding(top = 12.dp))
     NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) {
         if (several) { PersonRows(people, graph) { }; Hairline(Modifier.padding(horizontal = 16.dp)) }
-        if (several || called != null) {
-            PlainRow("Change your name") { naming = true }
-            Hairline(Modifier.padding(horizontal = 16.dp))
-        }
+        PlainRow(if (called == null) "Set your name" else "Change your name") { naming = true }
+        Hairline(Modifier.padding(horizontal = 16.dp))
         AskForLock(graph)
         Hairline(Modifier.padding(horizontal = 16.dp))
         PlainRow("Add a person") { people.add() }
     }
-    if (naming) NameDialog(people.nameOf(graph), { naming = false }) { graph.settings.personName = it; naming = false }
+    if (naming) NameDialog(called.orEmpty(), { naming = false }) { graph.settings.personName = it; naming = false }
 }
 
 @Composable
