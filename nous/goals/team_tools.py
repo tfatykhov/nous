@@ -685,6 +685,10 @@ _WORD = re.compile(
     r"[A-Z]?[a-z]{0,20}\d{0,4}[a-z]{0,4}|[A-Z]{1,20}\d{0,4}|(?:[A-Z][a-z]{2,12}){1,5}\d{0,4}|\d{1,8}|[0-9a-f]{7,12}"
 )
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# Words that name a private value, beside the labels of ``_label_of``: a wallet's key has the form of a file hash.
+_PRIVATE_WORDS = frozenset(
+    "apikey key keys mnemonic pass passphrase password private salt secret seed signer token value wallet".split()
+)
 _SUM_NAME = re.compile(r" [ *](\S+)[ \t]*(?:\r?\n|$)")  # after the hash in a line of sha256sum: the file's name
 
 
@@ -707,9 +711,9 @@ def _is_path(value: str) -> bool:
 def _is_file_hash(match: re.Match[str], text: str) -> bool:
     """Accept contextual SHA-256 values, never a bare value or one following a credential label."""
     before = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
-    words = re.findall(r"[A-Za-z]+", before)
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", before)  # signingKey is two words
     if words:
-        return not any(map(_label_of, words))
+        return not any(word.lower() in _PRIVATE_WORDS or _label_of(word) for word in words)
     name = _SUM_NAME.match(text, match.end())
     return not before.strip(" \t>*`-") and name is not None and not _label_of(name[1])
 
@@ -2256,7 +2260,7 @@ class TeamTools:
             if (task.not_started == "found_twice" and web and not asked.help_id
                     and server_work.provider_name(asked.model) in (goal.memory_companies or ())
                     and side_of(remaining) != "out"):
-                task.selection = {**task.selection, "web_choice": True}
+                task.selection = {**(task.selection or {}), "web_choice": True}
                 left = (
                     f"This can start now without web access. Give it out again without {', '.join(sorted(web))} "
                     f"as a new task for the same member (tools: {', '.join(remaining)}), "
