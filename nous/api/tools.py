@@ -7168,7 +7168,7 @@ def register_dag_tools(
         },
     )
 
-    if intentions_on:
+    if intentions_on and dispatcher.permits("dag_create"):
         # F099 I2: the same schema plus intent / wake_policy. Off, the registration
         # above stands untouched (tests/fixtures/f099_spawn_tool_schemas.json).
         dispatcher.register(
