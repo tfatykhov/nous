@@ -134,17 +134,22 @@ object FileText {
         return out.toString()
     }
 
+    /** [columns]: how many the longest row has. Of each row only the first [MOST_COLUMNS] cells are kept. */
+    class Rows(val rows: List<List<String>>, val columns: Int)
+
+    const val MOST_COLUMNS = 100
+
     /** The rows of a table in words. The names of the columns are the first. What stands between the cells is found in the first line. */
-    fun rows(text: String, name: String): List<List<String>> {
+    fun rows(text: String, name: String): Rows {
         val between = if (name.endsWith(".tsv", ignoreCase = true)) '\t' else {
             var quoted = false; val seen = HashMap<Char, Int>()
             for (c in text) { if (c == '"') quoted = !quoted else if (!quoted) { if (c == '\n') break; if (c in ",;\t|") seen[c] = (seen[c] ?: 0) + 1 } }
             seen.maxByOrNull { it.value }?.key ?: ','
         }
         val rows = mutableListOf<List<String>>(); var row = mutableListOf<String>()
-        val cell = StringBuilder(); var quoted = false; var i = 0
-        fun endCell() { row.add(cell.toString().trim()); cell.setLength(0) }
-        fun endRow() { endCell(); if (row.any { it.isNotEmpty() }) rows.add(row); row = mutableListOf() }
+        val cell = StringBuilder(); var quoted = false; var i = 0; var cells = 0; var columns = 0
+        fun endCell() { cells++; if (row.size < MOST_COLUMNS) row.add(cell.toString().trim()); cell.setLength(0) }
+        fun endRow() { endCell(); if (row.any { it.isNotEmpty() }) { rows.add(row); columns = maxOf(columns, cells) }; row = mutableListOf(); cells = 0 }
         while (i < text.length) {
             val c = text[i]
             when {
@@ -157,6 +162,6 @@ object FileText {
             i++
         }
         if (cell.isNotEmpty() || row.isNotEmpty()) endRow()
-        return rows
+        return Rows(rows, columns)
     }
 }

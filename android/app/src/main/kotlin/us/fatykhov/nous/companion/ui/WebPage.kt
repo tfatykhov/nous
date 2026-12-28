@@ -47,7 +47,7 @@ private const val HOME = "file.invalid"
 
 /** Its scripts run, but in an origin of its own that shares nothing with anybody. Without a word of `wss:` no way out passes by [WebViewClient.shouldInterceptRequest]. */
 private val RULES = mapOf(
-    "Content-Security-Policy" to "sandbox allow-scripts allow-popups; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; object-src 'none'",
+    "Content-Security-Policy" to "sandbox allow-scripts allow-popups; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; base-uri 'none'; object-src 'none'",
     "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off",
 )
 
@@ -86,7 +86,8 @@ internal fun ColumnScope.WebPage(graph: AppGraph, file: Saveable, page: Content.
 /** "a.com, b.com and 2 more". */
 internal fun named(hosts: List<String>) = if (hosts.size <= 3) hosts.joinToString(", ") else hosts.take(2).joinToString(", ") + " and ${hosts.size - 2} more"
 
-private fun hostOf(address: String) = Uri.parse(address).host?.lowercase()
+/** Read as [fetched] reads it. A dot at the end leads to the same place. */
+private fun hostOf(address: String) = address.toHttpUrlOrNull()?.host?.trimEnd('.')
 
 /** [never]: null while nothing may be loaded, else the addresses that stay closed also then, which are those of Nous. */
 private fun pageOf(context: Context, page: Content.Page, look: PageLook, client: OkHttpClient, never: Set<String>?, leave: (String) -> Unit): WebView {
@@ -125,11 +126,11 @@ private fun answer(code: Int, type: String, letters: String?, file: File) = WebR
 internal fun fetched(client: OkHttpClient, address: String, never: Set<String>): WebResourceResponse {
     var at = address.toHttpUrlOrNull() ?: return nothing()
     repeat(5) {   // the scripts of charts often stand behind an address that leads on
-        if (!at.isHttps || at.host in never) return nothing()
+        if (!at.isHttps || at.host.trimEnd('.') in never) return nothing()
         val got = try { client.newCall(Request.Builder().url(at).build()).execute() } catch (_: IOException) { return nothing() }
-        if (got.code !in 300..399) {
+        if (got.code in 200..299 || got.code in 400..599) {
             val type = got.body.contentType()
-            return WebResourceResponse(type?.let { "${it.type}/${it.subtype}" }, type?.charset()?.name(), got.code, got.message.ifEmpty { "OK" }, got.headers.toMap(), got.body.byteStream())
+            return WebResourceResponse(type?.let { "${it.type}/${it.subtype}" }, type?.charset()?.name(), got.code, "Loaded", got.headers.toMap(), got.body.byteStream())
         }
         got.use { at = it.header("Location")?.let(at::resolve) ?: return nothing() }
     }

@@ -60,10 +60,11 @@ class FileViewTest {
     }
 
     @Test fun a_table_is_read_with_its_quotes_and_any_mark_between_the_cells() {
-        assertEquals(listOf(listOf("Name", "Note"), listOf("Tea, green", "say \"hi\"\ntwice"), listOf("Rye", "")), FileText.rows("Name,Note\n\"Tea, green\",\"say \"\"hi\"\"\ntwice\"\nRye,\n\n", "a.csv"))
-        assertEquals(listOf(listOf("a", "b"), listOf("1,5", "2")), FileText.rows("a;b\n1,5;2", "a.csv"))
-        assertEquals(listOf(listOf("a,b", "c")), FileText.rows("a,b\tc", "a.tsv")); assertEquals(listOf(listOf("one")), FileText.rows("one", "a.csv"))
-        assertEquals(emptyList(), FileText.rows("", "a.csv")); assertEquals(listOf(listOf("a", "b\nc,d")), FileText.rows("a,\"b\nc,d", "a.csv"), "a quote that never ends")
-        assertEquals(listOf(listOf("5\" pipe", "x")), FileText.rows("5\" pipe,x", "a.csv"))
+        assertEquals(listOf(listOf("Name", "Note"), listOf("Tea, green", "say \"hi\"\ntwice"), listOf("Rye", "")), FileText.rows("Name,Note\n\"Tea, green\",\"say \"\"hi\"\"\ntwice\"\nRye,\n\n", "a.csv").rows)
+        assertEquals(listOf(listOf("a", "b"), listOf("1,5", "2")), FileText.rows("a;b\n1,5;2", "a.csv").rows)
+        assertEquals(listOf(listOf("a,b", "c")), FileText.rows("a,b\tc", "a.tsv").rows); assertEquals(listOf(listOf("one")), FileText.rows("one", "a.csv").rows)
+        assertEquals(emptyList(), FileText.rows("", "a.csv").rows); assertEquals(listOf(listOf("a", "b\nc,d")), FileText.rows("a,\"b\nc,d", "a.csv").rows, "a quote that never ends")
+        assertEquals(listOf(listOf("5\" pipe", "x")), FileText.rows("5\" pipe,x", "a.csv").rows)
+        FileText.rows("a,".repeat(100_000) + "\n1,2", "a.csv").run { assertEquals(100_001, columns); assertEquals(listOf(FileText.MOST_COLUMNS, 2), rows.map { it.size }) }
     }
 }

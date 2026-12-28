@@ -91,6 +91,8 @@ class FileReaderTest {
         val table = read("a.csv", ("name,figure\n" + "tea,12345\n".repeat(100_000)).toByteArray()) as Content.Table
         assertNotNull(table.part); assertTrue("no half row", table.rows.drop(1).all { it == listOf("tea", "12345") })
         assertTrue("one endless block would hold up the screen", read("a.md", "word ".repeat(10_000).toByteArray()) is Content.Words)
+        val list = read("a.md", ((1..500).joinToString("\n") { "$it. step" } + "\n\nEnd.").toByteArray()) as Content.Text
+        assertEquals("a long list in pieces, and it goes on counting", listOf(1, 41, 81), list.blocks.take(3).map { (it as us.fatykhov.nous.companion.core.Block.ListBlock).start })
         read("a.txt", ByteArray(700_000) { (it * 31).toByte() })   // no words at all
     }
 
@@ -159,17 +161,17 @@ class FileReaderTest {
         val asked = mutableListOf<okhttp3.Request>()
         val client = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).addInterceptor { chain ->
             val url = chain.request().url; asked += chain.request()
-            fun answer(code: Int, body: String, vararg headers: String) = okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_2).code(code).message("").headers(okhttp3.Headers.headersOf(*headers)).body(body.toResponseBody("text/css; charset=utf-8".toMediaType())).build()
+            fun answer(code: Int, body: String, vararg headers: String) = okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_2).code(code).message(" \u00e4").headers(okhttp3.Headers.headersOf(*headers)).body(body.toResponseBody("text/css; charset=utf-8".toMediaType())).build()
             when (url.encodedPath) {
                 "/a" -> answer(302, "", "Location", "/b"); "/home" -> answer(302, "", "Location", "https://nous.example/health"); "/plain" -> answer(302, "", "Location", "http://cdn.example.com/b")
-                "/round" -> answer(302, "", "Location", "/round"); "/no" -> answer(404, "no"); "/lost" -> throw java.io.IOException("lost")
+                "/round" -> answer(302, "", "Location", "/round"); "/dot" -> answer(302, "", "Location", "https://nous.example./health"); "/odd" -> answer(304, ""); "/no" -> answer(404, "no"); "/lost" -> throw java.io.IOException("lost")
                 else -> answer(200, "p{}", "Access-Control-Allow-Origin", "*")
             }
         }.build()
         fun get(path: String) = fetched(client, "https://cdn.example.com$path", setOf("nous.example"))
         val got = get("/a")
-        assertEquals(listOf<Any?>(200, "OK", "text/css", "utf-8", "p{}", "*"), listOf(got.statusCode, got.reasonPhrase, got.mimeType, got.encoding.lowercase(), got.data.readBytes().decodeToString(), got.responseHeaders["access-control-allow-origin"] ?: got.responseHeaders["Access-Control-Allow-Origin"]))
-        for (path in listOf("/home", "/plain", "/round", "/lost")) assertEquals(path, 403, get(path).statusCode)
+        assertEquals(listOf<Any?>(200, "Loaded", "text/css", "utf-8", "p{}", "*"), listOf(got.statusCode, got.reasonPhrase, got.mimeType, got.encoding.lowercase(), got.data.readBytes().decodeToString(), got.responseHeaders["access-control-allow-origin"] ?: got.responseHeaders["Access-Control-Allow-Origin"]))
+        for (path in listOf("/home", "/dot", "/plain", "/round", "/odd", "/lost")) assertEquals(path, 403, get(path).statusCode)
         assertEquals(404, get("/no").statusCode)
         assertTrue(asked.all { it.url.host == "cdn.example.com" && it.isHttps && it.headers.size == 0 })
     }

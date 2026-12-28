@@ -242,6 +242,7 @@ class AppShellTest {
         assertEquals("over the chat", 1, shown("Close"))
         go(Route.Inbox); rule.waitForIdle()
         assertEquals("it does not cover another screen", null, graph.reading)
+        rule.runOnIdle { graph.open(file); graph.details = us.fatykhov.nous.companion.data.Details(2); assertEquals("what was asked for last is shown", null, graph.reading); graph.open(file); assertEquals(null, graph.details) }
     }
 
     private fun turn(size: DpSize) = rule.runOnIdle { window = size }

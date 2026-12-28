@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // It does not cover what the intent brings.
-        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) watching = null; takeShared(this, intent) }
+        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) { watching = null; reading = null }; takeShared(this, intent) }
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
     }

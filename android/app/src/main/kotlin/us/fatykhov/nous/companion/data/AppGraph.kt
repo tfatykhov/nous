@@ -82,8 +82,10 @@ class AppGraph(
     var watching by mutableStateOf<Watching?>(null)
     /** The file that is read beside the chat or over it. */
     var reading by mutableStateOf<Reading?>(null)
-    /** The steps that stand beside the chat or over it. */
-    var details by mutableStateOf<Details?>(null)
+    /** The steps that stand beside the chat or over it, in the place of the file: what was asked for last is shown. */
+    var details: Details? get() = steps
+        set(value) { steps = value; if (value != null) reading = null }
+    private var steps by mutableStateOf<Details?>(null)
     /** The reply whose alert was tapped, until the chat has gone to it. */
     var answer by mutableStateOf<Long?>(null)
     /** The same answer once more, until Nous has said that it is in the current conversation, or else until the earlier one named here has gone to it. */
@@ -145,7 +147,7 @@ class AppGraph(
         FileView.PICTURE -> view(Viewing(file, description))
         FileView.VIDEO -> view(Viewing(file, description, VideoPlayer(appContext)))
         FileView.SOUND, FileView.OUTSIDE -> downloads.openWith(file)
-        else -> reading = Reading(file)
+        else -> { details = null; reading = Reading(file) }
     }
 
     fun view(what: Viewing?) {

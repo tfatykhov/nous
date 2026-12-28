@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -100,14 +99,14 @@ private const val MOST = 500_000
 private const val MOST_MARKDOWN = 200_000
 /** The clipboard of Android takes about twice this. */
 private const val MOST_COPIED = 200_000
-/** One block of a text is drawn as a whole. A longer one would hold up the screen. */
+/** In letters. */
 private const val MOST_BLOCK = 20_000
 
 /** What was read of a file. [part] says so when it is only the beginning. */
 internal sealed interface Content {
     class Words(val parts: List<String>, val copy: String?, val part: String?, val prose: Boolean) : Content
     class Text(val blocks: List<Block>, val copy: String?, val part: String?) : Content
-    class Table(val rows: List<List<String>>, val part: String?) : Content
+    class Table(val rows: List<List<String>>, val columns: Int, val part: String?) : Content
     class Page(val file: File, val utf8: Boolean) : Content
     class Pages(val pdf: Pdf) : Content
     class Unreadable(val why: String) : Content
@@ -123,12 +122,18 @@ internal fun contentOf(copy: File, name: String, view: FileView): Content {
     val read = FileText.read(bytes, cut)
     val part = if (cut) "The first ${ChatFile.size(most.toLong())} of ${ChatFile.size(size)}. Another app can show the rest." else null
     if (read.isBlank()) return Content.Unreadable("This file is empty.")
-    if (view == FileView.TABLE) FileText.rows(read, name).let { rows -> if (rows.size > 1) return Content.Table(if (cut) rows.dropLast(1) else rows, part) }
+    if (view == FileView.TABLE) FileText.rows(read, name).run { if (rows.size > 1) return Content.Table(if (cut) rows.dropLast(1) else rows, columns, part) }
     val text = if (view == FileView.JSON) FileText.indented(read) else read
     val whole = text.takeIf { it.length <= MOST_COPIED }
-    if (view == FileView.MARKDOWN) Markdown.parse(read, tables = true, quotes = true).let { blocks -> if (blocks.none { listOf(it).copied().length > MOST_BLOCK }) return Content.Text(blocks, whole, part) }
+    if (view == FileView.MARKDOWN) Markdown.parse(read, tables = true, quotes = true).flatMap(::pieces).let { blocks -> if (blocks.none(::heavy)) return Content.Text(blocks, whole, part) }
     return Content.Words(FileText.parts(text), whole, part, prose = view == FileView.MARKDOWN || name.endsWith(".txt", ignoreCase = true) || '.' !in name)
 }
+
+/** A long list in pieces that are drawn as they come into view. */
+private fun pieces(block: Block): List<Block> = if (block is Block.ListBlock) block.items.chunked(40).mapIndexed { i, items -> Block.ListBlock(block.ordered, items, block.start + i * 40) } else listOf(block)
+
+/** Such a block would hold up the screen, because it is drawn as a whole. */
+private fun heavy(block: Block) = listOf(block).copied().let { it.length > MOST_BLOCK || block is Block.Quote && it.count { c -> c == '\n' } > 500 } || block is Block.Table && (block.cells.size + 1) * block.header.size > 1_500
 
 /** The inside of a file, read from the app's copy, which is fetched first when there is none. */
 @Composable
@@ -139,9 +144,11 @@ internal fun ColumnScope.FileContent(graph: AppGraph, file: Saveable) {
     LaunchedEffect(tries) {
         try {
             graph.copies.use(file.source) { copy ->
-                val read = withContext(Dispatchers.IO) { contentOf(copy, file.name, file.view) }
-                content = read
-                try { awaitCancellation() } finally { if (read is Content.Pages) withContext(NonCancellable + Dispatchers.IO) { read.pdf.close() } }
+                var pages: Pdf? = null   // out here: whoever leaves while it opens gets nothing back, and it is open all the same
+                try {
+                    content = withContext(Dispatchers.IO) { contentOf(copy, file.name, file.view).also { pages = (it as? Content.Pages)?.pdf } }
+                    awaitCancellation()
+                } finally { pages?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } } }
             }
         } catch (e: FileTrouble) { trouble = e.trouble } catch (_: IOException) { trouble = Trouble.LOST }
     }
@@ -155,7 +162,7 @@ internal fun ColumnScope.FileContent(graph: AppGraph, file: Saveable) {
             items(it.parts) { words -> val t = LocalNousTheme.current; Text(words, Modifier.fillMaxWidth(), style = if (it.prose) style else style.copy(fontFamily = t.mono), color = t.text) }
         }
         is Content.Text -> Lines(it.part, it.copy, Dimens.line) {
-            itemsIndexed(it.blocks) { i, block -> MarkdownBlocks(listOf(block), LocalNousTheme.current.text, NousType.body, Modifier.fillMaxWidth().padding(top = if (i == 0) 0.dp else if (block is Block.Heading) 24.dp else 12.dp), reply = true, onLink = open) }
+            itemsIndexed(it.blocks) { i, block -> MarkdownBlocks(listOf(block), LocalNousTheme.current.text, NousType.body, Modifier.fillMaxWidth().padding(top = if (i == 0) 0.dp else if (block is Block.Heading) 24.dp else if (block is Block.ListBlock && it.blocks[i - 1] is Block.ListBlock) 4.dp else 12.dp), reply = true, onLink = open) }
         }
         is Content.Table -> TableOfFile(it)
         is Content.Page -> WebPage(graph, file, it)
@@ -187,7 +194,7 @@ private val FIGURE = Regex("[-+(]?[$€£]?\\d[\\d.,' ]*[%)]?")
 private fun ColumnScope.TableOfFile(table: Content.Table) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
     val t = LocalNousTheme.current; val measurer = rememberTextMeasurer(); val density = LocalDensity.current
     val room = maxWidth - Dimens.edge * 2
-    val columns = remember(table) { table.rows.maxOf { it.size } }
+    val columns = minOf(table.columns, FileText.MOST_COLUMNS)
     // The first rows say how wide a column is. What is longer further down is broken.
     val some = remember(table) { table.rows.take(1 + maxOf(5, 600 / columns)) }
     val widths = remember(table, room, density) {
@@ -202,7 +209,7 @@ private fun ColumnScope.TableOfFile(table: Content.Table) = BoxWithConstraints(M
         }
     }
     Column(Modifier.fillMaxHeight().padding(horizontal = Dimens.edge)) {
-        val hidden = columns - widths.size
+        val hidden = table.columns - widths.size
         val note = listOfNotNull(table.part, if (hidden > 0) "$hidden more ${if (hidden == 1) "column is" else "columns are"} not shown." else null).joinToString(" ")
         if (note.isNotEmpty()) Text(note, Modifier.padding(vertical = 8.dp), style = NousType.small, color = t.muted)
         SelectionContainer { Column(Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())) {
@@ -289,10 +296,10 @@ private fun PdfPage(pdf: Pdf, i: Int, width: Dp) {
         withContext(Dispatchers.IO) { pdf.draw(i, pixels) }.let { if (it != null) drawn = it else failed = drawn == null }
     }
     Box(
-        Modifier.width(width).aspectRatio(pdf.ratios[i] ?: pdf.ratios[0] ?: 0.707f).heightIn(min = 1.dp).background(androidx.compose.ui.graphics.Color.White).semantics { contentDescription = "Page ${i + 1} of ${pdf.pages}" },
+        Modifier.width(width).aspectRatio((pdf.ratios[i] ?: pdf.ratios[0] ?: 0.707f).coerceIn(0.1f, 10f)).background(androidx.compose.ui.graphics.Color.White).semantics { contentDescription = "Page ${i + 1} of ${pdf.pages}" },
         Alignment.Center,
     ) {
-        drawn?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+        drawn?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
         if (failed) Text("This page cannot be shown here.", style = NousType.small, color = Themes.day.muted)
     }
 }
