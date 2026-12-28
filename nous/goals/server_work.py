@@ -76,16 +76,48 @@ def _folder(workspace):
         os.close(fd)
 
 
+def _values(folder: int, name: str, uid: int) -> dict[str, str]:
+    """The keys of one file. Other names in it, such as an address or a shell setting, are left out."""
+    fd = os.open(name + ".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with io.FileIO(fd) as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_size > 65536:
+            raise ValueError("Key file is unavailable.")
+        data = stream.read(65537)
+    if len(data) > 65536:
+        raise ValueError("Key file is too large.")
+    values = {}
+    for binding in parse_stream(io.StringIO(data.decode())):
+        if binding.error:
+            raise ValueError("Invalid key file.")
+        key, value = binding.key, binding.value
+        if (
+            key is None
+            or not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)", key, re.IGNORECASE | re.ASCII)
+            or key.upper().startswith(("NOUS_", "PG", "DB_", "LD_", "BASH_"))
+        ):
+            continue
+        if key in values or not value or "\x00" in value:
+            raise ValueError("Empty or repeated key.")
+        values[key] = value
+    if not values:
+        raise ValueError("No key in the file.")
+    return values
+
+
 def released(workspace: str, uid: int) -> list[str]:
+    """The key files a program can really be given, so the owner is never offered one that would stop it."""
     names = []
     try:
         with _folder(workspace) as folder:
             for path in os.listdir(folder):
                 if not path.endswith(".env") or not re.fullmatch(NAME, path[:-4]):
                     continue
-                info = os.stat(path, dir_fd=folder, follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and info.st_uid == uid:
-                    names.append(path[:-4])
+                try:
+                    _values(folder, path[:-4], uid)
+                except (OSError, ValueError):
+                    continue
+                names.append(path[:-4])
     except OSError:
         return []
     return sorted(names)
@@ -170,7 +202,7 @@ class KeyUnavailable(OSError):
 
 
 def environment(workspace: str, access: dict) -> dict[str, str]:
-    """Only literal dotenv values. Refuse shell configuration, reader overrides and ambiguous names."""
+    """Only literal dotenv values of the approved files (``_values``). Refuse ambiguous names."""
     user = account()
     if user is None:
         raise ValueError(ACCOUNT)
@@ -180,32 +212,10 @@ def environment(workspace: str, access: dict) -> dict[str, str]:
             raise ValueError("Invalid key name.")
         try:
             with _folder(workspace) as folder:
-                fd = os.open(name + ".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                with io.FileIO(fd) as stream:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid != user.pw_uid or info.st_size > 65536:
-                        raise ValueError("Key file is unavailable.")
-                    data = stream.read(65537)
-            if len(data) > 65536:
-                raise ValueError("Key file is too large.")
-            before = len(env)
-            for binding in parse_stream(io.StringIO(data.decode())):
-                if binding.error:
-                    raise ValueError("Invalid key file.")
-                key, value = binding.key, binding.value
-                if key is None:
-                    continue
-                if (
-                    not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)", key)
-                    or key.startswith(("NOUS_", "PG", "DB_", "LD_", "BASH_"))
-                    or key in env
-                    or not value
-                    or "\x00" in value
-                ):
-                    raise ValueError("Invalid or repeated variable in the key files.")
-                env[key] = value
-            if len(env) == before:
-                raise ValueError("Empty key file.")
+                values = _values(folder, name, user.pw_uid)
+            if env.keys() & values:
+                raise ValueError("Repeated variable in the key files.")
+            env.update(values)
         except (OSError, ValueError) as exc:
             if isinstance(exc, FileNotFoundError) and name in access["needed"]:
                 continue

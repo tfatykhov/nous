@@ -357,6 +357,23 @@ async def test_consultation_routes_to_chat_with_thinking_room_and_explicit_overr
     assert directory.selected("goal_help") == "claude-other"
 
 
+async def test_a_reported_fault_is_not_answered_with_the_same_tool(
+    runner_env, tmp_path, released, monkeypatch,  # noqa: F811
+):  # noqa: F811
+    w = await allowed(runner_env, tmp_path, MAKE, **APPROVAL)
+    await permit(w)
+    lead = tools(w)
+    consult = AsyncMock(return_value=("advice", "Report the key file and go on without it."))
+    monkeypatch.setattr(helpdesk, "consult", consult)
+    req = {**REQUEST, "tool": "bash", "server": True}
+    text, _ = await lead.ask_nous(**req)
+    assert "type Server" in text and not consult.await_count
+    for _ in range(2):
+        text, error = await lead.ask_nous(**req, fault=True)
+        assert not error and "key file" in text, text
+    assert consult.await_count == 1
+
+
 async def test_refusal_cannot_be_reworded(runner_env, tmp_path):  # noqa: F811
     req = {**REQUEST, "tool": MAKE, "target": TARGET}
     w = await allowed(runner_env, tmp_path, MAKE, steps=([use("ask_nous", **req)], [ASK]))

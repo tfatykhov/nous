@@ -56,6 +56,16 @@ async def test_explicit_environment_and_redaction(released, tmp_path, monkeypatc
         server.environment(tmp_path, request)
 
 
+def test_key_files_as_people_write_them(released, tmp_path):
+    (released / "lower.env").write_text("lower_key=demo-a\n")
+    (released / "home.env").write_text("# note\nHOME_URL=http://demo\nHOME_TOKEN=demo-b\nLD_KEY=demo-c\nBASH_ENV=x\n")
+    for name, text in dict(blank="BLANK_KEY=", plain="PLAIN_URL=x", loader="ld_key=x", twice="A_KEY=1\nA_KEY=2").items():
+        (released / f"{name}.env").write_text(text)
+    assert server.released(tmp_path, os.getuid()) == ["home", "lower", "paint", "paper"]
+    request = server.Request(keys=["home", "lower"], cents=0).model_dump()
+    assert server.environment(tmp_path, request) == {"HOME_TOKEN": "demo-b", "lower_key": "demo-a"}
+
+
 @pytest.mark.postgres_only
 async def test_new_approval_needs_a_separate_account_and_current_revision(db, monkeypatch, tmp_path):
     store = _store(db, workspace_dir=str(tmp_path))
