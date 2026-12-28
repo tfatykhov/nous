@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
@@ -18,6 +19,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.fatykhov.nous.companion.core.PairingLink
+import us.fatykhov.nous.companion.takeShared
 
 /**
  * The people of this device. Each has an [AppGraph] of their own, so nothing of one is within reach of another: own address and
@@ -46,6 +48,11 @@ class People(
     /** What the person has to do in the dashboard after a removal that Nous did not confirm, while somebody else is on the screen by now. */
     var parting by mutableStateOf<String?>(null); private set
     fun partingRead() { parting = null }
+    /** What another app shares, until it is known for whom and that person has unlocked. It begins to go to a Nous at once, before Send. */
+    private var shared: Intent? = null
+    /** For whom it is has to be asked. */
+    var sharing by mutableStateOf(false); private set
+    private var receiver: AppGraph? = null
     private var left = 0L
     private var inFront = false
 
@@ -102,6 +109,24 @@ class People(
         return connected.find { it !== graph && Endpoints.of(it.settings.baseUrl)?.origin == origin }
     }
 
+    fun share(intent: Intent) {
+        shared = intent; receiver = null
+        sharing = connected.size > 1
+        if (!sharing) shareWith(connected.singleOrNull() ?: shown)
+    }
+
+    fun shareWith(graph: AppGraph) { receiver = graph; sharing = false; show(graph); deliver() }
+
+    fun shareNot() { shared = null; receiver = null; sharing = false }
+
+    /** Asked again when the person has unlocked. */
+    internal fun deliver() {
+        val what = shared ?: return
+        if (receiver !== shown || shown.locked) return
+        shareNot()
+        takeShared(shown, what)
+    }
+
     /** Changes to [graph]. What the one before heard, saw and sent ends; what they typed stays with them. */
     fun show(graph: AppGraph) {
         if (graph !== adding) cancelAdding()
@@ -123,7 +148,6 @@ class People(
     fun add() {
         if (adding != null) return
         val new = make(Home.new(context), device)
-        new.settings.deviceName = shown.settings.deviceName
         join(new); new.lifecycle.install()
         adding = new
         put(new)
@@ -153,7 +177,8 @@ class People(
         if (graph !== first) all = all - graph
         if (graph === shown) put(connected.firstOrNull() ?: first)
         device.current = shown.home.id
-        if (connected.isNotEmpty()) parting = sentence ?: parting   // with nobody left, Connect says it
+        if (graph === first) KeystoreSecretBox(graph.home.key).reset()   // at once: the next pairing here makes a new one
+        if (connected.isNotEmpty() || graph !== first) parting = sentence ?: parting   // of the first with nobody left, Connect says it
         scope.launch {
             if (graph !== first) graph.mainScope.coroutineContext[Job]?.cancelAndJoin()   // the removal runs on it, and ends with this
             withContext(Dispatchers.IO) { graph.home.delete() }
@@ -165,13 +190,20 @@ class People(
         val here = shown
         val free = !here.settings.configured || here.credential.pairedFor(here.settings.baseUrl) == null && Endpoints.of(here.settings.baseUrl)?.origin == Endpoints.of(pressed.address)?.origin
         if (!free) { cancelAdding(); add() }
+        fresh = !shown.settings.configured
         link = pressed
     }
+
+    /** There was no address before the link. */
+    private var fresh = false
 
     /** Asked and answered with yes. The screen of the question goes. */
     fun linkDone() { link = null }
 
-    fun linkRefused() { link = null; if (adding != null) cancelAdding() }
+    fun linkRefused() {
+        link = null
+        if (adding != null) cancelAdding() else if (fresh && shown.settings.configured) shown.pairing.disconnect { }   // the address was only the link's
+    }
 
     /** Another person here has the Google project that runs. */
     fun runsForAnother(graph: AppGraph): Boolean = connected.any { it !== graph && it.push.runs() }

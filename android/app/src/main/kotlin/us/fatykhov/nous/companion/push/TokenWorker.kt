@@ -21,6 +21,7 @@ class TokenWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val graph = (applicationContext as NousApp).people.find(inputData.getString(Home.PERSON)) ?: return Result.success()   // removed since
         // Disconnected since it was enqueued: there is no address to register with.
         if (graph.settings.firebaseOptions == null || !graph.settings.configured) return Result.success()
+        if (graph.push.otherRuns()) return Result.success()   // the app can have started anew since, with the project of somebody else
         val token = try { FirebaseMessaging.getInstance().token.await() } catch (e: Exception) {
             if (e is CancellationException) throw e   // a newer registration takes its place
             graph.push.tokens.lastError = "token: ${e.message}"; graph.push.noToken(); return Result.retry()

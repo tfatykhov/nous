@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         people.shown.watching = null
         route = if (savedInstanceState == null) routeFor(intent, Route.Inbox)
             else if (savedInstanceState.getString("person") != people.shown.home.id) Route.Chat else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
-        if (savedInstanceState == null) takeShared(people.shown, intent)
+        if (savedInstanceState == null && isNewShare(intent)) people.share(intent)
         setContent {
             LaunchedEffect(people.shown.settings.appearance) { drawToTheEdges() }
             val hidden = people.shown.settings.askLock
@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         people.shown.run { if (isShare(intent) || intent.data != null) { watching = null; reading = null } }
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
-        takeShared(people.shown, intent)
+        if (isNewShare(intent)) people.share(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A notification tap carries `nouscompanion://s/<id>` for a card, `nouscompanion://u/<id>` for an update, `nouscompanion://u` for their list and `nouscompanion://c/<id>` for a reply in the chat. */
-    private fun routeFor(intent: Intent?, from: Route): Route {
+    private fun routeFor(intent: Intent?, behind: Route): Route {
         if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
         if (data.scheme != "nouscompanion") return route
@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
         }
         // The notification of another person leads to them, and one of somebody who is not here any more to nobody.
         val whose = people.find(data.getQueryParameter(Home.PERSON))?.takeIf { it.settings.configured } ?: return route
+        val from = if (whose === people.shown) behind else Route.Inbox   // the way back is not through what another person had open
         people.show(whose)
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox

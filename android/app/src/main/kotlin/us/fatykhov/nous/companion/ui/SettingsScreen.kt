@@ -335,17 +335,17 @@ private fun ConnectionDetails(graph: AppGraph, onBack: () -> Unit) {
                 "Registered" to (graph.push.tokens.registeredAt?.let(Words::time) ?: "Not since the app started"),
                 "Last problem" to (graph.push.tokens.lastError ?: "None"),
             )
-            LastCrash()
+            LastCrash(graph)
         }
     }
 }
 
 /** Nothing sends a crash by itself: the person does, to whom they choose. */
 @Composable
-private fun LastCrash() {
+private fun LastCrash(graph: AppGraph) {
     val t = LocalNousTheme.current
     val context = LocalContext.current
-    val report = remember { runCatching { lastCrash(context).readText() }.getOrNull() } ?: return
+    val report = remember { runCatching { lastCrash(graph.home).readText() }.getOrNull() } ?: return
     GroupHeading("Last crash", Modifier.padding(top = 12.dp))
     NousCard(gap = 8.dp) {
         Text(report, style = NousType.small, color = t.text, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()))

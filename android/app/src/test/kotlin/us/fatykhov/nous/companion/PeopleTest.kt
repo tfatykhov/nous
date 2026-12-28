@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -20,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.FirebaseApp
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -43,13 +45,17 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingLink
+import us.fatykhov.nous.companion.core.PairingWords
+import us.fatykhov.nous.companion.core.Update
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Appearance
 import us.fatykhov.nous.companion.data.DeviceCredential
 import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.People
+import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.Tombstones
+import us.fatykhov.nous.companion.push.UpdateAlerts
 import us.fatykhov.nous.companion.ui.CompanionRoot
 import us.fatykhov.nous.companion.ui.Route
 import java.io.File
@@ -273,6 +279,99 @@ class PeopleTest {
         idle("Nous keeps no device of them") { seen.any { it.url.encodedPath == "/a2ui/devices/unpair" } && !half.home.files.exists() }
         assertEquals(listOf(first), people.connected); assertSame(first, people.shown)
         assertFalse(half.settings.kept)
+    }
+
+    @Test fun whatIsSharedWaitsForThePersonItIsFor() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        first.settings.askLock = true; first.lock()
+        rule.setContent { CompanionRoot(people, route) { route = it } }
+        seen.clear()
+        rule.runOnIdle { people.share(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "A note")) }
+        rule.waitForIdle()
+        rule.onNode(hasText("Who is this for?")).assertExists()
+        rule.onNode(hasText("Person 1") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertSame(first, people.shown); assertFalse(people.sharing)
+        rule.onNode(hasText("Unlock") and hasClickAction()).assertExists()
+        assertEquals("not before the lock is open", "Water the beds", first.chat.draft); assertEquals("", new.chat.draft)
+        rule.runOnIdle { first.unlock(); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6)) }   // it waits that long for the chat, on a clock that stands still
+        rule.waitUntil(5_000) { rule.waitForIdle(); first.chat.draft == "Water the beds\nA note" }
+        assertEquals("", new.chat.draft)
+        rule.runOnIdle { people.share(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Another")) }
+        rule.waitForIdle()
+        rule.onNode(hasText("Not now") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertFalse(people.sharing); assertSame(first, people.shown)
+    }
+
+    @Test fun aCrashIsShownToThePersonItHappenedTo() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        lastCrash(first.home).writeText("of the first"); lastCrash(new.home).writeText("of the second")
+        new.pairing.disconnect { }
+        idle("their files are gone") { !new.home.files.exists() }
+        assertEquals("of the first", lastCrash(first.home).readText())
+        assertEquals("where it was", File(ctx.filesDir, "last-crash.txt"), lastCrash(first.home))
+    }
+
+    @Test fun theSwitchForTheScreenLockTakesNamesAndWordsOffTheNotifications() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        for (one in listOf(first, new)) {
+            Notifications.post(one.home, "s1", "Nous needs an answer", "", 2, null, one.alertName)
+            UpdateAlerts.post(one.home, 7, "report", Update(7, "report", "test", "The kiln", "Free from noon", "2026-12-28T10:00:00Z", null), one.alertName)
+        }
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        fun words() = nm.activeNotifications.map { n -> listOf(n.notification.extras.getCharSequence("android.subText"), n.notification.extras.getCharSequence("android.title")).joinToString("/") }.sorted()
+        assertTrue("${words()}", words().any { "Bea" in it && "The kiln" !in it } && words().count { "The kiln" in it } == 2)
+        new.askLock(true)
+        assertFalse("${words()}", words().any { "Bea" in it }); assertEquals("those of the first stay", 1, words().count { "The kiln" in it })
+        assertEquals("the approval still stands", 2, words().count { "Nous needs an answer" in it })
+    }
+
+    @Test fun aLinkThatIsNotFollowedLeavesNothingBehind() {
+        val people = people(); val here = people.shown
+        people.asked(PairingLink(base, "K7QM2XRD", "Bea"))
+        here.settings.baseUrl = base   // Connect was pressed, and the code was refused
+        people.linkRefused()
+        idle("no address is kept") { !here.settings.configured && !here.pairing.state.busy }
+        assertEquals(emptyList<AppGraph>(), people.connected)
+    }
+
+    @Test fun whoComesNextGetsNoDeviceNameOfAnother() {
+        before()
+        val people = people(); people.shown.settings.deviceName = "Name for the first only"
+        assertFalse("first only" in second(people).settings.deviceName)
+    }
+
+    @Test fun whatNousDidNotConfirmIsSaidAlsoWhenNobodyIsLeft() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        first.pairing.disconnect { }
+        idle("the first is gone") { people.connected == listOf(new) }
+        server.close()
+        new.pairing.disconnect { }
+        idle("nobody is left") { people.connected.isEmpty() && people.shown === first }
+        assertEquals(PairingWords.UNPAIRED_UNCONFIRMED, people.parting)
+    }
+
+    @Test fun ofTwoGoogleProjectsOnlyTheRunningOneHasAlerts() {
+        before()
+        val options = mapOf("project_id" to "one", "application_id" to "1:1:android:a", "api_key" to "A" + "b".repeat(38), "sender_id" to "1")
+        val people = people(); val first = people.shown
+        first.settings.firebaseOptions = options; first.settings.registration = "DONE"
+        val new = second(people)
+        new.settings.firebaseOptions = options + ("project_id" to "two"); new.settings.registration = "DONE"
+        new.push.initialiseIfConfigured()
+        try {
+            assertTrue(new.push.runs()); assertTrue(first.push.otherRuns())
+            assertEquals("whatever came of it before", NoAlerts.OTHER_PROJECT, first.push.noAlerts(rings = true)); assertNull(new.push.noAlerts(rings = true))
+        } finally { FirebaseApp.getApps(ctx).forEach { it.delete() } }
     }
 
     @Test fun withOnePersonNothingIsInTheWay() {

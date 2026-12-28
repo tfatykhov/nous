@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.People
 import java.io.File
 
@@ -19,7 +20,7 @@ class NousApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // First, so that it also sees a crash of what follows.
-        recordCrashes(lastCrash(this), "${appVersion()} Android ${Build.VERSION.SDK_INT} ${Build.MODEL}")
+        recordCrashes({ lastCrash(if (::people.isInitialized) people.shown.home else Home(this)) }, "${appVersion()} Android ${Build.VERSION.SDK_INT} ${Build.MODEL}")
         // What the player of a video site still kept after its visit. Android has its files open until the app ends.
         for (left in listOf(File(dataDir, "app_webview"), File(cacheDir, "WebView"))) left.deleteRecursively()
         people = People(this)

@@ -53,7 +53,6 @@ import androidx.lifecycle.withResumed
 import us.fatykhov.nous.companion.core.PairingLink
 import us.fatykhov.nous.companion.core.PersonName
 import us.fatykhov.nous.companion.data.AppGraph
-import us.fatykhov.nous.companion.data.PairingActions
 import us.fatykhov.nous.companion.data.People
 
 /** The app of the person on the screen. Nothing of one lives on in that of the next: each begins with screens of its own. */
@@ -63,6 +62,7 @@ fun CompanionRoot(people: People, route: Route, navigate: (Route) -> Unit) {
     key(graph.home.id) {
         val link = people.link
         if (link != null) Alone(graph) { LinkScreen(people, graph, link) }
+        else if (people.sharing) Alone(graph) { ShareScreen(people, graph) }
         else if (graph.locked) Alone(graph) { LockScreen(people, graph) }
         else CompanionApp(graph, route, navigate)
     }
@@ -113,18 +113,18 @@ internal fun personButton(graph: AppGraph): (@Composable () -> Unit)? {
 
 /** Everybody on this device. The one on the screen is marked in words. */
 @Composable
-private fun PersonRows(people: People, graph: AppGraph, chosen: () -> Unit) {
+private fun PersonRows(people: People, graph: AppGraph, choose: ((AppGraph) -> Unit)? = null, chosen: () -> Unit = {}) {
     val t = LocalNousTheme.current
     for (one in people.connected) key(one.home.id) {
         val name = people.nameOf(one); val here = one === graph
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Button) { chosen(); if (!here) people.show(one) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) { selected = here },
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { chosen(); if (choose != null) choose(one) else if (!here) people.show(one) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) { if (choose == null) selected = here },
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
             PersonSign(name, t.mine, t.text)
             Column(Modifier.widthIn(max = NO_END)) {
                 Text(name, style = NousType.row, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (here) Text("On the screen now", style = NousType.small, color = t.muted)
+                if (here && choose == null) Text("On the screen now", style = NousType.small, color = t.muted)
             }
         }
     }
@@ -175,7 +175,7 @@ private fun NameDialog(now: String, close: () -> Unit, keep: (String?) -> Unit) 
 private fun AskForLock(graph: AppGraph) {
     val t = LocalNousTheme.current
     val on = graph.settings.askLock
-    val lock = rememberScreenLock { graph.settings.askLock = !on }
+    val lock = rememberScreenLock { graph.askLock(!on) }
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch) { lock.ask("Nous", if (on) "To switch off the question for the screen lock" else "To switch on the question for the screen lock") }.padding(horizontal = 16.dp, vertical = 12.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
@@ -234,6 +234,20 @@ private fun LockScreen(people: People, graph: AppGraph) {
     }
 }
 
+/** What another app shares begins to go to a Nous as soon as it is in the message field, so it is asked first whose. */
+@Composable
+private fun ShareScreen(people: People, graph: AppGraph) {
+    BackHandler { people.shareNot() }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Nous")
+        Page(gap = 20.dp) {
+            Opening("Who is this for?", "It goes into that person's message field. Nothing is sent as a message before Send.")
+            NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) { PersonRows(people, graph, choose = people::shareWith) }
+            NousButton(onClick = people::shareNot, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Borderless) { Text("Not now") }
+        }
+    }
+}
+
 /** What a pressed link asks for. Any page can hold one, so the whole name of the computer stands here, and nothing was asked there yet. */
 @Composable
 private fun LinkScreen(people: People, graph: AppGraph, link: PairingLink) {
@@ -257,7 +271,7 @@ private fun LinkScreen(people: People, graph: AppGraph, link: PairingLink) {
                     onClick = { graph.pairing.clearNote(); connecting.connect(link.address, graph.settings.deviceName) { graph.pairing.pair(link.code, link.name) } },
                     modifier = Modifier.fillMaxWidth(), busy = busy, kind = ButtonKind.Primary,
                 ) { Text(if (busy) "Connecting…" else "Connect") }
-                NousButton(onClick = people::linkRefused, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy || work.running == PairingActions.Op.PAIR, kind = ButtonKind.Borderless) { Text("Not now") }
+                NousButton(onClick = people::linkRefused, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy, kind = ButtonKind.Borderless) { Text("Not now") }
             }
         }
     }

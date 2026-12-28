@@ -89,7 +89,7 @@ class PairingActions(private val graph: AppGraph) {
         graph.push.tokens.registeredAt = null
         Notifications.cancelAll(graph.home)
         graph.credential.clear()
-        lastCrash(graph.appContext).delete()
+        lastCrash(graph.home).delete()
         graph.settings.clear()
         onDone()
         graph.people?.removed(graph, PairingWords.UNPAIRED_UNCONFIRMED.takeIf { paired && !report.revoked })

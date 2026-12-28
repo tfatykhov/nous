@@ -61,7 +61,12 @@ class AppGraph(
     /** What happens now is seen by the person, so no alert has to say it. */
     val seen get() = shown && !locked
     fun lock() { if (settings.askLock && !locked) { hush(); locked = true } }
-    fun unlock() { locked = false }
+    fun unlock() { locked = false; people?.deliver() }
+    /** The switch for the screen lock. What already stands in Android's notifications says no more than a new one would. */
+    fun askLock(on: Boolean) {
+        settings.askLock = on
+        if (on) { UpdateAlerts.forget(home); ReplyAlerts.forget(home); Notifications.nameless(home) }
+    }
     /** Their name for an alert, where it helps: somebody else could be meant, and the person does not hide behind the screen lock. */
     val alertName: String? get() = people?.takeIf { it.connected.size > 1 && !settings.askLock }?.nameOf(this)
     /** Read at run time: the project generates no BuildConfig. A release build is not debuggable. */
@@ -219,7 +224,7 @@ class AppGraph(
         http.cancelStream()
         store.reset()   // its place in the events too: the next server counts them from its own start
         Notifications.cancelAll(home)
-        lastCrash(appContext).delete()   // the record of the last crash can quote what was shown
+        lastCrash(home).delete()   // the record of the last crash can quote what was shown
     }
 
     /**

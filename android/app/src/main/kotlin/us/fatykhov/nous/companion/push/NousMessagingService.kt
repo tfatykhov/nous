@@ -102,6 +102,12 @@ object Notifications {
     fun cancel(home: Home, surfaceId: String) {
         (home.context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(home.tag(surfaceId), PushManager.NOTIF_ID)
     }
+    /** Takes the name off those that are there. The words of a card's notification are the same for every card. */
+    fun nameless(home: Home) {
+        val nm = home.context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        for (sbn in nm.activeNotifications) if (home.tagged(sbn.tag) != null && sbn.id == PushManager.NOTIF_ID)
+            nm.notify(sbn.tag, sbn.id, Notification.Builder.recoverBuilder(home.context, sbn.notification).setSubText(null).setOnlyAlertOnce(true).build())
+    }
     /** Disconnect: nothing this phone shows for a person may outlive their registration. */
     fun cancelAll(home: Home) {
         val nm = home.context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

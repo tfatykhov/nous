@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 import java.util.UUID
 
@@ -112,7 +114,13 @@ class Settings(private val context: Context, home: Home = Home(context), private
         save()
     }
 
-    @Synchronized private fun save() { file.parentFile?.mkdirs(); file.outputStream().use { props.store(it, null) } }
+    /** In one step: half a file would say of a person that they are nobody. */
+    @Synchronized private fun save() {
+        file.parentFile?.mkdirs()
+        val new = File(file.path + ".new")
+        new.outputStream().use { props.store(it, null) }
+        Files.move(new.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
 
     companion object {
         /** The same checks the server runs (spec §6.2): malformed options crash FCM's sync thread. */

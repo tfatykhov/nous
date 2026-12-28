@@ -71,6 +71,7 @@ import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Endpoints
 import us.fatykhov.nous.companion.push.NoAlerts
@@ -114,7 +115,7 @@ class ConnectScreensTest {
     private var route by mutableStateOf<Route>(Route.Inbox)
     private lateinit var graph: AppGraph
 
-    @After fun close() { graph.engine.stop(); server.close(); graph.push.tokens.lastError = null; lastCrash(ctx).delete() }
+    @After fun close() { graph.engine.stop(); server.close(); graph.push.tokens.lastError = null; lastCrash(Home(ctx)).delete() }
 
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
     private val notPaired = """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}"""
@@ -364,9 +365,9 @@ class ConnectScreensTest {
 
     @Test fun removing_the_phone_deletes_the_last_crash() {
         graph(base, paired = true); show()
-        lastCrash(ctx).writeText("report")
+        lastCrash(Home(ctx)).writeText("report")
         remove()
-        assertTrue(!lastCrash(ctx).exists())
+        assertTrue(!lastCrash(Home(ctx)).exists())
     }
 
     /** The next Nous must not show what was answered to this one, also when a reply comes after the phone was removed. */
@@ -526,7 +527,7 @@ class ConnectScreensTest {
         button("Back").performClick()
 
         val report = "0.1.57-beta Android 34 Pixel 8 2026-12-22 14:05 UTC\njava.lang.IllegalStateException: boom\n" + "\tat somewhere\n".repeat(200)
-        lastCrash(ctx).writeText(report)
+        lastCrash(Home(ctx)).writeText(report)
         button("Connection details").performScrollTo().performClick()
         heading("Last crash").assertExists()
         rule.onNodeWithText(report).assertExists()   // all that is sent can be read before

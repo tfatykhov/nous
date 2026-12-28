@@ -71,6 +71,9 @@ class PushManager(private val home: Home, private val settings: Settings, privat
     /** Alerts can come: the project that runs is the one of this person's Nous. */
     fun runs(): Boolean = running().let { on -> on != null && settings.firebaseOptions?.let { it["project_id"] == on.projectId && it["application_id"] == on.applicationId && it["sender_id"] == on.gcmSenderId } == true }
 
+    /** Google's service runs, but not with the project of this person's Nous: its token would be of no use there. */
+    fun otherRuns(): Boolean = running() != null && !runs()
+
     private fun otherProject() = if (another()) ANOTHER_PROJECT else "New settings from Nous. Close the app and open it again."
 
     /** Fetch `/a2ui/push/config` (404 == disabled) and cache validated options; then register. */
@@ -88,14 +91,14 @@ class PushManager(private val home: Home, private val settings: Settings, privat
         val opts = listOf("project_id", "application_id", "api_key", "sender_id").associateWith { text(it) ?: "" }
         if (!Settings.validFirebaseOptions(opts)) { status = "Nous sent settings that cannot be used"; return }
         settings.firebaseOptions = opts
-        if (running() != null && !runs()) { status = otherProject(); if (another()) settle(NoAlerts.OTHER_PROJECT); return }
+        if (otherRuns()) { status = otherProject(); if (another()) settle(NoAlerts.OTHER_PROJECT); return }
         initialiseIfConfigured()
         registerIfPossible()
     }
 
     fun registerIfPossible() {
         if (settings.firebaseOptions == null || !settings.configured) return
-        if (running() != null && !runs()) return   // an address of that project is of no use to this Nous
+        if (otherRuns()) return   // an address of that project is of no use to this Nous
         WorkManager.getInstance(context).enqueueUniqueWork(
             work, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<TokenWorker>().setInputData(workDataOf(Home.PERSON to home.id)).build(),
         )
@@ -143,6 +146,7 @@ class PushManager(private val home: Home, private val settings: Settings, privat
         return when {
             !rings -> NoAlerts.BLOCKED
             settings.firebaseOptions == null -> NoAlerts.NOT_SENT
+            otherRuns() && another() -> NoAlerts.OTHER_PROJECT   // whatever came of an earlier registration
             else -> NoAlerts.entries.find { it.name == settings.registration }
         }
     }
