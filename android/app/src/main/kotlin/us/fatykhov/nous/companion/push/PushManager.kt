@@ -146,7 +146,7 @@ class PushManager(private val home: Home, private val settings: Settings, privat
         return when {
             !rings -> NoAlerts.BLOCKED
             settings.firebaseOptions == null -> NoAlerts.NOT_SENT
-            otherRuns() && another() -> NoAlerts.OTHER_PROJECT   // whatever came of an earlier registration
+            otherRuns() -> if (another()) NoAlerts.OTHER_PROJECT else NoAlerts.NOT_SENT   // whatever came of an earlier registration
             else -> NoAlerts.entries.find { it.name == settings.registration }
         }
     }

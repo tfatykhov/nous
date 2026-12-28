@@ -105,8 +105,14 @@ object Notifications {
     /** Takes the name off those that are there. The words of a card's notification are the same for every card. */
     fun nameless(home: Home) {
         val nm = home.context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        for (sbn in nm.activeNotifications) if (home.tagged(sbn.tag) != null && sbn.id == PushManager.NOTIF_ID)
-            nm.notify(sbn.tag, sbn.id, Notification.Builder.recoverBuilder(home.context, sbn.notification).setSubText(null).setOnlyAlertOnce(true).build())
+        for (sbn in nm.activeNotifications) if (home.tagged(sbn.tag) != null && sbn.id == PushManager.NOTIF_ID) {
+            val one = Notification.Builder.recoverBuilder(home.context, sbn.notification).setSubText(null).setOnlyAlertOnce(true)
+            // Android counts its time from the start again.
+            val rest = sbn.notification.timeoutAfter - (System.currentTimeMillis() - sbn.postTime)
+            if (sbn.notification.timeoutAfter > 0 && rest <= 0) { nm.cancel(sbn.tag, sbn.id); continue }
+            if (sbn.notification.timeoutAfter > 0) one.setTimeoutAfter(rest)
+            nm.notify(sbn.tag, sbn.id, one.build())
+        }
     }
     /** Disconnect: nothing this phone shows for a person may outlive their registration. */
     fun cancelAll(home: Home) {

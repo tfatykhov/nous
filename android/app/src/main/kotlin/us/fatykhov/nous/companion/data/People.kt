@@ -82,11 +82,13 @@ class People(
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        lockIfAway()
         inFront = true
-        // Long enough to pick a file in another app and come back.
-        if (left != 0L && SystemClock.elapsedRealtime() - left > AWAY_MS) shown.lock()
         shown.lifecycle.onStart(owner)
     }
+
+    /** Long enough to pick a file in another app and come back. */
+    private fun lockIfAway() { if (!inFront && left != 0L && SystemClock.elapsedRealtime() - left > AWAY_MS) shown.lock() }
 
     override fun onStop(owner: LifecycleOwner) {
         inFront = false
@@ -111,7 +113,8 @@ class People(
 
     fun share(intent: Intent) {
         shared = intent; receiver = null
-        sharing = connected.size > 1
+        lockIfAway()   // a share can come before [onStart]
+        sharing = connected.size > 1 || adding != null
         if (!sharing) shareWith(connected.singleOrNull() ?: shown)
     }
 
@@ -190,7 +193,7 @@ class People(
         val here = shown
         val free = !here.settings.configured || here.credential.pairedFor(here.settings.baseUrl) == null && Endpoints.of(here.settings.baseUrl)?.origin == Endpoints.of(pressed.address)?.origin
         if (!free) { cancelAdding(); add() }
-        fresh = !shown.settings.configured
+        fresh = !shown.settings.configured || link != null && fresh   // a second link while the first is still asked
         link = pressed
     }
 

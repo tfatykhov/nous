@@ -306,6 +306,29 @@ class PeopleTest {
         assertFalse(people.sharing); assertSame(first, people.shown)
     }
 
+    @Test fun aShareAfterAWhileComesBehindTheScreenLock() {
+        before()
+        val people = people(); val first = people.shown
+        first.settings.askLock = true
+        people.onStart(owner); people.onStop(owner)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(61))
+        people.share(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "A note"))   // before the app is told that it is in front again
+        assertTrue(first.locked)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
+        assertEquals("Water the beds", first.chat.draft)
+    }
+
+    @Test fun aShareWhileSomebodyIsBeingAddedAsksForWhom() {
+        before()
+        val people = people(); val first = people.shown
+        people.add()
+        val half = people.shown
+        people.share(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "A note"))
+        assertTrue(people.sharing); assertSame("the adding goes on", half, people.shown)
+        people.shareNot()
+        assertSame(half, people.adding); assertEquals("Water the beds", first.chat.draft)
+    }
+
     @Test fun aCrashIsShownToThePersonItHappenedTo() {
         before()
         val people = people(); val first = people.shown
@@ -337,6 +360,7 @@ class PeopleTest {
         val people = people(); val here = people.shown
         people.asked(PairingLink(base, "K7QM2XRD", "Bea"))
         here.settings.baseUrl = base   // Connect was pressed, and the code was refused
+        people.asked(PairingLink(base, "K7QM2XRE", "Bea"))   // the next try
         people.linkRefused()
         idle("no address is kept") { !here.settings.configured && !here.pairing.state.busy }
         assertEquals(emptyList<AppGraph>(), people.connected)
@@ -371,6 +395,10 @@ class PeopleTest {
         try {
             assertTrue(new.push.runs()); assertTrue(first.push.otherRuns())
             assertEquals("whatever came of it before", NoAlerts.OTHER_PROJECT, first.push.noAlerts(rings = true)); assertNull(new.push.noAlerts(rings = true))
+            new.settings.firebaseOptions = null   // or the removal asks WorkManager, which this test does not start
+            new.pairing.disconnect { }
+            idle("the other is gone") { people.connected == listOf(first) }
+            assertEquals("until the app starts anew", NoAlerts.NOT_SENT, first.push.noAlerts(rings = true))
         } finally { FirebaseApp.getApps(ctx).forEach { it.delete() } }
     }
 
