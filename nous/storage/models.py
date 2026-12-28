@@ -51,6 +51,62 @@ class MemberSharing(Base):
     items: Mapped[list] = mapped_column(JSONB, default=list)
     pending: Mapped[dict] = mapped_column(JSONB, default=dict)
 
+    paused: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
+
+class Peer(Base):
+    """A direct, individually revocable connection. Keep its history after disconnect."""
+    __tablename__ = "peers"
+    __table_args__ = {"schema": "nous_system"}
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    origin: Mapped[str] = mapped_column(Text)
+    mode: Mapped[str] = mapped_column(Text)
+    invited: Mapped[bool] = mapped_column(Boolean)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    state: Mapped[str] = mapped_column(Text, default="connected")
+    incoming: Mapped[bytes | None] = mapped_column(LargeBinary)
+    key_id: Mapped[str | None] = mapped_column(Text)
+    nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    sealed: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent: Mapped[int] = mapped_column(Integer, default=0)
+    received: Mapped[int] = mapped_column(Integer, default=0)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    notice: Mapped[str] = mapped_column(Text, default="")
+
+
+class PeerEvent(Base):
+    """One ordered outbox entry or inbound receipt. A topic may span several direct connections."""
+    __tablename__ = "peer_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["agent_id", "peer_id"], ["nous_system.peers.agent_id", "nous_system.peers.id"]),
+        UniqueConstraint("agent_id", "peer_id", "outgoing", "seq"),
+        Index("ix_peer_history", "agent_id", "peer_id", "created"),
+        {"schema": "nous_system"},
+    )
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    peer_id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid.uuid4)
+    outgoing: Mapped[bool] = mapped_column(Boolean)
+    seq: Mapped[int | None] = mapped_column(Integer)
+    digest: Mapped[bytes | None] = mapped_column(LargeBinary)
+    topic: Mapped[uuid.UUID] = mapped_column(UUID)
+    kind: Mapped[str] = mapped_column(Text)
+    target: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    body: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    remembered: Mapped[bool] = mapped_column(Boolean, default=False)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+    context: Mapped[dict] = mapped_column(JSONB, default=dict)
+
 
 class Agent(Base):
     __tablename__ = "agents"

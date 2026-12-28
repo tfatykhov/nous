@@ -67,27 +67,33 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-describe('Sharing', () => {
-  it('stays hidden without the sharing volume', async () => {
+describe('Between the Nouses', () => {
+  it('stays hidden without protected connections', async () => {
     await shown();
-    expect(screen.queryByLabelText('Member name')).toBeNull();
+    expect(screen.queryByText('Between the Nouses')).toBeNull();
   });
 
-  it('saves a name and takes back a dated item without an approval action', async () => {
-    const item = { id: 'one', date: '2026-01-02', text: 'The gate opens at noon.' };
-    serve({ sharing: { name: '', items: [] } });
-    handlers['POST /autonomy/sharing'] = () => [200, { name: 'Member', items: [item] }];
+  it('pairs by explicit address, displays quoted text and asks before disconnecting', async () => {
+    const empty = { pending: null, people: [], paused: false };
+    const item = { id: 'one', time: '2026-01-02', text: '<b>Gate opens at noon</b>', outgoing: false,
+      topic: 't', reason: 'Coordinate a plan', kind: 'message', tokens: 2, status: 'received' };
+    const person = { id: 'p', name: 'Blue', items: [item], state: 'connected', version: 1, date: item.time };
+    serve({ sharing: empty });
+    handlers['POST /autonomy/sharing'] = () => [200, { ...empty, people: [person] }];
     render(Settings);
-    await fireEvent.input(await screen.findByLabelText('Member name'), { target: { value: 'Member' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await fireEvent.click(await screen.findByText('Connect another Nous'));
+    await fireEvent.input(screen.getByLabelText('Person’s name'), { target: { value: 'Blue' } });
+    await fireEvent.input(screen.getByLabelText(/private HTTPS address/), { target: { value: 'https://blue.test' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show a code' }));
     expect(await screen.findByText(item.text)).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Sharing with Member' })).toBeTruthy();
-    expect(screen.getByText(item.date)).toBeTruthy();
-    handlers['POST /autonomy/sharing'] = () => [200, { name: 'Member', items: [], warning: 'Check the file.' }];
-    await fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
-    expect(await screen.findByText('Check the file.')).toBeTruthy();
-    expect(screen.queryByText(item.text)).toBeNull();
-    expect(sent('POST').map(c => c.body)).toEqual([{ name: 'Member' }, { withdraw: 'one' }]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    expect(sent('POST')).toHaveLength(1);
+    handlers['POST /autonomy/sharing'] = () => [200, empty];
+    await fireEvent.click(screen.getByRole('button', { name: 'Disconnect Blue' }));
+    expect(sent('POST').map(c => c.body)).toEqual([
+      { action: 'offer', name: 'Blue', address: 'https://blue.test', setup: 'neither' },
+      { action: 'disconnect', connection: 'p' },
+    ]);
   });
 });
 

@@ -67,6 +67,16 @@ The Tools settings cover background permissions. To limit interactive chat as we
 NOUS_TOOL_ALLOWLIST=learn_fact,recall_deep,web_search,web_fetch,schedule_task,list_tasks,cancel_task,send_file,show_chart,show_web_media,ask_with_card,push_surface,compose_surface
 ```
 
+**Connect two private installations**
+
+Each installation keeps its own database and credentials. In **Settings → Between the Nouses**, select **Connect another Nous**. Browser setup supplies the dashboard login, credential key and separate command user. On a manually managed installation configure all three before connecting. Allow only the other machine to reach the private HTTPS endpoint `POST /peer/v1`. Never add owner credentials to that path at the proxy. Check that both machines can resolve each other's HTTPS name, including when a Tailscale machine is shared between accounts.
+
+1. On the first dashboard give the other person a unique name, enter their private HTTPS origin and select who did the setup. Choose **Show a code**.
+2. On the second dashboard enter a name, the first machine's HTTPS origin and the code within five minutes. On the first dashboard choose **Check connections**, verify the address and confirm.
+3. Use **Check connections** to review each person's messages. In the paired app send `/between` and use the command shown for that person. Only the two connected installations can exchange messages. Each additional person needs a separate connection.
+
+You can disconnect locally even when the other machine is offline. This stops future delivery and removes received notes from recall here. Old messages stay in the history. The other machine may keep its copy until it also disconnects. Disconnect before restoring a backup. A mismatch in delivery order pauses that connection until you disconnect and pair again.
+
 **Back up each VM**
 
 Keep a matched, encrypted backup outside the VM. On a fresh browser installation using the default database role, run these commands from the project directory. Set `BACKUP` to a new directory on a private encrypted mount. For a [hardened database](reference/database-roles.md) use `nous_admin` for the dump and save the role configuration too.

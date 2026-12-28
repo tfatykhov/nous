@@ -629,17 +629,6 @@ def _register_default_handlers(router: ActionRouter) -> None:
         if option not in offered:
             return ActionResult(ok=False, message=f"option {option!r} was not offered by this surface")
         key = getattr(ctx.surface, "dedup_key", None) or ""
-        if key.startswith("member-share:"):
-            from nous import sharing
-
-            try:
-                answer = await sharing.choose(
-                    router._db, router._settings, key.removeprefix("member-share:"), option,
-                    proof="companion", session=ctx.surface.session_id, summary=ctx.surface.data_model.get("summary"),
-                )
-            except sharing.Refused as exc:
-                return ActionResult(ok=False, message=str(exc))
-            return ActionResult(message=answer, resolve_surface=True, data_patches=[("/summary", answer)])
         if key.startswith("goal-resume:"):
             from nous.goals import awaiting
             from nous.goals.store import GoalRefused

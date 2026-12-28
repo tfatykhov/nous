@@ -41,6 +41,8 @@ async def test_all_tables_exist(db):
         ("nous_system", "agent_identity"),
         ("nous_system", "schema_migrations"),
         ("nous_system", "member_sharing"),
+        ("nous_system", "peers"),
+        ("nous_system", "peer_events"),
         ("nous_system", "config"),
         ("nous_system", "behavior_snapshots"),
         ("nous_system", "context_log"),

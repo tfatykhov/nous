@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import select, text
 from test_fact_writes_fail_closed import ANCHOR, UPDATE_NEW, _vec
 
-from nous import main, sharing
+from nous import main
 from nous.api.execution_context import ExecutionContext
 from nous.api.models import ApiResponse
 from nous.config import Settings
@@ -301,13 +301,6 @@ async def test_owner_markers_never_enter_member_chat(instances, monkeypatch, tmp
     from nous.heart.schemas import EpisodeInput, FactInput
 
     owner, member = instances
-    from nous.storage.models import MemberSharing
-
-    folder = tmp_path / "sharing"
-    folder.mkdir()
-    monkeypatch.setattr(sharing, "DIRECTORY", folder)
-    monkeypatch.setattr(sharing, "enabled", lambda settings: not settings.member_mode)
-    approved = "The lantern is blue. " + secrets.token_hex(8)
     fact, decision, episode, filename, contents = [secrets.token_hex(12) for _ in range(5)]
     markers = (fact, decision, episode, filename, contents)
     requests = []
@@ -354,7 +347,7 @@ async def test_owner_markers_never_enter_member_chat(instances, monkeypatch, tmp
         sent = requests[start:]
         assert reply == "I checked the garden notes."
         prompts = [str(p["system"]) for p in sent if "Member test identity" in str(p["system"])]
-        assert prompts and all((approved in p) == (turn in ("first", "next")) for p in prompts)
+        assert prompts and all(marker not in str(sent) for marker in markers)
         results = [
             block
             for p in sent
@@ -371,14 +364,6 @@ async def test_owner_markers_never_enter_member_chat(instances, monkeypatch, tmp
 
     c = await main.create_components(owner)
     try:
-        db = c["database"]
-        await sharing.change(db, owner, name=secrets.token_hex(4))
-        nonce = secrets.token_hex(16)
-        async with db.session() as session, session.begin():
-            row = await session.get(MemberSharing, owner.agent_id)
-            row.pending = {nonce: dict(text=approved, proof="companion", session="room")}
-        await sharing.choose(db, owner, nonce, "yes", proof="companion", session="room", summary=approved)
-        [item] = (await sharing.overview(db, owner))["items"]
         heart = c["heart"]
         saved = await heart.learn(
             FactInput(
@@ -429,14 +414,6 @@ async def test_owner_markers_never_enter_member_chat(instances, monkeypatch, tmp
             await c["heart"].end_episode(note.id, "success")
         await sleep(c)
         await chat(client, c, "next")
-        db = Database(owner)
-        try:
-            await sharing.change(db, owner, withdraw=item["id"])
-        finally:
-            await db.disconnect()
-        await chat(client, c, "withdrawn")
-        (folder / "items.json").write_text("{")
-        await chat(client, c, "broken")
 
 
 def test_member_network(tmp_path, empty_cluster):
@@ -444,7 +421,6 @@ def test_member_network(tmp_path, empty_cluster):
     project = "member-" + secrets.token_hex(6)
     owner_net, db_net, owner = project + "-owner", project + "-db", project + "-peer"
     env = {**os.environ, "MEMBER_IMAGE": IMAGE, "MEMBER_DB_NETWORK": db_net}
-    volume = env["MEMBER_SHARE_VOLUME"] = project + "-sharing"
     for key in (
         "CHAT_ID",
         "DB_PASSWORD",
@@ -485,9 +461,7 @@ def test_member_network(tmp_path, empty_cluster):
         env["NOUS_COMMAND_USER"] = command_user
         config = json.loads(run("docker", "compose", "--env-file", "/dev/null", "-f", "docker-compose.yml",
                                 "-p", project, "config", "--format", "json"))
-        [mount] = [m for m in config["services"]["nous"]["volumes"] if m["target"] == "/var/lib/nous/sharing"]
-        assert mount.get("source") == ("member-shares" if command_user else None)
-        assert not mount.get("read_only")
+        assert all(m["target"] != "/var/lib/nous/sharing" for m in config["services"]["nous"]["volumes"])
     rendered = json.loads(run(*compose, "config", "--format", "json"))["services"]
     assert set(rendered) == {"member-api", "member-telegram"}
     assert set(rendered["member-telegram"]["networks"]) == {"member-chat"}
@@ -503,10 +477,7 @@ def test_member_network(tmp_path, empty_cluster):
             stack.callback(run, "docker", "network", "rm", net)
             run("docker", "network", "connect", "--alias", "member-postgres", net, postgres)
             stack.callback(run, "docker", "network", "disconnect", net, postgres)
-        run("docker", "volume", "create", volume)
-        stack.callback(run, "docker", "volume", "rm", volume)
-        run("docker", "run", "-d", "--network", owner_net, "--name", owner,
-            "-v", volume + ":/var/lib/nous/sharing", IMAGE, "sleep", "infinity")
+        run("docker", "run", "-d", "--network", owner_net, "--name", owner, IMAGE, "sleep", "infinity")
         stack.callback(run, "docker", "rm", "-fv", owner)
         stack.callback(run, *compose, "down", "-v")
         run(*compose, "up", "-d", "--no-deps", "member-api")
@@ -516,17 +487,8 @@ def test_member_network(tmp_path, empty_cluster):
         assert {m["Name"] for m in mounts if m["Destination"] != "/var/lib/postgresql/data"} == {
             project + "_member-workspace",
             project + "_member-chat-files",
-            volume,
         }
-        assert not next(m["RW"] for m in mounts if m["Name"] == volume)
         assert not rendered["member-telegram"].get("volumes")
-        folder = "/var/lib/nous/sharing"
-        run("docker", "exec", owner, "chmod", "0700", folder)
-        run("docker", "exec", owner, "touch", folder + "/items.json")
-        for user in ("1000:1000", "1010:1000"):
-            run("docker", "exec", "-u", user, owner, "sh", "-ec",
-                f"! touch {folder}/other && ! echo fail > {folder}/items.json && ! cat {folder}/items.json")
-        run("docker", "exec", api, "sh", "-ec", f"cat {folder}/items.json && ! touch {folder}/other")
         assert run("docker", "exec", postgres, "getent", "hosts", owner)
         assert run("docker", "exec", api, "getent", "hosts", "member-postgres")
         assert subprocess.run(["docker", "exec", api, "getent", "hosts", owner]).returncode == 2

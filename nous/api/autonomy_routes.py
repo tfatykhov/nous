@@ -97,8 +97,13 @@ class _Body(BaseModel):
 
 
 class SharingChange(_Body):
-    name: str | None = None
-    withdraw: str | None = None
+    action: str
+    connection: str | None = None
+    address: str = ""
+    name: str = ""
+    setup: str = ""
+    code: str | None = None
+    page: StrictInt = 1
 
 
 class LimitChange(_Body):
@@ -366,7 +371,7 @@ def registered_tools(dispatcher: Any) -> dict[str, str]:
 
 
 def build_autonomy_routes(
-    *, database: Any, settings: Any, store: Any, dispatcher: Any, guard: OwnerGuard
+    *, database: Any, settings: Any, store: Any, dispatcher: Any, guard: OwnerGuard, peers=None
 ) -> list[Route]:
     """The autonomy routes, every one behind ``guard``. ``store`` is the app's ``AutonomyStore`` (main.py passes
     its lazy proxy, falsy until the lifespan built one and always with the flag off) and ``dispatcher`` the tool
@@ -678,20 +683,21 @@ def build_autonomy_routes(
         return JSONResponse({"enabled": True, "changes": [change_row(change) for change in changes]})
 
     async def change_sharing(request: Request) -> Response:
-        from nous import sharing
+        from nous.peers.transport import Offline, Refused
 
         try:
             body = await _parse(request, SharingChange)
-            await sharing.change(database, settings, **body.model_dump())
-            return JSONResponse(await sharing.overview(database, settings))
-        except (_BadRequest, sharing.Refused) as exc:
+            if not peers:
+                raise Refused("Connections unavailable.")
+            return JSONResponse(await peers.change(**body.model_dump()), headers={"Cache-Control": "no-store"})
+        except (_BadRequest, Refused) as exc:
             return _error(400, str(exc))
+        except Offline:
+            return _error(503, "Check the private HTTPS address and try again.")
 
     async def settings_list(request: Request) -> Response:
         """GET /autonomy/settings"""
-        from nous import sharing
-
-        extra = {"sharing": await sharing.overview(database, settings)} if sharing.enabled(settings) else {}
+        extra = {"sharing": await peers.overview()} if peers and peers.enabled() else {}
         current = store_now()
         if current is None:
             return JSONResponse({"enabled": False, **extra})

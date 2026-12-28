@@ -39,7 +39,6 @@ DB connection vars are **unprefixed** (shared with docker-compose). All others u
 | `NOUS_IDENTITY_PROMPT` | Built-in default | **Agent identity.** First section of every system prompt. How Nous knows who it is, what tools it has, and how to behave. Override to customize. |
 | `NOUS_AGENT_ID` | `nous-default` | Agent identifier |
 | `NOUS_TOOL_ALLOWLIST` | (empty) | Comma-separated exact tool names. Empty leaves registration unrestricted. The [phone example](../quickstart.md#use-the-android-app-without-telegram) includes the chat-only tools `ask_with_card`, `show_chart` and `show_web_media`. Unknown local names stop startup. Unavailable MCP names are logged. |
-| `MEMBER_SHARE_VOLUME` | (required for member Compose) | Owner project's transfer volume, mounted read only in the member API. Recreate to change it. The owner requires `NOUS_COMMAND_USER=nous-shell`. See [member setup](member.md). |
 | `NOUS_MEMBER_MODE` | `false` | Run a dedicated text-only instance with a nonempty tool list, a separate seeded database and an explicit identity. Reject owner credentials. |
 | `NOUS_MEMBER_CHAT_SECRET` | (empty) | Member Telegram process only. A separate random secret for the chat routes. |
 | `NOUS_MEMBER_CHAT_SECRET_SHA256` | (empty) | Member API only. Hex SHA-256 of the chat secret. These four controls require restart and stay off the settings pages so a running instance cannot widen its own access. |
