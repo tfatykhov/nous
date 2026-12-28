@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import { problemText } from '../../lib/autonomy_settings';
+  import { fmtDay, fmtUtc } from '../../lib/harness';
   import { changeSharing, type SharingAction, type SharingState } from '../../lib/settings';
 
   let { initial }: { initial: SharingState } = $props();
@@ -37,10 +38,10 @@
 <section aria-labelledby="between-title">
   <header>
     <h2 id="between-title">Between the Nouses</h2>
-    <Button variant="outline" size="sm" disabled={busy} onclick={() => void save({ action: 'list' })}>Check connections</Button>
+    <Button class="max-md:min-h-11" variant="outline" size="sm" disabled={busy} onclick={() => void save({ action: 'list' })}>Check connections</Button>
   </header>
   <p>Only people connected here can exchange messages with this Nous. Send <code>/between</code> in the phone app to see the same list.</p>
-  <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'mode', mode: shared.paused ? 'resume' : 'pause' })}>
+  <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'mode', mode: shared.paused ? 'resume' : 'pause' })}>
     {shared.paused ? 'Resume connections' : 'Pause everything'}
   </Button>
   {#if shared.paused}<p role="status">All exchanges are paused.</p>{/if}
@@ -54,13 +55,13 @@
         <p>Enter this code on the other dashboard within five minutes. Then check connections here.</p>
       {:else if current.stage === 'confirm'}
         <p>Check that the name and address match the person who entered your code.</p>
-        <Button disabled={busy} onclick={() => void save({ action: 'confirm', connection: current?.id })}>Confirm connection</Button>
+        <Button class="max-md:min-h-11" disabled={busy} onclick={() => void save({ action: 'confirm', connection: current?.id })}>Confirm connection</Button>
       {:else if current.stage === 'waiting'}
         <p>Confirm on the other dashboard, then check connections here.</p>
       {:else}
         <p>Check connections when the code has been entered, or cancel and start again.</p>
       {/if}
-      <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'cancel', connection: current?.id })}>Cancel</Button>
+      <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'cancel', connection: current?.id })}>Cancel</Button>
     </div>
   {:else if shared.people.filter(p => p.state !== 'disconnected').length < 10}
     <details>
@@ -80,7 +81,7 @@
         </label>
         <p>{setup === 'here' ? 'Starts with Decides itself. Automatic checks can miss private details.' : 'Starts with Asks me first.'}</p>
         <label>Code from the other dashboard (optional)<input bind:value={code} maxlength="12" autocomplete="off" /></label>
-        <Button type="submit" disabled={busy || !address.trim() || !name.trim()}>{code.trim() ? 'Use code' : 'Show a code'}</Button>
+        <Button class="max-md:min-h-11" type="submit" disabled={busy || !address.trim() || !name.trim()}>{code.trim() ? 'Use code' : 'Show a code'}</Button>
       </form>
     </details>
   {/if}
@@ -88,7 +89,7 @@
     <article>
       <header>
         <h3>{person.name}</h3>
-        <span>{person.state} · v{person.version} · {new Date(person.date).toLocaleDateString()}</span>
+        <span>{person.state} · v{person.version} · {fmtDay(person.date)}</span>
       </header>
       {#if person.state === 'connected'}
         <fieldset disabled={busy}>
@@ -112,35 +113,35 @@
       {#if person.notice}
         <p class="warning">{person.notice}</p>
         {#if person.state === 'connected'}
-          <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'retry', connection: person.id })}>Retry delivery</Button>
+          <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'retry', connection: person.id })}>Retry delivery</Button>
         {/if}
       {/if}
       {#if !person.items}
-        <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id })}>Show history</Button>
+        <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id })}>Show history</Button>
       {:else}
         {#each person.items as item (item.id)}
           <div class="message">
             <b>{item.outgoing ? 'To' : 'From'} {person.name} · {item.reason}</b>
             <p dir="auto">{item.text || 'Taken back'}</p>
-            <span>{new Date(item.time).toLocaleString()} · {item.status} · Topic {item.topic.slice(0, 8)} · {item.tokens} tokens</span>
+            <span>{fmtUtc(item.time)} · {item.status} · Topic {item.topic.slice(0, 8)} · {item.tokens} tokens</span>
           </div>
         {:else}
           <p>No messages yet.</p>
         {/each}
         {#if person.older}
-          <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id, page: (person.page ?? 1) + 1 })}>Earlier</Button>
+          <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id, page: (person.page ?? 1) + 1 })}>Earlier</Button>
         {/if}
         {#if (person.page ?? 1) > 1}
-          <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id, page: (person.page ?? 1) - 1 })}>Newer</Button>
+          <Button class="max-md:min-h-11" variant="outline" disabled={busy} onclick={() => void save({ action: 'list', connection: person.id, page: (person.page ?? 1) - 1 })}>Newer</Button>
         {/if}
       {/if}
       {#if person.state !== 'disconnected'}
         {#if removing === person.id}
           <p>Disconnect {person.name}? This cancels waiting messages and removes their notes from recall. Your history stays here.</p>
-          <Button disabled={busy} onclick={() => void save({ action: 'disconnect', connection: person.id })}>Disconnect {person.name}</Button>
-          <Button variant="outline" onclick={() => removing = ''}>Keep connected</Button>
+          <Button class="max-md:min-h-11" disabled={busy} onclick={() => void save({ action: 'disconnect', connection: person.id })}>Disconnect {person.name}</Button>
+          <Button class="max-md:min-h-11" variant="outline" onclick={() => removing = ''}>Keep connected</Button>
         {:else}
-          <Button variant="outline" size="sm" onclick={() => removing = person.id}>Disconnect</Button>
+          <Button class="max-md:min-h-11" variant="outline" size="sm" onclick={() => removing = person.id}>Disconnect</Button>
         {/if}
       {/if}
     </article>
@@ -163,9 +164,8 @@
   fieldset { display: flex; gap: 1rem; flex-wrap: wrap; margin-block: .75rem; }
   legend { font-weight: 600; margin-bottom: .25rem; }
   fieldset label { display: flex; align-items: center; min-height: 2.75rem; }
-  form input, select { padding: .625rem; min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  form input, select { padding: .625rem; min-width: 0; width: 100%; border: 1px solid var(--field-border); border-radius: var(--radius-sm); }
   strong { display: block; font: bold 1.375rem/1.6 monospace; letter-spacing: .08em; }
   .message { margin-block: .875rem; padding-inline-start: .75rem; border-inline-start: 2px solid var(--border); }
   .message p { white-space: pre-wrap; }
-  @media (max-width: 48rem) { section :global(button) { min-height: 2.75rem; } }
 </style>
