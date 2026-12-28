@@ -1,0 +1,68 @@
+# Optional second instance. See docs/reference/member.md for database and network setup.
+x-member: &member
+  image: ${MEMBER_IMAGE:?set the same image as the owner}
+  profiles: [member]
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 60s
+  mem_limit: 2g  # a runaway here must not take the memory of the owner's instance
+
+x-member-settings: &member-settings
+  NOUS_MEMBER_MODE: "true"
+  NOUS_TOOL_ALLOWLIST: learn_fact,recall_deep,web_search,web_fetch,schedule_task,list_tasks,cancel_task
+  NOUS_TELEGRAM_CHAT_ID: ${MEMBER_CHAT_ID:?set the private chat}
+
+services:
+  member-api:
+    <<: *member
+    networks: [member-chat, member-db]
+    environment:
+      <<: *member-settings
+      DB_HOST: member-postgres
+      DB_PORT: "5432"
+      DB_USER: nous_member_app
+      DB_NAME: nous_member
+      DB_PASSWORD: ${MEMBER_DB_PASSWORD:?set the separate database password}
+      NOUS_AGENT_ID: nous-default
+      NOUS_IDENTITY_PROMPT: >-
+        You assist the member. The owner runs this server and can technically
+        read the information stored here. You can remember, recall and correct
+        facts, search the web, and set reminders. Only promise actions you can do.
+      NOUS_MEMBER_CHAT_SECRET_SHA256: ${MEMBER_CHAT_DIGEST:?set the member chat digest}
+      NOUS_TELEGRAM_BOT_TOKEN: ${MEMBER_BOT_TOKEN:?set the member bot}
+      ANTHROPIC_API_KEY: ${MEMBER_MODEL_KEY:?set a budgeted model account}
+      OPENAI_API_KEY: ${MEMBER_EMBEDDING_KEY:?set the member embedding account}
+      BRAVE_SEARCH_API_KEY: ${MEMBER_SEARCH_KEY:?set the member search account}
+      NOUS_MODEL: ${MEMBER_MODEL:?set the chat model}
+      NOUS_BACKGROUND_MODEL: ${MEMBER_BACKGROUND_MODEL:?set the background model}
+      NOUS_SUBTASK_WORKERS: "1"
+      NOUS_CROSS_ENCODER_ENABLED: "false"
+    volumes:
+      - member-workspace:/tmp/nous-workspace
+      - member-chat-files:/var/lib/nous/chat-files
+
+  member-telegram:
+    <<: *member
+    command: ["python", "-m", "nous.telegram_bot"]
+    healthcheck:
+      disable: true
+    depends_on:
+      member-api:
+        condition: service_healthy
+    networks: [member-chat]
+    environment:
+      <<: *member-settings
+      TELEGRAM_BOT_TOKEN: ${MEMBER_BOT_TOKEN:?set the member bot}
+      NOUS_API_URL: http://member-api:8000
+      NOUS_ALLOWED_USERS: ${MEMBER_CHAT_ID:?set the private sender}
+      NOUS_MEMBER_CHAT_SECRET: ${MEMBER_CHAT_PROOF:?set the member chat proof}
+
+networks:
+  member-chat:
+  member-db:
+    external: true
+    name: ${MEMBER_DB_NETWORK:-nous-member-db}
+
+volumes:
+  member-workspace:
+  member-chat-files:

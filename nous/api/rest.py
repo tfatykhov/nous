@@ -145,7 +145,7 @@ def create_app(
     # mounted only then.
     devices = DeviceStore(database, settings.agent_id)
     owner_guard = OwnerGuard(settings, devices=devices if settings.a2ui_enabled else None)
-    if not owner_guard.configured:
+    if not owner_guard.configured and settings.member_mode is not True:
         logger.warning(
             "Neither NOUS_OWNER_ROUTE_SECRET_SHA256 nor NOUS_MCP_CLIENT_UI_SECRET_SHA256 is set to a SHA-256 digest, "
             "so the owner routes refuse every call"
@@ -153,7 +153,8 @@ def create_app(
     # The chat routes and the MCP server require the owner's or the proxy's secret under NOUS_OWNER_ENTRY_MODE
     # (nous/api/entry_gate.py). main.py wraps the /mcp mount with the same gate, from app.state.
     entry_gate = EntryGate(settings, owner_guard)
-    entry_gate.startup_report()
+    if settings.member_mode is not True:
+        entry_gate.startup_report()
     # The card reads and the push registration need the owner, the login proxy or a paired phone.
     companion = CompanionProof(settings, owner_guard)
     # F127: the owner's one chat. The components are lazy proxies here, so nothing of them is read while building.
@@ -4430,6 +4431,31 @@ def create_app(
         if catalog is None:
             return JSONResponse({"error": "unknown catalog"}, status_code=404)
         return JSONResponse(catalog)
+
+    if settings.member_mode is True:
+        from nous.api.commitment_routes import owner_secret_matches
+        from nous.api.owner_guard import secret_digest
+
+        digest = secret_digest(settings.member_chat_secret_sha256)
+
+        def member_chat(handler):
+            async def checked(request: Request):
+                if not owner_secret_matches(request.headers.get("X-Nous-Member-Chat"), digest):
+                    return JSONResponse({"error": "Forbidden"}, status_code=403)
+                return await handler(request)
+
+            return checked
+
+        # Build only the text transport. Its proof never enters OwnerGuard.
+        app = Starlette(lifespan=lifespan, routes=[
+            Route("/health", health),
+            Route("/chat", member_chat(chat), methods=["POST"]),
+            Route("/chat/stream", member_chat(chat_stream), methods=["POST"]),
+            Route("/chat/{session_id}", member_chat(end_chat), methods=["DELETE"]),
+        ])
+        app.state.entry_gate = entry_gate
+        app.state.owner_chat = owner_chat
+        return app
 
     routes = [
         entry_gate.route("/chat", chat, methods=["POST"]),

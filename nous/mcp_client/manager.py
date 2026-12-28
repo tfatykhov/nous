@@ -1041,6 +1041,8 @@ class McpClientManager:
                     self._registrar.register(
                         name, self._handler(server, raw, name, tool if tool.operation else None), schema
                     )
+                    if not self._registrar.is_registered(name):
+                        continue
                     note_mcp_tool(
                         name, background=server.background, identity=tool.identity or _identity(server.config, raw)
                     )

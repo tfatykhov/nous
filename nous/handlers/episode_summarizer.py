@@ -231,7 +231,7 @@ candidate_facts should capture ANY concrete, queryable fact the user might later
 ask about — not only reusable engineering knowledge. In ADDITION to the
 categories above, extract each of the following as its OWN candidate_fact:
   - Specific things the user DID or experienced, with any place/date
-    ("Tim travelled to Portland, ME on May 15-18, 2026"). category: "event"
+    ("Alex travelled to Lisbon on May 15-18, 2026"). category: "event"
   - Results or status the user may reference later: deliverables produced
     (filenames, word counts), figures/forecasts/data they requested, current
     configuration or state. category: "status"

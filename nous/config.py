@@ -7,6 +7,7 @@ env vars (DB_PASSWORD, DB_PORT, etc.) that docker-compose uses, so a single
 
 import json
 import logging
+import os
 import re
 import stat
 import tempfile
@@ -120,6 +121,31 @@ def request_checks_on(settings: object) -> bool:
     return getattr(settings, "request_checks_mode", "off") == "on"
 
 
+# What a member's instance (NOUS_MEMBER_MODE) runs with. Scheduled workers and the making of memories stay on.
+MEMBER_POLICY: dict[str, Any] = {
+    "owner_entry_mode": "off",  # the member's chat has its own proof
+    "settings_overrides_ignored": True,
+    "email_user": "",
+    "episode_summary_enabled": True,
+    "fact_extraction_enabled": True,
+    "outside_judge_mode": "off",
+    "outside_judge_second": "",
+    "entity_profile_use": "off",
+    **dict.fromkeys(
+        (
+            "mcp_enabled", "programmatic_tools_enabled", "heartbeat_enabled", "goals_enabled", "dag_enabled",
+            "continuation_enabled", "intentions_enabled", "result_inbox_enabled", "result_memory_enabled",
+            "schedule_guards_enabled", "schedule_continuation_enabled", "job_lessons_enabled", "job_fixes_enabled",
+            "autonomy_settings_enabled", "a2ui_enabled", "companion_chat_enabled", "attachments_enabled",
+            "browser_task_enabled", "email_tool_enabled", "critic_enabled", "outside_judge_settings_enabled",
+            "outside_judge_reports_enabled", "profile_card_enabled", "profile_card_writer_enabled",
+            "entity_profile_writer_enabled", "procedure_learning_enabled", "tool_notes_enabled",
+        ),
+        False,
+    ),
+}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NOUS_",
@@ -155,6 +181,22 @@ class Settings(BaseSettings):
     reader_db_user: str = "nous_reader"
     reader_db_password: str = ""
     agent_id: str = "nous-default"
+    member_mode: bool = False
+    member_chat_secret_sha256: str = ""
+    tool_allowlist: Annotated[frozenset[str], NoDecode] = frozenset()
+
+    @field_validator("tool_allowlist", mode="before")
+    @classmethod
+    def _tool_names(cls, value):
+        if isinstance(value, str):
+            if not value.strip():
+                return frozenset()
+            names = [name.strip() for name in value.split(",")]
+            if not all(names):
+                raise ValueError("Empty name in NOUS_TOOL_ALLOWLIST")
+            return names
+        return value
+
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     # Audit D2/S7 (2026-06-09): bounded in-process LRU on EmbeddingProvider
@@ -5335,6 +5377,25 @@ class Settings(BaseSettings):
             "gets 409 beyond the cap."
         ),
     )
+
+    @model_validator(mode="after")
+    def _member_policy(self) -> "Settings":
+        """First of the model validators, so the others already see these values. A member's instance ignores stored
+        overrides, so nothing changes them later."""
+        if self.member_mode:
+            for name, value in MEMBER_POLICY.items():
+                setattr(self, name, value)
+        return self
+
+    @model_validator(mode="after")
+    def _member_settings(self) -> "Settings":
+        if not self.member_mode:
+            return self
+        if not self.tool_allowlist:
+            raise ValueError("NOUS_MEMBER_MODE needs a nonempty NOUS_TOOL_ALLOWLIST")
+        if self.owner_route_secret_sha256 or self.mcp_client_ui_secret_sha256 or os.getenv("NOUS_OWNER_ROUTE_SECRET"):
+            raise ValueError("Member mode cannot use an owner or proxy secret")
+        return self
 
     @model_validator(mode="after")
     def _detect_explicit_overrides(self) -> "Settings":
