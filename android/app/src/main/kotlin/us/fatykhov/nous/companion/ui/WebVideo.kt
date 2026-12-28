@@ -51,7 +51,7 @@ import us.fatykhov.nous.companion.data.Watching
 
 /** A video in the player of YouTube or Vimeo, over the whole screen. The way to their own page stays below it: not every video may be played elsewhere. */
 @Composable
-internal fun WebVideo(graph: AppGraph, shown: Watching) = OnDark(shown.title, { graph.watching = null }) {
+internal fun WebVideo(graph: AppGraph, shown: Watching) = OnDark(graph, shown.title, { graph.watching = null }) {
     var tries by remember(shown) { mutableIntStateOf(0) }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { key(shown, tries) { Player(graph, shown.page) { tries++ } } }
     // Below and never over the player, which YouTube's rules forbid.
@@ -130,19 +130,12 @@ private class PlayerLook {
 }
 
 /** Only the player's own address can be the page here. Any other leaves the app, and only after a tap. */
-@SuppressLint("SetJavaScriptEnabled")   // the player is a script; nothing of this app can be reached from it
 private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, leave: (String) -> Unit): WebView {
-    CookieManager.getInstance().setAcceptCookie(false)
     val player = Uri.parse(page.player)
     fun own(url: Uri) = url.scheme == "https" && url.authority == player.authority && url.path == player.path
     val web = WebView(context)
     web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-    web.settings.run {
-        javaScriptEnabled = true
-        allowFileAccess = false; allowContentAccess = false; setGeolocationEnabled(false)
-        safeBrowsingEnabled = false   // it would tell Google of each address; only two fixed ones are opened here
-        userAgentString = withoutDevice(userAgentString)
-    }
+    web.closed()
     web.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url
@@ -160,18 +153,34 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) { if (request.isForMainFrame && response.statusCode >= 500) look.broken = true }
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { look.small(); look.broken = true; return true }
     }
-    web.webChromeClient = object : WebChromeClient() {
-        override fun onPermissionRequest(request: PermissionRequest) = request.deny()
-        override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
-        override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
-        override fun onJsPrompt(view: WebView, url: String, message: String, preset: String?, result: JsPromptResult) = true.also { result.cancel() }
-        override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult) = true.also { result.confirm() }
+    web.webChromeClient = object : AsksNothing() {
         override fun onShowCustomView(view: View, callback: CustomViewCallback) = look.fill(view, callback::onCustomViewHidden)
         override fun onHideCustomView() = look.small()
     }
     // YouTube plays only for who names itself, and asks for the app's ID in this form.
     web.loadUrl(page.player, if (page.name == "YouTube") mapOf("Referer" to "https://${context.packageName}") else emptyMap())
     return web
+}
+
+/** Scripts may run, but nothing of the app or the device can be reached from them. */
+@SuppressLint("SetJavaScriptEnabled")
+internal fun WebView.closed() {
+    CookieManager.getInstance().setAcceptCookie(false)
+    settings.run {
+        javaScriptEnabled = true
+        allowFileAccess = false; allowContentAccess = false; setGeolocationEnabled(false)
+        safeBrowsingEnabled = false   // it would tell Google of each address
+        userAgentString = withoutDevice(userAgentString)
+    }
+}
+
+/** A page gets no right of the device, and none of its questions is shown. */
+internal open class AsksNothing : WebChromeClient() {
+    override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+    override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
+    override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
+    override fun onJsPrompt(view: WebView, url: String, message: String, preset: String?, result: JsPromptResult) = true.also { result.cancel() }
+    override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult) = true.also { result.confirm() }
 }
 
 /**

@@ -35,11 +35,8 @@ data class ChatFile(
     /** "PDF, 1.2 MB". */
     val info: String get() = "${KINDS[mediaType] ?: "File"}, ${size(size)}"
 
-    /** What another app may be told that it is, or null: then it is only saved. A program, a web page or an unknown file is never opened from here. */
-    val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
-
     /** Played where it stands. A file from before the server knew sounds is one by its ending; the player finds out if that is wrong. */
-    val isSound: Boolean get() = kind == Kind.FILE && (if (mediaType == "application/octet-stream") openAs.orEmpty() else mediaType).startsWith("audio/")
+    val isSound: Boolean get() = kind == Kind.FILE && FileView.of(name, mediaType) == FileView.SOUND
 
     /** As the server writes it, for [of]. */
     fun toJson(): JsonObject = buildJsonObject {
@@ -55,14 +52,6 @@ data class ChatFile(
             "image/png" to "PNG", "image/jpeg" to "JPEG", "image/webp" to "WebP", "image/gif" to "GIF", "application/pdf" to "PDF",
             "video/mp4" to "MP4", "video/webm" to "WebM",
             "audio/mpeg" to "MP3", "audio/mp4" to "M4A", "audio/wav" to "WAV", "audio/ogg" to "OGG", "audio/flac" to "FLAC",
-        )
-
-        /** For the files whose kind the server does not tell. */
-        private val ENDINGS = mapOf(
-            "txt" to "text/plain", "csv" to "text/csv", "mp3" to "audio/mpeg", "m4a" to "audio/mp4", "ogg" to "audio/ogg", "wav" to "audio/wav", "flac" to "audio/flac",
-            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         )
 
         fun size(bytes: Long): String = when {

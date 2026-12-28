@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.ChatPart
+import us.fatykhov.nous.companion.core.FileView
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.CardMedia
 import us.fatykhov.nous.companion.data.FileSource
@@ -52,11 +55,11 @@ internal fun ReplyWebMedia(media: ChatPart.WebMedia, key: String, graph: AppGrap
     Text(media.title, style = NousType.rowValue, color = LocalNousTheme.current.text)
     val preview = media.preview
     if (preview != null) {
-        val file = remember(preview, media.title) { Saveable(FileSource.preview(preview.key), "${media.title}.jpg", "image/jpeg", "image/jpeg") }
+        val file = remember(preview, media.title) { Saveable(FileSource.preview(preview.key), "${media.title}.jpg", "image/jpeg") }
         val look = rememberPreview(graph, file.source, stillRoom())
         if (look != null) {
             BoxWithConstraints(Modifier.fillMaxWidth()) { PictureButton(roomOf(preview.width, preview.height), look.picture, media, file, graph) }
-            OpenSite(media, graph, quiet = true)
+            UnderPicture(file, media, graph)
             return@Column
         }
     }
@@ -80,7 +83,7 @@ private val TYPES = mapOf("png" to "image/png", "jpg" to "image/jpeg", "jpeg" to
 private fun saveable(found: CardMedia.File, media: ChatPart.WebMedia): Saveable {
     val ending = found.url.encodedPath.substringAfterLast('.', "").lowercase()
     val type = TYPES[ending]
-    return Saveable(FileSource.of(found), if (type == null) media.title else "${media.title}.$ending", type ?: "application/octet-stream", type)
+    return Saveable(FileSource.of(found), if (type == null) media.title else "${media.title}.$ending", type.orEmpty(), if (media.video) FileView.VIDEO else FileView.PICTURE)
 }
 
 @Composable
@@ -89,7 +92,7 @@ private fun WebPicture(media: ChatPart.WebMedia, file: Saveable, graph: AppGraph
     val look = rememberLook(graph, file.source, stillRoom())
     val picture = look.picture; val trouble = look.trouble
     when {
-        picture != null -> BoxWithConstraints(Modifier.fillMaxWidth()) { PictureButton(roomOf(picture.intrinsicWidth, picture.intrinsicHeight), picture, media, file, graph) }
+        picture != null -> BoxWithConstraints(Modifier.fillMaxWidth()) { PictureButton(roomOf(picture.intrinsicWidth, picture.intrinsicHeight), picture, media, file, graph) }.also { UnderPicture(file, media, graph) }
         trouble == null -> Box(Modifier.fillMaxWidth().height(120.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).semantics { contentDescription = "Loading" })
         else -> Column {
             Text(if (trouble == Trouble.NOT_HERE) "Cannot be shown here." else if (trouble == Trouble.NO_ROOM) NO_ROOM else "This picture could not be loaded.", style = NousType.small, color = t.muted)
@@ -132,6 +135,9 @@ internal fun PlayPage(page: CardMedia.Page, title: String, graph: AppGraph) {
         look?.picture, spoken, page.name, ContentScale.Crop, play,
     )
 }
+
+@Composable
+private fun UnderPicture(file: Saveable, media: ChatPart.WebMedia, graph: AppGraph) = FlowRow(Modifier.offset(x = (-12).dp)) { FileButtons(file, graph); OpenSite(media, graph, quiet = true) }
 
 /** The way out: for what this app does not show, or [quiet] below what it does. */
 @Composable

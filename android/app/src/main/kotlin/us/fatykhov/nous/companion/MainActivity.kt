@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // It does not cover what the intent brings.
-        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) watching = null; takeShared(this, intent) }
+        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) { watching = null; reading = null }; takeShared(this, intent) }
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
     }
@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         }
         if (data.scheme == "nouscompanion" && data.host == "c") {
             // Nothing that covers the chat stays over it.
-            (application as NousApp).graph.run { tapped(data.pathSegments.firstOrNull()?.toLongOrNull()); details = null; seeing = null; view(null) }
+            (application as NousApp).graph.run { tapped(data.pathSegments.firstOrNull()?.toLongOrNull()); details = null; seeing = null; reading = null; view(null) }
             return Route.Chat
         }
         return route

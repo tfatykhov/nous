@@ -42,6 +42,7 @@ import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.PictureView
 import us.fatykhov.nous.companion.ui.PlayButton
 import us.fatykhov.nous.companion.ui.PlayPage
+import us.fatykhov.nous.companion.ui.FileButtons
 import us.fatykhov.nous.companion.ui.TextButton
 import us.fatykhov.nous.companion.ui.rememberLook
 import us.fatykhov.nous.companion.ui.str
@@ -99,9 +100,8 @@ fun VideoView(node: Node.Render) {
     media as CardMedia.File
     val poster = remember(posterUrl, base) { CardMedia.picture(posterUrl, base) }
     val hosts = listOfNotNull(media.host, poster?.host).distinct()
+    val file = remember(media) { Saveable(FileSource.of(media), media.url.pathSegments.last(), "video/${media.url.encodedPath.substringAfterLast('.').lowercase()}") }
     val play = {
-        val ending = media.url.encodedPath.substringAfterLast('.').lowercase()
-        val file = Saveable(FileSource.of(media), media.url.pathSegments.last(), "video/$ending", "video/$ending")
         graph.allowed += hosts.map { host.surfaceId to it }
         graph.view(Viewing(file, file.name, VideoPlayer(graph.appContext)))
     }
@@ -113,6 +113,7 @@ fun VideoView(node: Node.Render) {
         }
         PlayButton("Play video", play)
     }
+    FileButtons(file, graph)
 }
 
 @Composable

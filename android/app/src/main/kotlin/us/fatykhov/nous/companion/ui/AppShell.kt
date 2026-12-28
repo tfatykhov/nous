@@ -220,7 +220,12 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
         if (stepsBeside && newest != null && newest != before[0] && steps?.id == before[0]) graph.details = Details(newest)
         before[0] = newest
     }
-    val two = own || lent != null || reading || stepsBeside
+    // A file is read where the steps stand, and before them, for as long as its screen is shown.
+    val file = graph.reading
+    val fileFrom = remember(file) { route }
+    LaunchedEffect(file, route, alone) { if (file != null && (alone || route != fileFrom)) graph.reading = null }
+    val fileBeside = file != null && chat && (own || reading || route == Route.Chat && bothFit)
+    val two = own || lent != null || reading || stepsBeside || fileBeside
     val opened = if (alone) null else route as? Route.Opened
     fun paneOf(route: Route) = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
     val beside = paneOf(route)
@@ -234,7 +239,7 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     var beheld by remember { mutableStateOf(false) }   // what stands there already is not sent away by a touch on it
     val seen = lent ?: live?.takeIf { own && beside == Route.Inbox && it.mayStandBeside && (beheld || !busy.now) }
     SideEffect { beheld = seen != null }
-    val watching = seen.takeIf { !stepsBeside }
+    val watching = seen.takeIf { !stepsBeside && !fileBeside }
     val waiting = graph.store.ordered().count(::needsYou)
     if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
     // Until the first answer nothing is known, and the bar would change its items at every start. A server without updates says nothing of them.
@@ -243,8 +248,8 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
         val at = if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
         // All that is on the screen: beside the chat a second one, unless what stands there belongs to the chat.
-        val here = if (!own || reading) setOf(at) else if (watching != null || stepsBeside) setOf(Route.Chat) else setOf(Route.Chat, if (at == Route.Chat) Route.Inbox else at)
-        if (wide) Rail(graph, here, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
+        val here = if (!own || reading) setOf(at) else if (watching != null || stepsBeside || fileBeside) setOf(Route.Chat) else setOf(Route.Chat, if (at == Route.Chat) Route.Inbox else at)
+        if (wide) Rail(graph, here, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; graph.reading = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.
@@ -268,9 +273,9 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(list ?: Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && (opened != null || reading || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
-                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside) busy.watch else Modifier),
-                    ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else kept.SaveableStateProvider(place) { screen(beside) } }
+                        if (two && (opened != null || reading || watching != null || stepsBeside || fileBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside && !fileBeside) busy.watch else Modifier),
+                    ) { if (fileBeside) key(file) { val hide = { graph.reading = null }; BackHandler(onBack = hide); FileFrame(graph, file.file.name, "Hide", hide, file.file) { FileContent(graph, file.file) } } else if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else kept.SaveableStateProvider(place) { screen(beside) } }
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two && !reading) PaneHandle(
@@ -287,12 +292,16 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
         }
     }
     // Not under a window that lies above this one: that has its own.
-    val message = @Composable { if (graph.viewing == null && graph.watching == null && graph.seeing == null) SaveMessage(graph) }
+    val message = @Composable { if (graph.viewing == null && graph.watching == null && graph.seeing == null && (file == null || fileBeside)) SaveMessage(graph) }
     if (steps == null || stepsBeside) message()
     else StepsSheet({ graph.details = null }) {
         StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null }
         if (!asked!!.past) Aloud { graph.chat }
         CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { message() }
+    }
+    if (file != null && !fileBeside) key(file) {
+        val close = { graph.reading = null }
+        WholeScreen(t, close, { SaveMessage(graph) }) { FileFrame(graph, file.file.name, "Close", close, file.file) { FileContent(graph, file.file) } }
     }
 }
 

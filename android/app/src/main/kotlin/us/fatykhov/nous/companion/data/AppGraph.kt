@@ -27,6 +27,7 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.ReadReplies
 import us.fatykhov.nous.companion.core.SecretBox
+import us.fatykhov.nous.companion.core.FileView
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
 import us.fatykhov.nous.companion.core.TokenPolicy
@@ -62,7 +63,7 @@ class AppGraph(
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
         get() = field.also { storeChanges.intValue }
     /** What Nous attached to its replies and what cards show, as far as it was looked at. */
-    val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
+    val copies = FileCopies(FileCopies.folder(appContext), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
     val sounds: Sounds = Sounds(appContext, copies, http, mainScope, heard = { chat.heard(it) }) { id -> (chat.messages + earlier.reader.rows).find { it.id == id && !it.running }?.spoken() }
     /** With a screen reader two voices would speak. */
@@ -79,8 +80,12 @@ class AppGraph(
     /** What Nous saw, over the screen. */
     var seeing by mutableStateOf<Seeing?>(null)
     var watching by mutableStateOf<Watching?>(null)
-    /** The steps that stand beside the chat or over it. */
-    var details by mutableStateOf<Details?>(null)
+    /** The file that is read beside the chat or over it. */
+    var reading by mutableStateOf<Reading?>(null)
+    /** The steps that stand beside the chat or over it, in the place of the file: what was asked for last is shown. */
+    var details: Details? get() = steps
+        set(value) { steps = value; if (value != null) reading = null }
+    private var steps by mutableStateOf<Details?>(null)
     /** The reply whose alert was tapped, until the chat has gone to it. */
     var answer by mutableStateOf<Long?>(null)
     /** The same answer once more, until Nous has said that it is in the current conversation, or else until the earlier one named here has gone to it. */
@@ -137,6 +142,14 @@ class AppGraph(
         if (!pairingFile.exists()) chat.forget()
     }
 
+    /** Shows [file] here when the app can, else asks which other app shall. */
+    fun open(file: Saveable, description: String = file.name) = when (file.view) {
+        FileView.PICTURE -> view(Viewing(file, description))
+        FileView.VIDEO -> view(Viewing(file, description, VideoPlayer(appContext)))
+        FileView.SOUND, FileView.OUTSIDE -> downloads.openWith(file)
+        else -> { details = null; reading = Reading(file) }
+    }
+
     fun view(what: Viewing?) {
         viewing?.player?.close()
         if (what?.player != null) sounds.pause()   // also one that still loads: it would begin over the video
@@ -156,6 +169,7 @@ class AppGraph(
         view(null)
         seeing = null
         watching = null
+        reading = null
         details = null
         pictures.clear()
         copies.clear()

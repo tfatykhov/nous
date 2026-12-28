@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -41,8 +42,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +70,7 @@ import okhttp3.HttpUrl
 import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
+import us.fatykhov.nous.companion.data.Saveable
 import us.fatykhov.nous.companion.data.Seeing
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
@@ -74,9 +78,9 @@ import us.fatykhov.nous.companion.data.Viewing
 import kotlin.math.max
 import kotlin.math.min
 
-/** One picture or video on the whole screen, on a dark ground by day too: its name, Save and Close above it. Back closes it. */
+/** One picture or video on the whole screen, on a dark ground by day too: its name and what can be done with it around it. Back closes it. */
 @Composable
-internal fun Viewer(graph: AppGraph, shown: Viewing) = OnDark(shown.file.name, { graph.view(null) }, { SaveButton(shown.file, graph) }, { SaveMessage(graph) }) {
+internal fun Viewer(graph: AppGraph, shown: Viewing) = OnDark(graph, shown.file.name, { graph.view(null) }, shown.file, { SaveMessage(graph) }) {
     if (shown.player == null) LargePicture(graph, shown.file.source, shown.description) else Video(graph, shown, shown.player)
 }
 
@@ -95,7 +99,7 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
     // One that was asked for comes at once. Those that follow the newest wait for the one on its way: on a slow line none would ever be there.
     LaunchedEffect(seeing) { snapshotFlow { if (seeing.at != null || ended == loading) wanted else loading }.collect { loading = it } }
     val number = all.indexOf(there) + 1
-    OnDark("Picture $number of ${all.size}", { graph.seeing = null }, over = { SaveMessage(graph) }) {
+    OnDark(graph, "Picture $number of ${all.size}", { graph.seeing = null }, over = { SaveMessage(graph) }) {
         val sight = loading
         LargePicture(graph, remember(sight) { FileSource.of(sight) }, "${there.of}, picture $number", gone = "These pictures were kept for 7 days.") { ended = sight; there = sight }
         Row(Modifier.atLowerEdge().fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -105,24 +109,44 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
     }
 }
 
+/** For pictures and videos: dark by day too. */
 @Composable
-internal fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, over: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+internal fun OnDark(graph: AppGraph, title: String, close: () -> Unit, file: Saveable? = null, over: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) =
+    WholeScreen(Themes.night, close, over) { FileFrame(graph, title, "Close", close, file, content) }
+
+/** A window of its own over everything, so that what is below stays as it is. */
+@Composable
+internal fun WholeScreen(theme: NousTheme, close: () -> Unit, over: @Composable () -> Unit, content: @Composable () -> Unit) {
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // Its window has a status bar of its own, whose clock would be dark by day.
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false } } }
-        CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { NousThemed(Themes.night) {
-            val t = LocalNousTheme.current
-            Column(Modifier.fillMaxSize().background(t.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                    action()
-                    TextButton("Close", close)
-                }
-                content()
-            }
-            over()
-        } }
+        // It has bars of its own, whose signs would be dark by day.
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { isAppearanceLightStatusBars = theme.light; isAppearanceLightNavigationBars = theme.light } } }
+        CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { NousThemed(theme) { content(); over() } }
     }
+}
+
+/** What stands around a file that is looked at: its name, the way out ([word]) and what can be done with it, beside the name where there is room, else below. */
+@Composable
+internal fun FileFrame(graph: AppGraph, title: String, word: String, close: () -> Unit, file: Saveable?, content: @Composable ColumnScope.() -> Unit) {
+    val t = LocalNousTheme.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(t.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val beside = maxWidth >= 240.dp + 380.dp * LocalDensity.current.fontScale
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f).semantics { heading() }, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                if (file != null && beside) FileActions(file, graph)
+                TextButton(word, close)
+            }
+            content()
+            if (file != null && !beside) FlowRow(Modifier.atLowerEdge().fillMaxWidth().padding(horizontal = 4.dp), Arrangement.SpaceBetween) { FileActions(file, graph) }
+        }
+    }
+}
+
+@Composable
+private fun FileActions(file: Saveable, graph: AppGraph) {
+    TextButton("Open with") { graph.downloads.openWith(file) }
+    TextButton("Save to device") { graph.downloads.ask(file) }
+    TextButton("Share") { graph.downloads.share(file) }
 }
 
 @Composable
@@ -224,7 +248,7 @@ internal fun clock(ms: Int): String = clock(ms.toLong())
 internal fun clock(ms: Long): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 @Composable
-private fun Words(graph: AppGraph, source: FileSource, trouble: Trouble?, lost: String, gone: String = "No longer kept", again: () -> Unit) {
+internal fun Words(graph: AppGraph, source: FileSource, trouble: Trouble?, lost: String, gone: String = "No longer kept", again: () -> Unit) {
     val t = LocalNousTheme.current
     val outside = source.url?.takeIf { trouble == Trouble.NOT_HERE || trouble == Trouble.LOST }
     Column(Modifier.padding(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally) {
