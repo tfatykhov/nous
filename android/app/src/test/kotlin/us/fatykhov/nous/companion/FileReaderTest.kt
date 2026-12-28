@@ -176,6 +176,15 @@ class FileReaderTest {
         assertFalse(web()!!.settings.javaScriptEnabled); assertTrue("<link" in page())
     }
 
+    @Test fun sound_and_video_wait_for_the_press_too() {
+        open("report.html", "<video src=https://cdn.example.com/a.mp4></video>"); wait { web() != null && said("Parts of this page are on the internet: cdn.example.com") }
+        fun rules() = answer("https://file.invalid/", page = true)!!.responseHeaders["Content-Security-Policy"]!!
+        assertTrue(rules().endsWith("; media-src data: blob:"))
+        val before = web()
+        rule.onNodeWithText("Load them").performClick(); wait { web().let { it != null && it !== before } }
+        assertFalse("media-src" in rules())
+    }
+
     @Test fun what_a_page_may_load_comes_through_the_app_and_never_from_nous() {
         val asked = mutableListOf<okhttp3.Request>()
         val client = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).addInterceptor { chain ->

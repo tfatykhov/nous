@@ -17,6 +17,7 @@ class FileViewTest {
         assertEquals("Привет", StillPage.of("<meta charset=\"windows-1251\">Привет".toByteArray(charset("windows-1251")), false).text.substringAfter('>'))
         assertEquals("für", StillPage.of("<meta charset=nonsense>für".toByteArray(charset("windows-1252")), false).text.substringAfter('>'))
         assertEquals(setOf("cdn.example.com", "fonts.example.org"), still("<script src=\"https://CDN.example.com/a.js\"></script><link rel=stylesheet href='//fonts.example.org/a'><a href=https://no.example>").hosts)
+        assertEquals(setOf("a.example", "b.example"), still("<video controls src=https://a.example/v.mp4></video><audio><source src='//b.example/s.mp3'></audio>").hosts)
         for (page in listOf("<script>a()</script>", "<body onload=\"a()\">", "<svg/onload=a()>")) assertTrue(still(page).scripts, page)
         for (page in listOf("<p>on time = good</p>", "<h1>Tea</h1>", "<p class=\"a\">")) assertTrue(!still(page).scripts, page)
         still("<link href=\"data:text/css,p{}\">").run { assertTrue(less); assertEquals(emptySet(), hosts) }; assertTrue(!still("<h1>Tea</h1>").less)

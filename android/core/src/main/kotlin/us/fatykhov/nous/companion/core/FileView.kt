@@ -76,13 +76,13 @@ class StillPage private constructor(
     val scripts: Boolean, val cut: Boolean,
     /** Whether something was taken out. */
     val less: Boolean,
-    /** From where its scripts and styles come, the first of them. */
+    /** From where its scripts, styles, sound and video come, the first of them. */
     val hosts: Set<String>,
 ) {
     companion object {
         private val REACHING = JsRegex.compile("<(?:link|iframe|frame)(?=[\\s/>])", RegexOption.IGNORE_CASE)
         private val SCRIPT = JsRegex.compile("<script[\\s/>]|<[^<>]*[\\s/\"']on[a-z]{3,30}\\s{0,9}=", RegexOption.IGNORE_CASE)
-        private val FROM = JsRegex.compile("<(?:script|link)[\\s/][^<>]{0,500}?(?:src|href)\\s{0,9}=\\s{0,9}[\"']?(?:https?:)?//([a-z0-9.-]{1,255})", RegexOption.IGNORE_CASE)
+        private val FROM = JsRegex.compile("<(?:script|link|video|audio|source|track)[\\s/][^<>]{0,500}?(?:src|href)\\s{0,9}=\\s{0,9}[\"']?(?:https?:)?//([a-z0-9.-]{1,255})", RegexOption.IGNORE_CASE)
         private val LETTERS = JsRegex.compile("charset\\s{0,9}=\\s{0,9}[\"']?([\\w-]{1,40})", RegexOption.IGNORE_CASE)
 
         fun of(bytes: ByteArray, cut: Boolean): StillPage {
