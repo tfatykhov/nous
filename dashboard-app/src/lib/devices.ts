@@ -36,7 +36,7 @@ export interface DeviceList {
 }
 
 /** A code just made: shown once, valid for `expires_in` seconds. */
-export interface OpenedPairing { code: string; expires_in: number }
+export interface OpenedPairing { code: string; expires_in: number; person?: string }
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -48,8 +48,8 @@ export const devicePath = (id: string) => `${BASE}/${encodeURIComponent(id)}`;
 export const listDevices = (signal?: AbortSignal) =>
   timed((sig) => apiRequest<DeviceList>(BASE, 'GET', undefined, sig), signal);
 /** Open a pairing code. The name is sent only when one was typed; the body is JSON either way. */
-export const openPairing = (name: string) =>
-  timed((signal) => apiRequest<OpenedPairing>(`${BASE}/pairings`, 'POST', name ? { name } : {}, signal));
+export const openPairing = (name: string, person = '') =>
+  timed((signal) => apiRequest<OpenedPairing>(`${BASE}/pairings`, 'POST', { ...(name && { name }), ...(person && { person }) }, signal));
 export const revokeDevice = (id: string) =>
   timed((signal) => apiRequest<{ revoked: boolean }>(devicePath(id), 'DELETE', undefined, signal));
 /** Allow or forbid a phone to use the owner's chat. */
@@ -69,11 +69,11 @@ export function readStamped(made: () => number, signal?: AbortSignal): Promise<S
 // ── Words ───────────────────────────────────────────────────────────────────
 
 export const INTRO_TEXT =
-  'Phones paired with this Nous can approve, answer and read the companion on their own key. Pair a phone here, then type the code in the app.';
+  'Phones paired with this Nous can approve, answer and read the companion on their own key. Make a one-time link for a phone you trust.';
 export const NAME_HINT = 'Leave it empty to use the name the phone reports.';
 /** The longest name the server keeps. */
 export const NAME_MAX = 60;
-export const CODE_HELP = 'Type this code in the app. It works once.';
+export const CODE_HELP = 'Scan the QR code, open the link on the phone or type the code in the app. It works once.';
 export const REPLACED_TEXT = 'The earlier code no longer works.';
 export const FORBIDDEN_TEXT = 'Sign in through the login page to manage devices.';
 /** A 404 of the routes: an older server, or one with the companion off. */

@@ -575,10 +575,11 @@ class PairingDesk:
         # Compared against when no pairing is open, so every redeem does the same work. Random: nothing matches it.
         self._dummy = hashlib.sha256(secrets.token_bytes(32)).digest()
 
-    def open(self, name: str | None) -> str:
+    def open(self, name: str | None, *, person: str | None = None) -> str:
         """Open a pairing (replacing any other) for a device the owner names ``name`` (None: the device's own name).
         Returns the code, ``XXXX-XXXX``, which is kept nowhere."""
         code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+        self.person = person
         self._pairing = _Pairing(digest=_code_digest(code), name=name, expires_at=self._clock() + CODE_TTL_SECONDS)
         return f"{code[:4]}-{code[4:]}"
 
@@ -647,6 +648,7 @@ class _PairingBody(BaseModel):
     model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
 
     name: StrictStr | None = None
+    person: StrictStr | None = None
 
 
 class _ChatBody(BaseModel):
@@ -772,7 +774,14 @@ def build_device_routes(
                 return _json({"error": "the name has no letter or digit that can be shown"}, 400)
         if await store.live_count() >= MAX_LIVE_DEVICES:
             return _json(TOO_MANY_DEVICES, 409)
-        return _json({"code": desk.open(name), "expires_in": CODE_TTL_SECONDS})
+        person = clean_name(body.person)
+        if body.person and body.person.strip() and not person:
+            return _json({"error": "enter a printable name for this person"}, 400)
+        return _json({
+            "code": desk.open(name, person=person),
+            "expires_in": CODE_TTL_SECONDS,
+            **({"person": person} if person else {}),
+        })
 
     async def list_devices(request: Request) -> Response:
         """GET /a2ui/devices (owner): the devices, the pairing's state and whether redeeming is limited now."""
@@ -835,6 +844,7 @@ def build_device_routes(
         matched, owner_name = desk.take(body.code)
         if not matched:
             return _json(NOT_VALID, 404)
+        person = desk.person  # take both values before the first await can let a new pairing open
         name = owner_name or clean_name(body.name) or DEFAULT_NAME
         try:
             device, token = await store.create(name, body.installation_id)
@@ -846,6 +856,7 @@ def build_device_routes(
             "name": device.name,
             "token": token,
             "public_base_url": public.strip() if isinstance(public, str) and public.strip() else None,
+            **({"person": person} if person else {}),
         }
         return _json(payload, background=BackgroundTask(notify_owner, device))
 

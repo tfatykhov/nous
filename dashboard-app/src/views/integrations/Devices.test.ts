@@ -84,7 +84,7 @@ async function shown() {
 async function showCode(name = '') {
   const s = await shown();
   await screen.findByText('Pair a device');
-  if (name) await fireEvent.input(s.getByLabelText('Name (optional)'), { target: { value: name } });
+  if (name) await fireEvent.input(s.getByLabelText('Device name (optional)'), { target: { value: name } });
   await fireEvent.click(s.getByRole('button', { name: 'Show a code' }));
   return s;
 }
@@ -233,13 +233,44 @@ describe('Devices: a pairing code', () => {
     expect(s.getByRole('button', { name: 'Show a new code' })).toBeTruthy();
   });
 
+  it('does not guess a phone origin or make a link to an insecure address', async () => {
+    opening();
+    const s = await showCode();
+    await s.findByText(CODE);
+    expect(s.queryByRole('img')).toBeNull();
+    expect(s.queryByRole('link', { name: 'Open pairing link' })).toBeNull();
+    await fireEvent.input(s.getByLabelText('Address for phones'), { target: { value: 'http://phone.example/' } });
+    await fireEvent.click(s.getByRole('button', { name: 'Show a new code' }));
+    expect(s.getByRole('alert').textContent).toContain('HTTPS');
+    expect(changes()).toHaveLength(1);
+  });
+
+  it('keeps the person separate and builds the QR locally for the configured phone address', async () => {
+    handlers['POST /a2ui/devices/pairings'] = () => {
+      listed = { ...listed, pairing: OPEN() };
+      return [200, { code: CODE, expires_in: 300, person: 'Test Room' }];
+    };
+    const s = await shown();
+    await screen.findByText('Pair a device');
+    await fireEvent.input(s.getByLabelText('Address for phones'), { target: { value: 'https://phone.example/' } });
+    await fireEvent.input(s.getByLabelText('Person (optional)'), { target: { value: 'Test Room' } });
+    await fireEvent.click(s.getByRole('button', { name: 'Show a code' }));
+    const link = await s.findByRole('link', { name: 'Open pairing link' });
+    expect(link.getAttribute('href')).toBe('https://phone.example/connect#c=' + CODE + '&n=Test%20Room');
+    expect(s.getByRole('img').getAttribute('src')).toMatch(/^data:image/);
+    expect(changes()[0].raw).toBe('{"person":"Test Room"}');
+    await fireEvent.click(s.getByRole('button', { name: 'Done' }));
+    expect(s.queryByRole('img')).toBeNull();
+    expect(s.queryByRole('link', { name: 'Open pairing link' })).toBeNull();
+  });
+
   it('a typed name goes with the request, and the field is cleared once the code is made', async () => {
     opening();
     const s = await showCode('Pixel 7');
     await s.findByText(CODE);
     expect(changes()[0].raw).toBe('{"name":"Pixel 7"}');
-    expect((s.getByLabelText('Name (optional)') as HTMLInputElement).value).toBe('');
-    expect((s.getByLabelText('Name (optional)') as HTMLInputElement).maxLength).toBe(60);
+    expect((s.getByLabelText('Device name (optional)') as HTMLInputElement).value).toBe('');
+    expect((s.getByLabelText('Device name (optional)') as HTMLInputElement).maxLength).toBe(60);
   });
 
   it('counts down, and at zero the code goes and the sentence says it expired', async () => {
@@ -330,7 +361,7 @@ describe('Devices: a pairing code', () => {
     const s = await showCode();
     const code = await s.findByText(CODE);
     await vi.waitFor(() => expect(document.activeElement).toBe(code)); // the new code took the focus; the owner moves on
-    const field = s.getByLabelText('Name (optional)') as HTMLInputElement;
+    const field = s.getByLabelText('Device name (optional)') as HTMLInputElement;
     field.focus();
     listed = { ...listed, pairing: { state: 'used' } };
     await vi.advanceTimersByTimeAsync(15_500);

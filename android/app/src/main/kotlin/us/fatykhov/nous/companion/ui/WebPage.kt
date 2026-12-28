@@ -55,6 +55,9 @@ private val RULES = mapOf(
     "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off",
 )
 
+/** Before the press. An older web view can fetch sound and video without asking the app. */
+private val STILL_RULES = RULES.mapValues { (name, rule) -> if (name == "Content-Security-Policy") "$rule; media-src data: blob:" else rule }
+
 private class PageLook {
     /** The addresses the page has asked for something in vain. */
     val wanted = mutableStateSetOf<String>()
@@ -114,7 +117,7 @@ private fun pageOf(context: Context, page: Content.Page, look: PageLook, client:
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url; val host = url.host?.lowercase()
             if (url.scheme == "data") return null
-            if (host == HOME) return if (request.isForMainFrame && url.path == "/") try { if (never == null) answer("utf-8", page.still.text.byteInputStream()) else answer(if (page.utf8) "utf-8" else null, page.file.inputStream()) } catch (_: IOException) { nothing() } else nothing()
+            if (host == HOME) return if (request.isForMainFrame && url.path == "/") try { if (never == null) answer("utf-8", page.still.text.byteInputStream(), STILL_RULES) else answer(if (page.utf8) "utf-8" else null, page.file.inputStream()) } catch (_: IOException) { nothing() } else nothing()
             if (never == null && host != null) view.post { look.wanted += host }
             return if (never != null && request.method == "GET") fetched(client, url.toString(), never) else nothing()
         }
@@ -126,7 +129,7 @@ private fun pageOf(context: Context, page: Content.Page, look: PageLook, client:
     return web
 }
 
-private fun answer(letters: String?, page: InputStream) = WebResourceResponse("text/html", letters, 200, "OK", RULES, page)
+private fun answer(letters: String?, page: InputStream, rules: Map<String, String> = RULES) = WebResourceResponse("text/html", letters, 200, "OK", rules, page)
 
 /**
  * What a page asks for, once it may. The app fetches it itself, with the client that never has the token: a web view would tell every

@@ -482,6 +482,10 @@ async def _recorded_policy_note(spec: intentions.IntentionSpec | None, read: Cal
 OUTSIDE_MARKED_TOOLS: frozenset[str] = frozenset({"learn_fact", "record_decision", "ingest_document"})
 
 
+# These exist only during an admitted chat turn. Listing one never registers a general executor.
+_CHAT_EXTRAS = frozenset({"ask_with_card", "show_chart", "show_web_media"})
+
+
 class ToolDispatcher:
     """Registers tool handlers and dispatches tool calls from the API.
 
@@ -536,7 +540,7 @@ class ToolDispatcher:
         return not self._allowlist or name in self._allowlist
 
     def validate_allowlist(self) -> None:
-        missing = self._allowlist.difference(self._handlers, self._aliases)
+        missing = self._allowlist.difference(self._handlers, self._aliases, _CHAT_EXTRAS)
         unknown = sorted(name for name in missing if not name.startswith("mcp__"))
         if unknown:
             raise ValueError("Unknown or disabled tools in NOUS_TOOL_ALLOWLIST: " + ", ".join(unknown))
@@ -546,10 +550,11 @@ class ToolDispatcher:
     def filter_extras(
         self, extras: dict[str, tuple[dict, Any]] | None
     ) -> dict[str, tuple[dict, Any]] | None:
-        # The subtask's terminal result is the only extra executor under a restricted registry.
+        # Only the subtask's terminal report is exempt from the list.
         if not self._allowlist or not extras:
             return extras
-        return {k: v for k, v in extras.items() if k == worker_options.FINAL_REPORT and v[0]["name"] == k}
+        allowed = (self._allowlist & _CHAT_EXTRAS) | {worker_options.FINAL_REPORT}
+        return {k: v for k, v in extras.items() if k in allowed and v[0]["name"] == k}
 
     def is_registered(self, name: str, *, owner_chat: bool = False) -> bool:
         """A tokenless send_file exists only for admitted owner replies."""

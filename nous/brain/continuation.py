@@ -222,13 +222,19 @@ def close_reason_for(settings: Any) -> str:
     return CLOSE_DELIVERED if enabled(settings) else intentions.CLOSE_LEGACY
 
 
+# A shared inbox for the paired app, without a Telegram identity. Goal-specific channels append a session id.
+APP_CHANNEL = "owner-chat:"
+
+
 def owner_channel(settings: Any, origin_channel: str | None) -> str | None:
     """Where an owner-facing row goes: the intention's origin channel, else the
     default chat; None when neither exists (nothing can be routed)."""
     if origin_channel and origin_channel.strip():
         return origin_channel.strip()
     chat_id = str(getattr(settings, "telegram_chat_id", "") or "").strip()
-    return f"telegram:{chat_id}" if chat_id else None
+    if chat_id:
+        return f"telegram:{chat_id}"
+    return APP_CHANNEL if getattr(settings, "companion_chat_enabled", False) is True else None
 
 
 def intention_keyed(agent_id: str, intention_ids: Any) -> ColumnElement[bool]:

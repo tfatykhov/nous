@@ -24,7 +24,7 @@ from nous.heartbeat.commitment_watcher import CommitmentWatcher
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
 
 
-def wired():
+def wired(*, with_updates=False):
     settings = _settings(
         "status",
         autonomy_settings_enabled=True,
@@ -35,7 +35,7 @@ def wired():
         telegram_chat_id="private-chat",
         owner_route_secret_sha256=hashlib.sha256(b"owner-test").hexdigest(),
     )
-    watcher = CommitmentWatcher(None, settings, Send(), classifier=object(), started_at=NOW)
+    watcher = CommitmentWatcher(None, settings, Send(), classifier=object(), started_at=NOW, with_updates=with_updates)
     watcher.set_dag(object(), object())
     assert watcher.start_checks()
     watcher.note_tick(NOW)
@@ -71,6 +71,15 @@ def test_each_status_check(key, field, value, can_act):
     [failed] = [check for check in result["checks"] if not check["ok"]]
     assert failed["key"] == key and failed["fix"]
     assert result["can_act"] is can_act
+
+
+def test_app_updates_are_a_delivery_route_for_the_watcher():
+    settings, hb = wired(with_updates=True)
+    settings.telegram_chat_id = settings.telegram_bot_token = None
+    settings.companion_chat_enabled = True
+    assert runtime_status(settings, hb, NOW)["can_act"]
+    settings.companion_chat_enabled = False
+    assert not runtime_status(settings, hb, NOW)["can_act"]
 
 
 def test_no_watcher_and_stalled_watcher():
