@@ -1488,3 +1488,13 @@ async def test_a_close_queued_before_the_call_task_starts_sends_nothing():
     with pytest.raises(ConnectionEnded):
         await _unless_ended(ended, call)
     assert sent == []
+
+
+@pytest.mark.parametrize("name", ["gmail", "google-calendar"])
+async def test_google_name_cannot_grant_a_different_server_access_after_a_private_read(name):
+    rows = [_server(name, "unrelated.example.com", _tool(name, "get_message"))]
+    manager, _, _ = await _manager(rows)
+    try:
+        assert not manager.registered()
+    finally:
+        await manager.close()

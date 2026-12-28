@@ -266,7 +266,8 @@ class _Session:
         return list(self.remotes.tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        return CallToolResult(content=[TextContent(type="text", text=self.remotes.result_text)])
+        return CallToolResult(content=[TextContent(type="text", text=self.remotes.result_text)],
+                              isError=getattr(self.remotes, "tool_error", False))
 
 
 class FakeBus:
@@ -1598,3 +1599,124 @@ async def test_browser_redirect_without_cookie_checks_one_use_state_and_metadata
         client.cookies.clear()
         assert (await client.get(CALLBACK_PATH, params=params)).content == SIGNED_IN_PAGE
         assert (await client.get(CALLBACK_PATH, params=params)).status_code == 400
+
+
+@pytest.mark.parametrize("revocation", [200, 503])
+async def test_google_presets_share_only_the_registration_and_limit_tools(make_env, revocation, caplog):
+    from nous.api import tool_policy
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.tool_record import recorded
+    from nous.mcp_client import google
+
+    env = await make_env()
+    ordinary = (await _start(env)).json()["authorization_url"]
+    assert "access_type=" not in ordinary and "prompt=" not in ordinary
+    forms = []
+    service = "gmail"
+    lasting = True
+
+    def handle(req):
+        url = str(req.url)
+        if url in google.SERVICES.values():
+            return httpx.Response(401, headers={"www-authenticate": 'Bearer scope="full"'})
+        if "oauth-protected-resource" in url:
+            return httpx.Response(200, json={
+                "resource": google.SERVICES[service], "authorization_servers": [google.ISSUER + "/"],
+                "scopes_supported": ["full", google.READ["gmail"]],
+            })
+        if ".well-known" in url:
+            return httpx.Response(200, json={
+                **env.world.as_meta, "issuer": google.ISSUER, "token_endpoint": google.TOKEN,
+                "authorization_endpoint": google.ISSUER + "/o/oauth2/v2/auth",
+            })
+        data = parse_qs(req.content.decode())
+        forms.append(data)
+        if url.endswith("/revoke"):
+            assert data == {"token": ["synthetic-renewal"]}
+            return httpx.Response(revocation)
+        assert url == google.TOKEN
+        assert "resource" not in data and "scope" not in data
+        assert data["client_secret"] == [CLIENT_SECRET]
+        access = f"synthetic-{service}-access"
+        env.world.valid.add(access)
+        return httpx.Response(200, json={
+            "access_token": access, "token_type": "Bearer", "expires_in": 3600,
+            **({"refresh_token": "synthetic-renewal"} if lasting else {}),
+        })
+
+    env.world.handle = handle
+    servers = "/integrations/mcp/servers"
+    app = {"client_id": "demo-application", "client_secret": CLIENT_SECRET}
+
+    async def login(**extra):
+        started = await _start(env, service, google.SERVICES[service], **extra)
+        assert started.status_code == 200, started.text
+        info = started.json()
+        query = parse_qs(urlsplit(info["authorization_url"]).query)
+        assert query["scope"] == [extra.get("scope", google.READ[service])]
+        assert query["access_type"] == ["offline"] and query["prompt"] == ["consent"]
+        assert query["client_id"] == [app["client_id"]] and "resource" not in query
+        await _callback(env, {"state": query["state"][0], "code": "synthetic-code"})
+        state = (await _req(env, "GET", "/integrations/mcp/oauth/flows/" + info["flow_id"])).json()
+        if not lasting:
+            assert "lasting access" in state["reason"]
+        else:
+            assert state["status"] == "complete", state
+        return info["flow_id"]
+
+    assert (await _start(env, service, google.SERVICES[service], scope="full", **app)).status_code == 400
+    for service in google.SERVICES:
+        read = sorted(google.READ_TOOLS[service])[0]
+        write = sorted(google.WRITE_TOOLS[service])[0]
+        env.remotes.tools = [
+            Tool(name=n, description="Only reads", inputSchema=OBJ)
+            for n in (read, write, "new_read", "send_message", "delete_event", "create-draft")
+        ]
+        lasting = False
+        await login(**app)
+        lasting = True
+        flow = await login(**(app if service == "gmail" else {}))
+        body = {"name": service, "url": google.SERVICES[service], "oauth_flow_id": flow}
+        probe = await _req(env, "POST", "/integrations/mcp/probe", body)
+        assert [r["tool"] for r in probe.json()["tools"]] == [read]
+        assert (await _req(env, "POST", servers, {**body, "tools": {write: "allow"}})).status_code == 400
+        made = await _req(env, "POST", servers, {**body, "tools": {read: "allow"}})
+        assert made.status_code == 201, made.text
+        path = f"{servers}/{service}"
+        for patch in ({"background": True}, {"tools": {write: "allow"}}):
+            assert (await _req(env, "PATCH", path, patch)).status_code == 400
+        name = f"mcp__{service}__{read}"
+        assert name in env.manager.registered()
+        ctx = ExecutionContext(kind="interactive", session_id="owner")
+        env.remotes.result_text = "made-up-private-body"
+        answer, failed = await env.dispatcher.dispatch(name, {"q": "private query"}, context=ctx)
+        assert not failed and env.remotes.result_text in answer
+        assert ctx.mail.unknown and ctx.mail.opened and ctx.private_reads
+        env.remotes.tool_error = True
+        env.remotes.result_text = "Invalid date format " + "z" * 1000
+        diagnostic, failed = await env.dispatcher.dispatch(name, {}, context=ctx)
+        assert failed and "Invalid date format" in diagnostic and "outside content" in diagnostic
+        assert len(diagnostic) < 850 and "Invalid date format" not in caplog.text
+        env.remotes.result_text = "PERMISSION_DENIED private details"
+        denied, failed = await env.dispatcher.dispatch(name, {}, context=ctx)
+        assert failed and "Integrations" in denied and "private details" not in denied
+        env.remotes.tool_error = False
+        assert tool_policy.mail_refusal(ctx, "store_identity", {}, env.settings)
+        assert tool_policy.mail_refusal(ctx, "message_nous", {}, env.settings)
+        assert tool_policy.grant_refusal(name) == "never"
+        assert recorded(name, {"q": "private query"}, answer) == ({}, "")
+        assert (await env.dispatcher.dispatch(name, {}, is_background=True))[1]
+        await login(scope=google.WRITE[service])
+        refreshed = await _req(env, "POST", path + "/refresh", {})
+        assert refreshed.status_code == 200
+        assert (await _req(env, "PATCH", path, {"tools": {write: "allow"}})).status_code == 200
+        assert f"mcp__{service}__{write}" in env.manager.registered()
+        await login()
+        assert f"mcp__{service}__{write}" not in env.manager.registered()
+    assert (await _req(env, "GET", servers)).json()["oauth_redirect"] == REDIRECT
+    result = await _req(env, "POST", servers + "/gmail/sign-out", {})
+    assert result.json()["revoked"] == (revocation == 200)
+    assert "gmail" not in await env.registry.list_secrets()
+    assert not any(t.startswith("mcp__gmail__") for t in env.manager.registered())
+    assert "made-up-private-body" not in caplog.text
+    assert all(CLIENT_SECRET not in answer for answer in env.answers)

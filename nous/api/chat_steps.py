@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nous.api.chat_screens import new_run
-from nous.api.tool_classes import TOOL_CLASSES, mcp_tool_background, mcp_tool_identity
+from nous.api.tool_classes import TOOL_CLASSES, google_tool, mcp_tool_background, mcp_tool_identity
 from nous.api.tool_loading import LOADER_NAME
 from nous.tool_names import CHANGED_TOOLS
 
@@ -220,7 +220,7 @@ class Steps:
         if event.type not in ("tool_start", "tool_run", "tool_end") or event.tool_name == LOADER_NAME:
             return started
         if event.type == "tool_end":
-            if (
+            if google_tool(event.tool_name) or (
                 event.tool_name == "read_email"
                 and not event.is_error
                 and (event.tool_input or {}).get("action") == "read"
@@ -246,7 +246,7 @@ class Steps:
                 self.items.pop()  # the resolved alias supersedes the provisional line
         if not self.running:
             self._open(kind, now, service)
-        if self.running and reason and name != "read_email" and not self.mail:
+        if self.running and reason and name != "read_email" and not google_tool(name) and not self.mail:
             reason = _PATH.sub(lambda path: re.split(r"[/\\]", path[0].rstrip("/\\"))[-1], reason)  # only the name
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)

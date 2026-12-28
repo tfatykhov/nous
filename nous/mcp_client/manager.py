@@ -84,6 +84,7 @@ from nous.api.tool_classes import (
 )
 from nous.config import Settings
 from nous.events import Event, EventBus
+from nous.mcp_client import google
 from nous.mcp_client.bridge import (
     IMAGES_PER_RESULT,
     TOOL_NAME_MAX_CHARS,
@@ -799,6 +800,24 @@ class McpClientManager:
         is the tool's ``reason``. ``prepare_tool`` runs for every tool, so a denied tool also shows what the model would
         be offered."""
         secrets = secrets or {}
+        # Apply the ceiling on every reload, including seeded rows, scope changes and sign-out.
+        limited = []
+        for config, tools in rows:
+            service = google.service(config.url)
+            if service or config.name in google.SERVICES:
+                secret = secrets.get(config.name)
+                record = (
+                    self.stored_oauth(config.name, config.url, secret) if secret and secret.kind == "oauth" else None
+                )
+                valid = (
+                    service == config.name and config.url == google.SERVICES[service] and record
+                    and record.issuer.rstrip("/") == google.ISSUER and record.token_endpoint == google.TOKEN
+                )
+                allowed = google.allowed(service, record.scope) if valid else set()
+                tools = [t for t in tools if t.tool in allowed]
+                config = config.model_copy(update={"background": False, "images": False, "file_operations": []})
+            limited.append((config, tools))
+        rows = limited
         cap = self._settings.mcp_client_tools_per_server
         limit = self._settings.mcp_client_schema_max_chars
         unusable = {
@@ -1636,6 +1655,14 @@ class McpClientManager:
             )
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
+        if google.service(server.url) and raw.isError:
+            text, _ = await asyncio.to_thread(flatten_result, raw, min(600, self._max_chars), withheld)
+            if any(code in text.casefold() for code in (
+                "unauthenticated", "permission_denied", "permission denied", "invalid_token",
+                "insufficient_scope", "insufficient authentication scopes", "unauthorized", "forbidden",
+            )):
+                return _error("Google refused access. Check the connection and permissions in Integrations."), None
+            return _error(wrap_result(server_name, text)), None
         outcome = current_outcome()
         links = not uploaded and outcome is not None and outcome.resource_link_tool == name
         # The owner's switch on this server's row.
@@ -1690,6 +1717,8 @@ def _error(message: str) -> dict[str, Any]:
 
 
 def _sign_in_error(server_name: str) -> dict[str, Any]:
+    if server_name in google.SERVICES:
+        return _error("Google no longer accepts this sign-in. Sign in again on Integrations.")
     return _error(f'the MCP server "{server_name}" needs the owner to sign in again on the Integrations screen.')
 
 

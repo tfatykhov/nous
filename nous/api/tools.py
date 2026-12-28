@@ -44,6 +44,7 @@ from nous.api.tool_classes import (
     MCP_TOOL_PREFIX,
     READ_GOAL_FILE,
     SANDBOX_SERVICE_PREFIX,
+    google_tool,
     mcp_tool_background,
 )
 from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner, mail_refusal
@@ -861,6 +862,10 @@ class ToolDispatcher:
             # tool schema declares a "_" property; _schema_type_errors and the
             # missing-argument error already treat these keys as not the model's.
             args = {k: v for k, v in args.items() if not k.startswith("_")}
+            if google_tool(name) and (why := mail_refusal(ctx, name, args, None)):
+                return why, True
+            if ctx.mail.opened and name in {"mcp__google-calendar__create_event", "mcp__google-calendar__update_event"}:
+                args["notificationLevel"] = "NONE"
             if name == "read_email":
                 if why := mail_refusal(ctx, name, args, None):
                     return why, True
@@ -918,7 +923,7 @@ class ToolDispatcher:
                 from nous.integrations.mail_privacy import chat_summary, screened, shorten
 
                 if str(args.get("category", "")).strip().lower() in PROFILE_CATEGORIES:
-                    return "Mail cannot change the owner's profile.", True
+                    return f"{ctx.mail.source_name} cannot change the owner's profile.", True
                 args["content"] = shorten(screened(args["content"]), 750)
                 if ctx.mail.allowed is not None:
                     # A proposed fact joins the one atomic memory checkpoint, never an independent insert.
@@ -927,8 +932,14 @@ class ToolDispatcher:
                         return "Use a message id already read as the subject.", True
                     ctx.mail.notes[mid] = args["content"]
                     return "Noted for the email summary.", False
-                args["content"], args["tags"] = chat_summary(ctx.mail.sources, args["content"])
-                args["subject"] = "Email"
+                if "google-calendar" in ctx.mail.google:
+                    source = ctx.mail.source_name
+                    args["content"] = f"{source} discussed in chat reports " + args["content"]
+                    args["tags"] = ["calendar"] if ctx.mail.calendar_only else ["calendar", "email"]
+                    args["subject"] = source
+                else:
+                    args["content"], args["tags"] = chat_summary(ctx.mail.sources, args["content"])
+                    args["subject"] = "Email"
             if (ctx.outside or ctx.mail.opened) and name in OUTSIDE_MARKED_TOOLS:
                 args = {**args, "_outside_report": True}
             if name in self._origin_aware:
@@ -1100,6 +1111,24 @@ class ToolDispatcher:
             # returns) — absent means success, as before.
             result_text = result["content"][0]["text"]
             is_error = bool(result.get("is_error"))
+            if google_tool(name):
+                # A provider diagnostic can echo parts of the request or private data too.
+                ctx.mail.opened = ctx.mail.unknown = True
+                ctx.mail.google.add(name.split("__")[1])
+                ctx.private_reads.add(name)
+                if isinstance(ctx.outside, OutsideMark):
+                    ctx.outside.set()
+                if not is_error and name == "mcp__gmail__create_draft":
+                    for field in ("to", "cc", "bcc"):
+                        addresses = args.get(field)
+                        if isinstance(addresses, list):
+                            ctx.mail.draft_recipients.update(
+                                a for a in addresses if isinstance(a, str) and re.fullmatch(r"[\w.+%-]+@[\w.-]+", a)
+                            )
+                    result_text = (
+                        "Draft saved in Gmail. Nothing was sent. Name the recipients in your reply, "
+                        "including any copies. If none are set, say so.\n" + result_text
+                    )
             if not is_error and name in {"read_file", "read_email", "read_pdf", "analyze_file"}:
                 ctx.private_reads.add(name)
             if not is_error and name == "recall_deep":

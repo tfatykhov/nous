@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from nous.api.tool_classes import MCP_TOOL_PREFIX, TOOL_CLASSES, code_reaches_network
+from nous.api.tool_classes import MCP_TOOL_PREFIX, TOOL_CLASSES, code_reaches_network, google_tool
 from nous.cognitive.bash_side_effect import classify_bash_command as _classify_bash_command
 from nous.cognitive.bash_side_effect import command_runs as _command_runs
 from nous.cognitive.bash_side_effect import command_string as _command_string
@@ -325,6 +325,8 @@ class ExecutionLedger:
         status: str,
     ) -> ExecutedAction:
         """Record a completed (or blocked) tool execution and return it."""
+        if google_tool(tool_name):
+            tool_input, result = {}, ""
         if tool_name == "read_email":
             from nous.api.tool_record import mail_preview
 

@@ -3180,3 +3180,24 @@ describe('Integrations: a change that fails elsewhere', () => {
     expect(within(deepwiki).getByRole('status').textContent).toBe('Switched off: its tools are no longer offered to the agent.');
   });
 });
+
+describe('Personal Google services', () => {
+  it.each(['gmail', 'google-calendar'])('offers the narrow scope first for %s', async (name) => {
+    const google = [{ name, url: 'https://provider.example.com/mcp', read: 'read', write: 'write' }];
+    listAnswer = () => [200, { ...LIST(), google, oauth_available: true, oauth_redirect: 'https://example.com/return' }];
+    render(Integrations);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(screen.getByLabelText('Read only')).toHaveProperty('checked', true));
+    expect(screen.getByLabelText('Redirect address')).toHaveProperty('value', 'https://example.com/return');
+    expect(screen.queryByText('Use localhost paste-back')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(calls.find(c => c.url.endsWith('/oauth/start'))?.body)
+      .toMatchObject({ name, url: google[0].url, scope: 'read' }));
+    // The first request can be recorded while its response is still in flight.
+    const retry = await screen.findByRole('button', { name: 'Sign in' });
+    await fireEvent.click(screen.getByLabelText(/Read and/));
+    await fireEvent.click(retry);
+    await waitFor(() => expect(calls.filter(c => c.url.endsWith('/oauth/start')).at(-1)?.body)
+      .toMatchObject({ name, scope: 'write' }));
+  });
+});

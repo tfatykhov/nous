@@ -1408,6 +1408,9 @@ export interface ConsolidationCycle {
 
 /** Full response from GET /dashboard/consolidation. */
 export interface ConsolidationData {
+  audit_enabled?: boolean;
+  sleep_enabled?: boolean;
+  sleep_timeout?: number;
   cycles: ConsolidationCycle[];
 }
 

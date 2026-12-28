@@ -83,6 +83,7 @@ from starlette.routing import Route
 
 from nous.api.commitment_routes import owner_secret_matches
 from nous.events import Event
+from nous.mcp_client import google, oauth
 from nous.mcp_client.bridge import serialize_schema
 from nous.mcp_client.config import (
     TEAM_ARTIFACT_MAX_BYTES,
@@ -287,6 +288,10 @@ def _server_config(name: Any, url: Any, background: bool, http_hosts: frozenset[
         raise _Refused(400, "; ".join(f"{error['loc'][0]}: {error['msg']}" for error in exc.errors())) from None
     if url_problem(config.url, http_hosts) is not None:  # the one rule a row does not hold: http for a listed host
         raise _Refused(400, HTTP_HOST_TEXT)
+    service = google.service(config.url)
+    if service or name in google.SERVICES:
+        if service != name or url != google.SERVICES[name] or background:
+            raise _Refused(400, "Use the Google entry on Integrations. It is for personal chat only.")
     return config
 
 
@@ -468,6 +473,15 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             headers = {"Authorization": f"Bearer {record.access_token}"}
             withheld += record.values()
         try:
+            if service := google.service(url):
+                if record is None:
+                    secret = await secret_of(name)
+                    if secret and secret.kind == "oauth":
+                        record = manager.stored_oauth(name, url, secret)
+                if not record or not headers:
+                    raise _Refused(409, "Connect to Google before checking tools.")
+                allowed = google.allowed(service, record.scope)
+                return [t for t in await manager.probe(name, url, headers, withheld=withheld) if t.tool in allowed]
             return await manager.probe(name, url, headers, withheld=withheld)
         except ProbeRefused as exc:
             raise _Refused(400, f"the address guard refused the URL: {exc}") from None
@@ -611,6 +625,11 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
                 "schema_max_chars": settings.mcp_client_schema_max_chars,
                 "secrets_available": manager.secrets_available(),
                 "oauth_available": redirect_address() is not None,
+                "oauth_redirect": redirect_address(),
+                "google": [
+                    {"name": name, "url": url, "read": google.READ[name], "write": google.WRITE[name]}
+                    for name, url in google.SERVICES.items()
+                ],
                 "servers": await views(),
             }
         )
@@ -663,6 +682,8 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         body = await _body(request)
         _only(body, {"name", "url", "headers", "oauth_flow_id"})
         config = _server_config(body.get("name"), body.get("url"), False, manager.allow_private_hosts)
+        if google.service(config.url) and "headers" in body:
+            raise _Refused(400, "Use Google sign-in for this connection.")
         flow = finished_flow(body, config)
         headers = _headers(body["headers"]) if "headers" in body else None
         record = await held_record(flow)
@@ -685,6 +706,8 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             body.get("name"), body.get("url"), bool(_flag(body, "background")), manager.allow_private_hosts
         )
         wanted = _permissions(body.get("tools", {}))
+        if google.service(config.url) and "headers" in body:
+            raise _Refused(400, "Use Google sign-in for this connection.")
         flow = finished_flow(body, config)
         headers = _headers(body["headers"]) if "headers" in body else None
         if (headers is not None or flow is not None) and not manager.secrets_available():
@@ -779,6 +802,14 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             if current is None:
                 raise _Refused(404, "no such server")
             old, tools = current
+            if service := google.service(old.url):
+                if background or images or "headers" in body or "file_operations" in body:
+                    raise _Refused(400, "Google access is limited to personal chat.")
+                secret = await secret_of(name)
+                signed = manager.stored_oauth(name, old.url, secret) if secret and secret.kind == "oauth" else None
+                approved = google.allowed(service, signed.scope) if signed else set()
+                if any(value == "allow" and tool not in approved for tool, value in wanted.items()):
+                    raise _Refused(400, "This tool needs different Google access.")
             old_permissions = {tool.tool: tool.permission for tool in tools}
             operations = None
             if "expected_file_operations_revision" in body:
@@ -962,6 +993,18 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             secret = await secret_of(config.name)
             if secret is not None and secret.kind == "oauth":
                 reuse = manager.stored_oauth(config.name, config.url, secret)
+        service = google.service(config.url)
+        if service:
+            if loopback:
+                raise _Refused(400, "Use the displayed HTTPS redirect for the Google web client.")
+            if reuse is None and not pending_client:
+                # Only the client registration is shared. Never attach a sibling token.
+                for other, address in google.SERVICES.items():
+                    secret = await secret_of(other) if other != service else None
+                    if secret and secret.kind == "oauth":
+                        reuse = manager.stored_oauth(other, address, secret)
+            if not (pending_client or reuse or (client_id and client_secret)):
+                raise _Refused(400, "Enter the client ID and secret for your Google web application.")
         try:
             scope = owner_scope(body.get("scope"))
             http, allow = manager.oauth_http, manager.allow_private_hosts
@@ -1004,6 +1047,8 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
                 client = metadata_client(document)
             else:
                 client = await register(discovery, redirect, http, allow)
+            if service and not client.client_secret:
+                raise _Refused(400, "Enter the Google client secret.")
             flow = manager.flows.start(config.name, config.url, discovery, client, redirect)
         except OAuthProblem as exc:
             raise oauth_problem(exc) from None
@@ -1040,7 +1085,11 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             if sealed is None:
                 raise _Refused(409, NO_KEY_TEXT)
             old_secret = await secret_of(flow.server)
-            await registry.update_server(flow.server, secret=sealed)
+            disabled = {}
+            if service := google.service(config.url):
+                allowed = google.allowed(service, record.scope)
+                disabled = {t.tool: "deny" for t in tools if t.tool not in allowed}
+            await registry.update_server(flow.server, secret=sealed, permissions=disabled)
             credentials = "replaced" if old_secret is not None else "set"
             permissions = {tool.tool: tool.permission for tool in tools}
             await audit(
@@ -1156,6 +1205,10 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             if secret is None or secret.kind != "oauth":
                 raise _Refused(409, "this server is not signed in with OAuth")
             config, tools = current
+            google_logout = google.service(config.url) is not None
+            record = manager.stored_oauth(name, config.url, secret) if google_logout else None
+            if pending := manager.flows.pending_for(name, config.url):
+                manager.flows.fail(pending, "Disconnected.")
             await registry.update_server(name, remove_secret=True)
             permissions = {tool.tool: tool.permission for tool in tools}
             await audit(
@@ -1172,7 +1225,12 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             )
             await apply()
             server = await view(name)
-        return JSONResponse({"credentials": "removed", "server": server})
+        result = {"credentials": "removed", "server": server}
+        if google_logout:
+            result["revoked"] = bool(record) and await oauth.revoke_google(
+                record, manager.oauth_http, manager.allow_private_hosts
+            )
+        return JSONResponse(result)
 
     async def client_metadata(request: Request) -> Response:
         """GET /integrations/mcp/oauth/client-metadata.json: Nous's client ID metadata document, which a provider

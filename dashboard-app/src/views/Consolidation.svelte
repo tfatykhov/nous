@@ -35,6 +35,13 @@
     ),
   );
 
+  function idleTime(seconds: number) {
+    if (seconds === 7200) return 'two hours';
+    if (seconds % 3600 === 0) return seconds === 3600 ? 'one hour' : seconds / 3600 + ' hours';
+    if (seconds % 60 === 0) return seconds === 60 ? 'one minute' : seconds / 60 + ' minutes';
+    return seconds === 1 ? 'one second' : seconds + ' seconds';
+  }
+
   const rows = $derived(sleepRows($store.data?.cycles ?? []));
   const days = $derived(byDay(rows));
   const unfinished = $derived(rows.filter((r) => r.state === 'unfinished').length);
@@ -161,11 +168,20 @@
 {#if $store.data}
   {#if rows.length === 0}
     <section class="card empty-card">
-      <h2>No sleep is in the audit yet</h2>
-      <p>
-        A sleep is written here when <code>NOUS_CONSOLIDATION_AUDIT_ENABLED</code> is on. The next sleep after that
-        appears as one line saying what it changed.
-      </p>
+      {#if $store.data.audit_enabled && $store.data.sleep_enabled && !$activity.data?.sleep_stats.last_sleep}
+        {@const seconds = $store.data.sleep_timeout ?? 7200}
+        <h2>Nous hasn't slept yet</h2>
+        <p>It sleeps after {idleTime(seconds)} without a chat.</p>
+      {:else}
+        <h2>No sleep is in the audit yet</h2>
+        {#if !$store.data.audit_enabled}
+          <p>Turn on <code>NOUS_CONSOLIDATION_AUDIT_ENABLED</code> to see what changes during sleep.</p>
+        {:else if !$store.data.sleep_enabled}
+          <p>Automatic sleep is off.</p>
+        {:else}
+          <p>The next completed sleep will appear here.</p>
+        {/if}
+      {/if}
       {#if $activity.data?.sleep_stats.last_sleep}
         {@const sl = $activity.data.sleep_stats}
         <!-- With no audit, the last finished sleep's own event still carries these three counts. -->
