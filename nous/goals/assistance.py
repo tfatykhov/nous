@@ -267,6 +267,9 @@ async def ask(tools, values):
                 status = await s.scalar(select(Subtask.status).join(TeamTask, TeamTask.run_id == Subtask.id)
                                         .where(TeamTask.help_id == old.id))
                 retry = status in ("completed", "failed", "cancelled")
+            # A tool reported as broken is a new question once, not the advice to use that tool again.
+            retry = retry or (path == "consult" and request.fault and old.state == "advice"
+                              and not old.spec.get("fault"))
             if not retry:
                 if old.state in ("held", "fault", "refused") and path.startswith("Use task_assign"):
                     return path, False
