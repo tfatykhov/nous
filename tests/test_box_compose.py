@@ -92,7 +92,7 @@ def test_the_users_and_limits():
     assert [SERVICES[n].get("user") for n in BOX] == [None, None, "65534:65534", "0:0", "65534:65534"]
     assert [SERVICES[n]["mem_limit"] for n in BOX] == [*["${BOX_MEMORY:-768m}"] * 2, "128m", "192m", "128m"]
     box = SERVICES["nous-box1"]
-    assert (box["cpus"], box["cpu_shares"], box["oom_score_adj"], box["shm_size"]) == (1.5, 256, 500, "1m")
+    assert (box["cpus"], box["cpu_shares"], box["oom_score_adj"], box["shm_size"]) == ("${BOX_CPUS:-1.5}", 256, 500, "1m")
     assert box["sysctls"] == {
         "kernel.shmall": 256,
         "kernel.shmmax": 1048576,
@@ -204,6 +204,7 @@ def test_no_value_of_the_box_is_required_and_none_but_a_size_and_a_folder_has_a_
     assert {op for _, op, _ in used} == {":-"}
     assert {(n, d) for n, _, d in used if d} == {
         ("BOX_MEMORY", "768m"),
+        ("BOX_CPUS", "1.5"),
         ("BOX_RELAY_NO_MERGE", "tfatykhov/nous"),  # also when it is empty: the relay's backstop
         ("BOX_SERVER_ALL", "${BOX_SERVER:-"),
         ("BOX_WORK_DIR", "nous-box-work"),

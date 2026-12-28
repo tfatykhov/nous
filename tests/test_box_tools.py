@@ -1576,3 +1576,161 @@ async def test_progress_extends_until_repeated_commands_force_a_partial_report(r
     assert "STATUS.md" in str(row.report_jsonb["files"])
     status, failed = await tools(w).team_status()
     assert not failed and "stopped at its token cap, partial report" in status
+
+
+@pg
+@pytest.mark.parametrize("minutes", [True, 0, -1, 1.5, "180", None])
+async def test_minutes_must_be_positive_whole_minutes(runner_env, tmp_path, minutes):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    await refused(w, "minutes must be", BOX, minutes=minutes)
+
+
+@pg
+async def test_team_minutes_are_for_sandbox_and_server_only(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    await refused(w, "sandbox or Server", OUT, minutes=120)
+    await refused(w, "sandbox or Server", PRIVATE, minutes=120)
+
+
+@pg
+async def test_team_minutes_override_the_spawn_limit_and_pause_stops_a_command(runner_env, tmp_path, at_once):  # noqa: F811
+    from nous.handlers.subtask_worker import start_timeout
+
+    w = await boxed(runner_env, tmp_path, subtask_max_timeout=900)
+    assert w.env.settings.team_task_max_minutes == 180
+    text, error = await assign(w, BOX, minutes=400)
+    assert not error and "cut" in text and "180 minutes" in text, text
+    [row] = await rows(w)
+    await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(hours=2))
+    [run] = await runs(w)
+    assert start_timeout(run, w.env.settings) == run.timeout_seconds == 10800
+    stamp = ExecutionContext.for_subtask(run, "subtask-1").team_task
+    assert 3500 < (await w.tools.access(stamp)).left <= 3600
+    status, error = await tools(w, arrival_n=2).team_status()
+    assert not error and "time 120.0 of 180 min" in status, status
+    w.box.answers = [forever]
+    running = asyncio.create_task(call(w.tools, ctx=_context(w, stamp), command="sleep 900", timeout=900))
+    async with asyncio.timeout(5):
+        while not w.box.calls:
+            await asyncio.sleep(0.01)
+    await set_goal(w, state="paused", pause_reason="owner")
+    text, error, outcome = await asyncio.wait_for(running, 10)
+    assert error and "paused" in text and outcome.uncertain and w.box.ended == 1
+
+
+@pg
+@pytest.mark.parametrize("minutes", [90, 180])
+async def test_team_minutes_scale_rounds_calls_and_warn(runner_env, tmp_path, at_once, monkeypatch, minutes):  # noqa: F811
+    w = await boxed(runner_env, tmp_path, [REPORT])
+    assert not (await assign(w, BOX, minutes=minutes))[1]
+    [run] = await runs(w)
+    run.started_at = datetime.now(UTC) - timedelta(seconds=minutes * 60 - 899)
+    seen = []
+    real = w.env.runner.run_turn
+
+    async def run_turn(**kwargs):
+        seen.append((kwargs["max_tool_calls"], kwargs["max_rounds"], kwargs["token_cap"]))
+        return await real(**kwargs)
+
+    monkeypatch.setattr(w.env.runner, "run_turn", run_turn)
+    await _execute(w, run)
+    assert seen == [(minutes * 4 // 3, minutes, (await rows(w))[0].token_cap)]
+    prompt = str(w.model.calls[0])
+    assert f"You have {minutes} minutes" in prompt
+    assert prompt.count("Fifteen minutes or less remain") == 1
+
+
+@pg
+async def test_team_minutes_survive_wait_and_retry(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import finish
+
+    w = await boxed(runner_env, tmp_path)
+    lead = tools(w)
+    assert not (await assign(w, OUT, member="Ann", on=lead))[1]
+    assert not (await assign(w, BOX, after=[1], minutes=135, on=lead))[1]
+    assert "time 0 of 135 min" in (await lead.team_status())[0]
+    w.env.settings.team_task_max_minutes = 90
+    await finish(w, (await runs(w))[0])
+    assert "was started" in await lead.start_ready()
+    run = (await runs(w))[-1]
+    assert run.timeout_seconds == 135 * 60
+    await finish(w, run, status="failed", final_outcome="timed_out")
+    w.env.settings.team_task_max_minutes = 240
+    lead = tools(w, arrival_n=2)
+    assert "time limit reached" in (await lead.team_status())[0]
+    text, error = await assign(w, BOX, on=lead, task=2)
+    assert not error, text
+    assert len(await runs(w)) == 3 and (await runs(w))[-1].timeout_seconds == 135 * 60
+
+
+@pg
+async def test_team_minutes_survive_a_revised_brief(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import CLEAN, FOUND
+
+    w = await boxed(runner_env, tmp_path)
+    lead = tools(w, client=Client(FOUND, CLEAN))
+    assert not (await assign(w, BOX, minutes=140, on=lead))[1]
+    assert not await runs(w)
+    text, error = await assign(w, BOX, task=1, brief="Build it.", on=lead)
+    assert not error, text
+    [run] = await runs(w)
+    assert run.timeout_seconds == 140 * 60
+
+
+@pg
+async def test_team_minutes_leave_time_for_a_partial_report(runner_env, tmp_path, at_once):  # noqa: F811
+    partial = use("submit_final_report", status="partial", summary="I built the program. " * 3, unchecked="Tests")
+    w = await boxed(runner_env, tmp_path, [partial])
+    assert not (await assign(w, BOX, minutes=180))[1]
+    [run] = await runs(w)
+    run.started_at = datetime.now(UTC) - timedelta(seconds=10800 - team_task.REPORT_SECONDS + 1)
+    text, result = await _execute(w, run)
+    assert result.outcome == "incomplete_blocked" and "limit reached (time)" in text
+    saved = await w.env.heart.subtasks.get(run.id)
+    assert saved.report_jsonb["stopped_by"] == "time" and saved.report_jsonb["unchecked"] == "Tests"
+    assert "limit reached: time" in (await tools(w, arrival_n=2).team_status())[0]
+
+
+@pg
+async def test_a_short_wish_keeps_the_usual_hour(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    assert not (await assign(w, BOX, minutes=5))[1]
+    assert (await runs(w))[0].timeout_seconds == 3600
+
+
+async def test_a_few_failed_checks_do_not_end_a_long_task(monkeypatch):
+    from nous.handlers import subtask_executor as executor
+
+    real = asyncio.wait
+    monkeypatch.setattr(executor.asyncio, "wait", lambda tasks, timeout=None: real(tasks, timeout=0.01))
+    answers = []
+
+    class Runs:
+        async def team_run_active(self, _):
+            answer = answers.pop(0) if answers else True
+            if answer is None:
+                raise OSError("the database is away")
+            return answer
+
+    async def work():
+        while answers:
+            await asyncio.sleep(0.01)
+        return "done"
+
+    answers[:] = [True, None, None, True, None, None, True]
+    assert await executor._timed_turn(Runs(), None, work) == "done"
+    for end in ([True, None, None, None, True, True, True], [True, False, True, True, True]):
+        answers[:] = end
+        with pytest.raises(team_task.TeamTaskError):
+            await executor._timed_turn(Runs(), None, work)
+
+
+def test_task_assign_time_schema():
+    schema = TASK_ASSIGN_SCHEMA["input_schema"]
+    assert "minutes" not in schema["required"]
+    assert schema["properties"]["minutes"] == {
+        "type": "integer",
+        "minimum": 60,
+        "description": "Optional time for a sandbox or Server task, from 60 up to the owner's limit. "
+        "Use for long builds, full test runs and long dry runs. Leave out for research or ratings.",
+    }

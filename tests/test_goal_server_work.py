@@ -1,5 +1,6 @@
 """Server permissions are checked at approval, assignment and dispatch."""
 
+import asyncio
 import os
 from functools import partial
 from types import SimpleNamespace
@@ -84,7 +85,8 @@ async def test_new_approval_needs_a_separate_account_and_current_revision(db, mo
 
 
 @pytest.mark.postgres_only
-async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_env, released, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("timing", [{}, {"minutes": 180}])
+async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_env, released, tmp_path, timing):  # noqa: F811
     w = await allowed(
         runner_env,
         tmp_path,
@@ -100,10 +102,11 @@ async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_e
     active = await w.store.allow_server(goal.id, req, actor="owner", proof="proxy", revision=goal.updated_at)
     assert active.mode_until == active.deadline_at
     assert (await assign(w, task, tools=["bash", "read_file"]))[1]
-    said, error = await assign(w, task)
+    said, error = await assign(w, task, **timing)
     assert not error, said
     [member] = await rows(w)
     [run] = await runs(w)
+    assert run.timeout_seconds == (10800 if timing else w.env.settings.subtask_default_timeout)
     ctx = ExecutionContext.for_subtask(run, "server-task")
     assert ctx.worker_tools == frozenset(server.TOOLS)
     assert ctx.root_intention_id == w.root.id == member.root_id
@@ -117,6 +120,7 @@ async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_e
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
     try:
         prompt = await team_task.run_block(w.env.settings, run, ctx.team_task)
+        assert ("You have 180 minutes" in prompt) == bool(timing)
         assert "Missing keys: ink" in prompt and "demo-value" not in prompt
     finally:
         team_task.set_task_loader(None)
@@ -137,7 +141,24 @@ async def test_server_member_uses_only_its_goal_and_returns_to_its_lead(runner_e
     async with w.db.session() as s:
         lines = await s.scalars(select(TeamMessage.body).where(TeamMessage.goal_id == goal.id))
         assert any(active.server_access["generation"] in line and "demo-value" not in line for line in lines)
+    if timing:
+        from nous.handlers.subtask_executor import _timed_turn
+
+        async def command():
+            return await dispatcher.dispatch(
+                "bash", {"command": "echo $$ > running.pid; sleep 60"}, context=ctx, goal_commands=True
+            )
+
+        running = asyncio.create_task(_timed_turn(w.env.heart.subtasks, run.id, command))
+        async with asyncio.timeout(5):
+            while not (tmp_path / "running.pid").exists():
+                await asyncio.sleep(0.02)
     await w.store.pause(goal.id, actor="owner")
+    if timing:
+        with pytest.raises(team_task.TeamTaskError, match="goal stopped"):
+            await asyncio.wait_for(running, 10)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((tmp_path / "running.pid").read_text()), 0)
     assert (await invoke())[1]
     await w.store.resume(goal.id, actor="owner")
     assert not (await invoke())[1]

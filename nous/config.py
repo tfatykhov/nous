@@ -2120,6 +2120,7 @@ class Settings(BaseSettings):
     _team_task_extension_mode: str = PrivateAttr(default="auto")
     team_task_cap_ceiling_x: int = Field(default=3, ge=1, le=5)
     team_task_extension_pct: int = Field(default=50, ge=10, le=100)
+    team_task_max_minutes: int = Field(default=180, ge=60, le=360)
     team_size_default: int = Field(default=5, ge=1, le=6)
     team_tasks_default: int = Field(default=12, ge=1, le=24)
     team_rounds_default: int = Field(default=12, ge=2, le=40)

@@ -28,7 +28,7 @@ x-box: &box
   security_opt: ["no-new-privileges:true"]
   mem_limit: ${BOX_MEMORY:-768m}
   memswap_limit: ${BOX_MEMORY:-768m}
-  cpus: 1.5
+  cpus: ${BOX_CPUS:-1.5}
   cpu_shares: 256
   oom_score_adj: 500
   pids_limit: 512

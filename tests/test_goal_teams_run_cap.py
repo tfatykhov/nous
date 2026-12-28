@@ -136,6 +136,7 @@ async def test_a_members_own_partial_report_at_the_cap_can_be_resumed(runner_env
     saved = await w.env.heart.subtasks.get(run.id)
     assert result.reason == team_task.PARTIAL_CAP and text == SUMMARY
     assert saved.metadata_["partial_cap"] and not saved.metadata_.get("synthesized")
+    assert saved.report_jsonb["stopped_by"] == "tokens"
     assert saved.report_jsonb["unchecked"] == "Archive installation."
     assert saved.report_jsonb["files"] == ["notes.md"] and saved.report_jsonb["cap"] == COST
 
@@ -185,6 +186,17 @@ async def test_its_rounds_and_its_tool_calls_end_the_same_way(runner_env, limit)
     _text, result = await go(w, await run_of(w, root, cap=1_000_000))
     assert result.ok and [note_in(c) for c in w.model.calls] == [False, False, True]
     assert {"tool_choice", "skip_thinking"}.isdisjoint(w.model.calls[-1])
+
+
+@pytest.mark.parametrize("limit", ["calls", "rounds"])
+async def test_partial_report_records_the_limit(runner_env, limit):  # noqa: F811
+    over = {"subtask_tool_call_limit": 2} if limit == "calls" else {"max_turns": 2}
+    report = use("submit_final_report", status="partial", summary=SUMMARY, unchecked="Long tests")
+    w, root = await world(runner_env, [LOOK], [LOOK], [report], **over)
+    run = await run_of(w, root, cap=1_000_000)
+    await go(w, run)
+    saved = await w.env.heart.subtasks.get(run.id)
+    assert saved.report_jsonb["stopped_by"] == limit
 
 
 @pytest.mark.parametrize("limit", ["tool_calls", "rounds"])

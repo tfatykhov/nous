@@ -310,6 +310,11 @@ LIMITS: tuple[Limit, ...] = (
         "At the next extension.",
     ),
     Limit(
+        "team_task_max_minutes", "Longest time of a team task", "minutes", 60, 360,
+        "The longest time the lead can request for a sandbox or Server task. Reviews keep their usual limit.",
+        "At the next assignment. Waiting and running tasks keep their time.",
+    ),
+    Limit(
         "goal_attachment_max_mb",
         "Size of one file attached to a goal",
         "MB",

@@ -215,7 +215,7 @@ class ExecutionContext:
     shared_out: bool = False
     # A review role's run (team_task.REVIEW_KEY on a team task's row): shown no memory, rules or lessons.
     review: bool = False
-    box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
+    box_warn_at: float | None = None  # UTC timestamp for the task's time warning
     chat_delivery: ChatDelivery | None = None
     # The owner pressed a next step that Nous had suggested. It has fewer rights than a message in the owner's own
     # words (tool_policy.suggested_step_violation), and what it starts is internal_only.

@@ -894,3 +894,19 @@ def test_a_locked_name_that_matches_no_tool_is_named_in_one_warning(agent_id, ca
     caplog.clear()
     assert store.warn_unknown_locks(lambda name: True) == []
     assert not caplog.records
+
+
+async def test_team_time_limit_is_live_and_independent_of_spawn_time(db, agent_id, cleanup):
+    settings = _settings(agent_id)
+    store = AutonomyStore(db, settings)
+    await store.load()
+    assert settings.team_task_max_minutes == 180
+    for minutes in (60, 360):
+        await store.set_limit("team_task_max_minutes", minutes, "owner")
+        assert settings.team_task_max_minutes == minutes
+        assert settings.subtask_max_timeout == 3600
+    for minutes in (59, 361):
+        with pytest.raises(AutonomyRefused):
+            await store.set_limit("team_task_max_minutes", minutes, "owner")
+    await store.clear_limit("team_task_max_minutes", "owner")
+    assert settings.team_task_max_minutes == 180

@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from nous.brain import intentions
 from nous.storage.database import Database
-from nous.storage.models import Subtask
+from nous.storage.models import Goal, GoalSession, Subtask, TeamTask
 from nous.team_task import PRIVATE_READ_KEY, STAMP_KEY
 
 if TYPE_CHECKING:
@@ -78,6 +78,27 @@ class SubtaskManager:
     def __init__(self, database: Database, agent_id: str) -> None:
         self._db = database
         self._agent_id = agent_id
+
+    async def team_run_active(self, run_id: UUID) -> bool:
+        """A timed member must stop on a pause, even when its session remains open."""
+        async with self._db.session() as s:
+            return bool(await s.scalar(
+                select(Subtask.id)
+                .join(TeamTask, TeamTask.run_id == Subtask.id)
+                .join(Goal, Goal.id == TeamTask.goal_id)
+                .join(GoalSession, GoalSession.id == TeamTask.session_id)
+                .where(
+                    Subtask.id == run_id, Subtask.agent_id == self._agent_id, Subtask.status == "running",
+                    TeamTask.agent_id == self._agent_id, Goal.agent_id == self._agent_id,
+                    GoalSession.ended_at.is_(None), Goal.state == "active",
+                    Goal.pending_request.is_distinct_from("stop"), Goal.pending_request.is_distinct_from("cancel"),
+                    Goal.deadline_at.is_(None) | (Goal.deadline_at > func.clock_timestamp()),
+                    TeamTask.server_run.is_(None) | (
+                        (Goal.mode == "commands") & (Goal.mode_until > func.clock_timestamp())
+                        & (Goal.server_access["generation"].astext == TeamTask.server_run["generation"].astext)
+                    ),
+                )
+            ))
 
     async def mark_team_private_read(self, subtask_id: UUID) -> None:
         """Record a member's private tool access before dispatch, while its run still occupies its seat."""

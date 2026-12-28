@@ -5875,13 +5875,14 @@ class AgentRunner:
                 sent_notes.append((len(messages) - 1, label + "\n" + text))
                 evidence.corrections.clear()
 
-        async def closing_report() -> str:
+        async def closing_report(limit: str) -> str:
             """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
             only the first accepted final report is executed. The text the turn ends with. Not made once the row was
             ended."""
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its closing call (session=%s)", session_id)
                 return "Stopped."
+            evidence.stopped_by = limit
             add_corrections()
             kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
@@ -5892,6 +5893,7 @@ class AgentRunner:
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
             }
             if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+                evidence.stopped_by = "tokens"
                 evidence.stopped_at = token_cap
                 evidence.collect(all_tool_results)
             response = await request(kwargs, loop_call_context, window)
@@ -5961,7 +5963,11 @@ class AgentRunner:
 
         while turns < max_turns:
             if box_warn_at is not None and time.time() >= box_warn_at:
-                warning = "Ten minutes or less remain in this sandbox task. Finish your outputs and send your report."
+                warning = (
+                    "Fifteen minutes or less remain. Save your work and send your report."
+                    if evidence.report_at is not None else
+                    "Ten minutes or less remain in this sandbox task. Finish your outputs and send your report."
+                )
                 if isinstance(system_prompt, dict):
                     system_prompt = {**system_prompt, "dynamic": system_prompt.get("dynamic", "") + "\n\n" + warning}
                 else:
@@ -5985,7 +5991,9 @@ class AgentRunner:
                 if new_cap is not None and new_cap > token_cap:
                     token_cap = new_cap
                     continue
-                return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
+                return await closing_report("tokens"), all_tool_results, total_usage, all_thinking_blocks
+            if evidence.report_at is not None and time.time() >= evidence.report_at:
+                return await closing_report("time"), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
             # wait_for cancellation from killing an in-flight ping write.
@@ -6699,7 +6707,7 @@ class AgentRunner:
                 if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
                     raise team_task.ReviewRunEnded(f"the run reached its {max_tool_calls} tool calls")
                 if token_cap is not None:
-                    return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
+                    return await closing_report("calls"), all_tool_results, total_usage, all_thinking_blocks
                 final = await request(
                     {
                         "system_prompt": system_prompt,
@@ -6743,7 +6751,7 @@ class AgentRunner:
         if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
             raise team_task.ReviewRunEnded(f"the run reached its {max_turns} rounds")
         if token_cap is not None:
-            return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
+            return await closing_report("rounds"), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
         try:
             final_response = await request(
