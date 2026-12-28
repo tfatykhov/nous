@@ -191,6 +191,7 @@ class AppGraph(
         hush()
         uploads.pause()
         downloads.leave()
+        pictures.clear()   // many megabytes for each person; they are read anew from their copies
         lifecycle.onStop(ProcessLifecycleOwner.get())
         if (settings.askLock) locked = true
     }

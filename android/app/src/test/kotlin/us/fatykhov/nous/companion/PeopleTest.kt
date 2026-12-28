@@ -22,6 +22,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.launch
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -50,8 +51,10 @@ import us.fatykhov.nous.companion.core.Update
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Appearance
 import us.fatykhov.nous.companion.data.DeviceCredential
+import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.People
+import us.fatykhov.nous.companion.data.Room
 import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.Tombstones
@@ -210,6 +213,46 @@ class PeopleTest {
         idle("the first is gone") { people.connected == listOf(third) }
         assertNotNull(third.credential.pairedFor(base))
         assertEquals(listOf(third.home.id), people().connected.map { it.home.id })
+    }
+
+    /** The folders of the others lie inside that of the first. */
+    @Test fun theFirstOneGoesAndNothingOfTheOthersIsTouched() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        new.settings.readReplies = true; new.settings.askLock = true
+        new.home.preferences(Home.SAVES).edit().putString("a", "b").commit()
+        File(new.home.files, "chat.json").writeText("""{"draft":"Fire the kiln","entries":[]}""")
+        File(new.home.cache, "chat-files").mkdirs(); File(new.home.cache, "chat-files/x").writeText("a plan")
+        Tombstones.add(first.home, "old")
+        fun theirs() = listOf(new.home.files, new.home.cache).flatMap { it.walkTopDown().filter(File::isFile).toList() }.associate { it.path to it.readText() }
+        people.show(first); shadowOf(Looper.getMainLooper()).idle()
+        val was = theirs(); assertTrue("$was", was.size >= 4)
+        SeenKeys.names.clear(); SeenKeys.names += listOf(first.home.key, new.home.key)
+        java.security.Security.addProvider(SeenKeys.Shop())
+        try {
+            first.pairing.disconnect { }
+            idle("the first is gone, to the end") { people.connected == listOf(new) && !Tombstones.contains(first.home, "old") }
+        } finally { java.security.Security.removeProvider("AndroidKeyStore") }
+        assertEquals("only the key of the first is deleted", setOf(new.home.key), SeenKeys.names)
+        assertEquals(was, theirs()); assertEquals("b", new.home.preferences(Home.SAVES).getString("a", null))
+        assertFalse(first.settings.configured); assertNull(first.credential.pairedFor(base))
+        // And so it is when the app starts anew.
+        people().connected.single().run {
+            assertEquals(new.home.id, home.id); assertEquals(new.settings.installationId, settings.installationId); assertEquals("Bea", settings.personName)
+            assertTrue(settings.readReplies && settings.askLock); assertNotNull(credential.pairedFor(base))
+        }
+    }
+
+    @Test fun whoLeavesTheScreenKeepsNoPicturesInMemory() {
+        before()
+        val people = people(); val first = people.shown
+        val source = FileSource.preview("p-1"); val room = Room(4, 4)
+        File(first.home.cache, "chat-files/p-1").outputStream().use { android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        first.mainScope.launch { first.pictures.read(first.copies, source, room) }
+        idle("the picture is kept") { first.pictures.kept(source, room) != null }
+        second(people)
+        assertNull(first.pictures.kept(source, room))
     }
 
     @Test fun nobodyIsLeftOfOneWhoWasNotAdded() {
@@ -438,4 +481,27 @@ class PeopleTest {
     }
 
     private companion object { val SECOND = "nd1_" + "b".repeat(43) }
+}
+
+/** The names in the Android Keystore, which tests do not have. */
+class SeenKeys : java.security.KeyStoreSpi() {
+    /** Its number is given as Android 8 knows it. */
+    @Suppress("DEPRECATION") class Shop : java.security.Provider("AndroidKeyStore", 1.0, "") { init { put("KeyStore.AndroidKeyStore", SeenKeys::class.java.name) } }
+    companion object { val names: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet() }
+    override fun engineDeleteEntry(alias: String) { names -= alias }
+    override fun engineContainsAlias(alias: String) = alias in names
+    override fun engineAliases(): java.util.Enumeration<String> = java.util.Collections.enumeration(names)
+    override fun engineSize() = names.size
+    override fun engineLoad(stream: java.io.InputStream?, password: CharArray?) {}
+    override fun engineStore(stream: java.io.OutputStream?, password: CharArray?) {}
+    override fun engineGetKey(alias: String, password: CharArray?): java.security.Key? = null
+    override fun engineGetCertificateChain(alias: String): Array<java.security.cert.Certificate>? = null
+    override fun engineGetCertificate(alias: String): java.security.cert.Certificate? = null
+    override fun engineGetCreationDate(alias: String): java.util.Date? = null
+    override fun engineSetKeyEntry(alias: String, key: java.security.Key?, password: CharArray?, chain: Array<out java.security.cert.Certificate>?) {}
+    override fun engineSetKeyEntry(alias: String, key: ByteArray?, chain: Array<out java.security.cert.Certificate>?) {}
+    override fun engineSetCertificateEntry(alias: String, cert: java.security.cert.Certificate?) {}
+    override fun engineIsKeyEntry(alias: String) = alias in names
+    override fun engineIsCertificateEntry(alias: String) = false
+    override fun engineGetCertificateAlias(cert: java.security.cert.Certificate?): String? = null
 }
