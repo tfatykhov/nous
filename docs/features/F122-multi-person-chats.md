@@ -1,6 +1,6 @@
 # F122: A second person (own small Nous, group chat later)
 
-**Status:** Accepted, design in work (owner, Dec 28 2026). Replaces the version of Nov 30 2026, which kept one instance and put a visibility label on every memory. Nobody is added before the acceptance tests pass and the owner says go.
+**Status:** Accepted (owner, Dec 28 2026), design reviewed, being built. Replaces the version of Nov 30 2026, which kept one instance and put a visibility label on every memory. Nobody is added before the acceptance tests pass and the owner says go.
 
 ## 1. Goal
 
@@ -33,7 +33,7 @@ Cost: two instances to install, nightly jobs that run twice, and a member's Nous
 
 ## 4. Tools
 
-A setting names the only tools an instance may have. A tool that is not on the list is not registered, so no path can call it: not the chat, a schedule, a subtask, a script or a connected service. Empty means no restriction, so the owner's instance does not change. An unknown name on the list stops the start with a clear message.
+A setting names the only tools an instance may have. A tool that is not on the list is not registered, so no path can call it: not the chat, a schedule, a subtask, a script or a connected service. Empty means no restriction, so the owner's instance does not change. An unknown name of a built-in tool stops the start with a clear message. A tool of a connected service that is not there is only logged, so the chat works while the smart home is off.
 
 The member's list:
 
@@ -44,14 +44,14 @@ The member's list:
 
 Everything else is refused, above all commands, scripts, files, database queries, mail, spending, trading, browser and computer control, settings, and connecting further services.
 
-Limits: 10 active schedules, at least one hour between runs.
+Limits: 10 active schedules, at least one hour between the runs of one schedule.
 
 ## 5. Sharing
 
 - The owner says "share this with ..." or Nous proposes items. The owner sees the **exact text** that will be copied and approves it. Each item has its own yes; a list may be approved with single items taken out.
-- A copy goes to the member's instance as a memory marked as shared by the owner. It is a new text, not a link: no source episode, no neighbours, no id of the owner's memory.
-- The owner can see what was shared and take an item back. The member's instance then stops using it. What was already said in a chat stays there.
-- Health, finances, trading, work, account data, credentials, security and anything the owner marked private are never proposed. The owner can still share such an item by naming it.
+- A copy goes to a small list of its own in the member's instance, which the member's Nous sees in every prompt as shared by the owner. It is a new text, not a link: no source episode, no neighbours, no id of the owner's memory.
+- The owner can see what was shared and take an item back. It is then gone from the list and from the next prompt. What was already said about it in a chat stays there, and so do memories made from that chat.
+- Health, finances, trading, work, account data, credentials, security and anything the owner marked private are filtered out of proposals, in doubt left out. The filter may err; the owner's look at the exact text is the control. The owner can still share such an item by naming it.
 - Nothing flows back to the owner's instance in this version.
 - First list: Nous proposes items from memories that concern the member. No automatic rule moves anything.
 
@@ -61,7 +61,7 @@ Limits: 10 active schedules, at least one hour between runs.
 2. **Planted data:** made-up private facts, decisions, episodes and files in an owner instance never appear in the full prompt, a tool result or a reply of the member's instance, also after a night's jobs in both.
 3. **Tools:** every registered tool of the full set that is not on the list is refused in chat, schedule and subtask.
 4. **Bot:** a message from any other Telegram id gets no turn.
-5. **Sharing:** only approved items arrive, with exactly the text shown. A refused item leaves nothing behind. A withdrawn item is no longer recalled.
+5. **Sharing:** only approved items arrive, with exactly the text shown. A refused item leaves nothing behind. A withdrawn item is gone from the next prompt.
 6. **Owner's instance:** with the profile off and the list empty, nothing changes.
 7. **Fresh start:** the instance starts on an empty database with no hand-made rows.
 
