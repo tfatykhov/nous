@@ -100,6 +100,15 @@ class TaskView:
         return DONE if (self.run.status, self.run.final_outcome) == ("completed", "completed") else FAILED
 
     @property
+    def partial(self) -> bool:
+        """Only a completed run with an accepted incomplete report can hand on partial work."""
+        return bool(
+            self.run and self.run.status == "completed" and self.state == COULD_NOT
+            and self.task.dropped_at is None and (self.run.report_jsonb or {}).get("summary")
+            and not (self.run.metadata_ or {}).get("synthesized")
+        )
+
+    @property
     def partial_cap(self) -> bool:
         return self.run is not None and (self.run.metadata_ or {}).get("partial_cap") is True
 
@@ -142,18 +151,21 @@ def never_done(views: Sequence[TaskView], after: Sequence[int]) -> int | None:
     return next(
         (n for n in after if not (
             by_n[n].open or by_n[n].task.not_started == WAITING or by_n[n].state == DONE
+            or by_n[n].partial
             or (by_n[n].partial_cap and by_n[n].task.dropped_at is None)
         )), None
     )
 
 
-def waits_on(views: Sequence[TaskView], after: Sequence[int]) -> tuple[str | None, list[int]]:
+def waits_on(
+    views: Sequence[TaskView], after: Sequence[int], *, accept_partial: bool = False
+) -> tuple[str | None, list[int]]:
     """Of the tasks ``after`` names: why one will never be done ("task 2 failed"), or None; and those not done yet."""
     by_n = {view.task.n: view for view in views}
     dead = never_done(views, after)
     before = after if dead is None else after[: after.index(dead)]
     why = None if dead is None else f"task {dead} {_ENDED.get(by_n[dead].state, 'was not started')}"
-    return why, [n for n in before if by_n[n].state != DONE]
+    return why, [n for n in before if by_n[n].state != DONE and not (accept_partial and by_n[n].partial)]
 
 
 def waiting_words(views: Sequence[TaskView], after: Sequence[int]) -> str:

@@ -294,6 +294,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
                 "code, and the service decodes it from base64.",
             },
+            "partial": {
+                "type": "string", "enum": ["start", "wait", "drop"],
+                "description": "With task=N, start that waiting task with the partial results, wait for a follow-up "
+                "named in after=[M], or drop it. To change the brief, give it out as a new task.",
+            },
             "resume": {
                 "type": "integer", "minimum": 1,
                 "description": "Use alone to give a task that reached its cap another allowance on the same work.",
@@ -478,7 +483,8 @@ class Asked:
     artifact_paths: tuple[str, ...] = ()
     artifacts: tuple[team_task.Artifact, ...] = ()
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
-    waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
+    accept_partial: bool = False  # only for the lead's explicit start of an unchanged waiting task
+    waited: tuple[int, ...] = ()  # dependencies seen before the start, rechecked under the session lock
     note: str = ""  # inherited inputs, skipped tasks and missing tools
     purpose: str = "build"  # or delivery: a task that hands on work whose review passed
     token_cap: int | None = None
@@ -593,6 +599,16 @@ def _pick_model(
 
 def _drop_reason(task: TeamTask) -> str:
     return "you dropped it" if task.dropped_at is not None else "its member was given other work"
+
+
+def _partial_choice(task: TeamTask, views: Sequence[TaskView]) -> str:
+    partial = [v.task.n for v in views if v.task.n in task.after and v.partial]
+    if not partial:
+        return ""
+    return (
+        f"Task {task.n} has partial work from {_task_names(partial)}. Call task_assign with task={task.n} and "
+        "partial='start' to use it, partial='wait' with after=[follow-up number], or partial='drop'."
+    )
 
 
 def _task_names(numbers: Sequence[int]) -> str:
@@ -1151,6 +1167,8 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
+        if "partial" in kwargs:
+            return await self._partial(kwargs)
         if "resume" in kwargs:
             n = _number(kwargs, "resume")
             if not n or len(kwargs) != 1:
@@ -1200,14 +1218,16 @@ class TeamTools:
                     raise _Refused(f"task {work.n} is no longer paused at its cap")
                 now = await s.scalar(select(func.clock_timestamp()))
                 plan = [source.task]
+                # A wait redirected to a follow-up may point to a newer task.
                 affected = {work.n}
-                # Tasks are ordered by number and can depend only on earlier tasks.
-                for view in views:
-                    task = view.task
-                    if task.not_started == WAITING and affected.intersection(task.after):
+                while affected:
+                    dependents = [
+                        v.task for v in views if v.task.not_started == WAITING and affected.intersection(v.task.after)
+                    ]
+                    for task in dependents:
                         task.not_started = DROPPED
-                        affected.add(task.n)
-                        plan.append(task)
+                    plan.extend(dependents)
+                    affected = {task.n for task in dependents}
                 for task in plan:
                     task.dropped_at = task.updated_at = now
                     task.dropped_why = f"Cannot resume task {work.n}: {short}. Planned for next session."
@@ -1905,7 +1925,9 @@ class TeamTools:
         after = asked.after
         if asked.retry in known and (asked.waited or known[asked.retry].not_started not in (WAITING, BLOCKED, DROPPED)):
             after = known[asked.retry].after  # a retry of a waiting or blocked row is refused by ``_round``
-        stopped, pending = waits_on(views, after)
+        if asked.waited and tuple(after) != asked.waited:
+            raise _Busy("the tasks it waits for have changed")
+        stopped, pending = waits_on(views, after, accept_partial=asked.accept_partial)
         if stopped is not None:
             advice = ""
             if source := known.get(asked.retry or asked.continues):
@@ -1969,7 +1991,10 @@ class TeamTools:
             day_left=day_left,
             review=review_reserve(self._settings, goal),
             open_members=tuple(v.task.member for v in views if v.open and v.task.purpose != "review"),
-            tasks=sum(1 for v in views if v.task.purpose != "review"),  # the review's turns take no task of the lead's
+            tasks=sum(
+                1 for v in views if v.task.purpose != "review"
+                and (v.task.run_id is not None or v.task.not_started not in (BLOCKED, DROPPED))
+            ),
             pending=int(pending or 0),
             turns=limits.turns,
         )
@@ -2444,7 +2469,7 @@ class TeamTools:
                 elif task.purpose == "delivery":  # given out with the review off: not committed once it is on
                     self._store.publish_needs(s, off=True, day=None)
                 dropped = await self._drop_held(s, row, goal, views, asked, task) if asked.retry is None else ""
-                _stopped, pending = waits_on(views, task.after)
+                _stopped, pending = waits_on(views, task.after, accept_partial=asked.accept_partial)
                 budget = _handed_budget(goal, asked, files)
                 held: list[str] = []
                 handed = [] if pending else await self._handed(views, task.after, asked, budget, held)
@@ -2460,7 +2485,10 @@ class TeamTools:
                 copies = [*files, *(file for _n, file in handed)]
                 await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
-                    return await self._waiting(s, row, goal, asked, task, pending) + dropped
+                    choice = _partial_choice(task, views)
+                    return await self._waiting(s, row, goal, asked, task, pending) + dropped + (
+                        f" {choice}" if choice else ""
+                    )
                 if asked.artifact_paths and not asked.artifacts:
                     asked = await self._bind_started(s, goal, asked, task, digests)
                 if handed:  # bound by these digests; the text hash binds the files it was given
@@ -2565,7 +2593,7 @@ class TeamTools:
             raise _Refused("this work was cancelled or has ended") from None
         if asked.retry is None:
             self._position += 1
-        if asked.waited:
+        if asked.waited and not asked.accept_partial:
             self.started_by_itself += 1
         else:
             self.gave_out += 1
@@ -3082,12 +3110,21 @@ class TeamTools:
                 if secret_found(text) is None:
                     handed += [(d, file) for file in team_task.handed_files(text, d, chars, lines)]
                 continue
-            if view.task.run_id is None or view.run is None or view.state != DONE:
+            partial = asked.accept_partial and view.partial
+            if view.task.run_id is None or view.run is None or (view.state != DONE and not partial):
                 continue
             if asked.out and (view.task.side != "out" or any(worker_options.reach(t)[0] for t in view.task.tools)):
                 continue
+            report = view.run.result or ""
+            if partial:
+                saved = view.run.report_jsonb
+                missing = saved.get("unchecked") or saved.get("questions") or saved.get("blocked_reason")
+                report = (
+                    f"Task {d} is partial. Missing: {missing or 'not specified in the report'}.\n"
+                    f"{report or saved['summary']}"
+                )
             text = await asyncio.to_thread(
-                team_task.outputs_of, self._settings.workspace_dir, self._ref.root_id, d, view.run.result or "", chars,
+                team_task.outputs_of, self._settings.workspace_dir, self._ref.root_id, d, report, chars,
                 accept=accept,
             )
             if (found := secret_found(text)) is not None:  # before the cut: a secret the cut splits would slip by
@@ -3269,14 +3306,17 @@ class TeamTools:
         return await self._start(goal, asked, files, task.text_hash, checked=False)
 
     async def _judged(
-        self, task: TeamTask, *, rounds: int = 1, waited: bool = False, resume_run: uuid.UUID | None = None
+        self, task: TeamTask, *, rounds: int = 1, waited: bool = False, resume_run: uuid.UUID | None = None,
+        accept_partial: bool = False,
     ) -> tuple[Goal, Asked, tuple[team_task.InputFile, ...]]:
         """A stopped task as a yes would start it now, or a ``waited`` one as it starts; raises when it would not: its
         tools, its model, its role, the limits of the session, and its texts, files and goal, which are those it was
         checked with."""
         # A waiting task starting by itself is no planning round: its turn is not counted either (``planning`` false).
-        asked = replace(await self._stood(task), rounds=0 if waited else rounds, approved=not waited, waited=waited,
-                        resume_run=resume_run)
+        asked = replace(
+            await self._stood(task), rounds=0 if waited and not accept_partial else rounds, approved=not waited,
+            waited=tuple(task.after) if waited else (), resume_run=resume_run, accept_partial=accept_partial,
+        )
         goal, _round = await self._first_look(asked)
         later = any(item.get("kind") == "artifact" and "digest" not in item for item in task.inputs)
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
@@ -3376,6 +3416,63 @@ class TeamTools:
         lines = "\n".join(said)
         return f"\nTasks that waited for other tasks, as this turn began:\n{lines}\nteam_status shows them all."
 
+    async def _partial(self, kwargs: dict[str, Any]) -> str:
+        """Decide the existing wait. The lead cannot edit a checked assignment in this call."""
+        n, choice = _number(kwargs, "task"), kwargs["partial"]
+        allowed = {"task", "partial", "after"} if choice == "wait" else {"task", "partial"}
+        if not n or choice not in ("start", "wait", "drop") or kwargs.keys() != allowed:
+            raise _Refused("give task and partial only, adding after=[follow-up number] for wait. "
+                           "Give a changed brief as a new task so it is checked again")
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            _runs(row, goal)
+            views = await tasks_of(s, self._agent_id, row.id)
+            by_n = {v.task.n: v for v in views}
+            view = by_n.get(n)
+            if not view or view.task.not_started != WAITING or view.task.purpose == "review":
+                raise _Refused(f"task {n} is not a waiting assignment")
+            task = view.task
+            partial = {i for i in task.after if by_n[i].partial}
+            if not partial or waits_on(views, task.after)[0]:
+                raise _Refused(f"task {n} has no partial result it can use")
+            if choice == "wait":
+                after = kwargs["after"]
+                if not isinstance(after, list) or len(after) != 1 or type(after[0]) is not int:
+                    raise _Refused("give one follow-up task number in after")
+                target = by_n.get(after[0])
+                if after[0] in task.after:
+                    raise _Refused("choose a follow-up outside the current inputs")
+                if not target or target.task.purpose == "review" or not review_flow.usable(target):
+                    raise _Refused("choose a follow-up that is running, waiting or done in this session")
+                if task.side == "out" and target.task.side != "out":
+                    raise _Refused("a task that goes online waits only on tasks that go online")
+                # The follow-up can be newer than the waiting task. Never introduce a cycle.
+                pending, seen = list(after), set()
+                while pending:
+                    i = pending.pop()
+                    if i == n:
+                        raise _Refused("the follow-up would make this task wait on itself")
+                    if i not in seen:
+                        seen.add(i)
+                        pending.extend(by_n[i].task.after)
+                task.after = list(dict.fromkeys(after[0] if i in partial else i for i in task.after))
+                said = f"Task {n} now waits for {_task_names(task.after)}."
+            elif choice == "drop":
+                # As for task_drop on blocked work. DROPPED would count a refusal by the brief check.
+                task.not_started = BLOCKED
+                task.dropped_at = datetime.now(UTC)
+                task.dropped_why = "The lead declined the partial work."
+                said = f"Task {n} was dropped. Its place is free."
+            if choice != "start":
+                if task.purpose == "build" and review_flow.enabled(self._settings):
+                    await self._bind_cycle(s, row, goal, task)
+                task.updated_at = datetime.now(UTC)
+                await s.commit()
+                return said
+        goal, asked, files = await self._judged(task, waited=True, accept_partial=True)
+        started = await self._start(goal, await self._gated(asked), files, task.text_hash, checked=False)
+        return f"{started} Using partial work from {_task_names(sorted(partial))}."
+
     async def _start_waiting(self, n: int) -> str:
         """Start or block the waiting task ``n`` if its tasks allow; what to say of it, "" for nothing."""
         async with self._db.session() as s:
@@ -3384,7 +3481,7 @@ class TeamTools:
         stopped, pending = waits_on(views, task.after)
         if stopped is None:
             if pending:
-                return ""
+                return _partial_choice(task, views)
             try:
                 goal, asked, files = await self._judged(task, waited=True)
                 asked = await self._gated(asked)
@@ -3405,7 +3502,7 @@ class TeamTools:
         async with self._db.session() as s:
             done = await s.execute(
                 update(TeamTask)
-                .where(TeamTask.id == task.id, TeamTask.not_started == WAITING)
+                .where(TeamTask.id == task.id, TeamTask.not_started == WAITING, TeamTask.after == task.after)
                 .values(not_started=BLOCKED, updated_at=func.clock_timestamp())
             )
             await s.commit()
@@ -3518,7 +3615,9 @@ class TeamTools:
             state = view.state
             if task.not_started == WAITING:
                 state = waiting_words(views, task.after)
-            elif task.not_started == BLOCKED:
+                if choice := _partial_choice(task, views):
+                    state += ". " + choice
+            elif task.not_started == BLOCKED and task.dropped_at is None:
                 stopped = waits_on(views, task.after)[0] or "its start was refused when its tasks were done"
                 state = f"not started: {stopped}"
             if view.partial_cap:
