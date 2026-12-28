@@ -1,6 +1,7 @@
 """Isolated dispatches use generated host files and synthetic process-only credentials."""
 
 import base64
+import contextlib
 import hashlib
 import os
 import uuid
@@ -40,7 +41,21 @@ def store(db, tmp_path):
 
 
 @pytest.fixture
-async def dispatcher(store, tmp_path):
+async def dispatcher(store, tmp_path, monkeypatch):
+    # CI runs unprivileged. Exercise the real filter with synthetic inputs and assert both tools request
+    # isolation. The throwaway-container test separately verifies the OS launch boundary.
+    from nous.api import builtin_tools, tools
+    from nous.integrations import command_keys
+    from nous.utils import command_start
+
+    def launch(env, *, keyed_workspace=None):
+        assert bool(keyed_workspace) == (NAME in env)
+        return command_start(env)
+
+    monkeypatch.setattr(command_keys, "command_keys_isolated", lambda: True)
+    monkeypatch.setattr(tools, "command_account", contextlib.nullcontext)
+    monkeypatch.setattr(builtin_tools, "command_start", launch)
+    monkeypatch.setattr(tools, "command_start", launch)
     settings = Settings(_env_file=None, workspace_dir=str(tmp_path / "isolated"), programmatic_tools_enabled=True)
     tools = ToolDispatcher()
     register_builtin_tools(tools, settings)
@@ -125,7 +140,7 @@ async def test_command_output_is_filtered_before_observation(store, dispatcher, 
     assert "Synthetic lookup" not in str(store.commands.describe(dispatcher.available_tools("task"), JOB))
     assert "Synthetic lookup" not in str(dispatcher.available_tools("task"))
     captured, output = recorded(tool, inputs, result)
-    assert captured == {"keys": [NAME]}
+    assert captured == inputs
     ledger = LedgerStore(db, store.agent_id, detail_enabled=True)
     ident = await ledger.open_entry(context=CHAT, tool_name=tool, tool_input=inputs, turn=1)
     assert ident
@@ -190,3 +205,63 @@ async def test_only_owner_can_manage(store):
         assert changed.json()["keys"][0]["unattended"] and VALUE not in changed.text
         assert VALUE not in (await client.get(path)).text
         assert (await client.request("DELETE", target, json={})).json()["keys"] == []
+
+
+async def test_missing_isolation_refuses_before_last_use(store, dispatcher, monkeypatch):
+    from nous.integrations import command_keys
+
+    monkeypatch.setattr(command_keys, "command_keys_isolated", lambda: False)
+    for tool, args in [("bash", {"command": "true"}), ("run_python", {"code": "print(1)"})]:
+        message, error = await dispatcher.dispatch(tool, {**args, "keys": [NAME]}, context=CHAT)
+        assert error and "isolated" in message
+    assert (await store.commands.listing())[0]["last_used"] is None
+
+
+def test_keyed_launch_cannot_fall_back_to_current_user(monkeypatch):
+    from nous.utils import command_start
+
+    monkeypatch.delenv("NOUS_COMMAND_USER", raising=False)
+    with pytest.raises(PermissionError):
+        command_start({}, keyed_workspace="/work")
+
+
+@pytest.mark.parametrize("tool,field,command", [
+    ("bash", "command", 'echo "$SAMPLE_ACCESS"'),
+    ("run_python", "code", "import os; print(os.environ['SAMPLE_ACCESS'])"),
+])
+async def test_keyed_record_keeps_the_command_and_masks_values(dispatcher, caplog, tool, field, command):
+    caplog.set_level("INFO", logger="nous.api.tools")
+    args = {field: f"{command}  # {VALUE}", "keys": [NAME]}
+    result, error = await dispatcher.dispatch(tool, args, context=CHAT)
+    assert not error
+    captured, _ = recorded(tool, args, result)
+    assert command in captured[field]
+    assert "[key SAMPLE_ACCESS]" in captured[field]
+    if tool == "run_python":
+        assert command in caplog.text
+    assert VALUE not in str((captured, result, caplog.text))
+
+
+@pytest.mark.parametrize("missing", ["user", "root", "pool"])
+def test_unavailable_accounts_never_fall_back(monkeypatch, missing):
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("Linux command accounts")
+    import pwd
+
+    from nous.integrations.command_accounts import command_account, command_keys_isolated
+
+    monkeypatch.setenv("NOUS_COMMAND_USER", "" if missing == "user" else "nous-shell")
+    monkeypatch.setattr(os, "geteuid", lambda: 1 if missing == "root" else 0)
+
+    def lookup(name):
+        if name.startswith("nous-key-"):
+            raise KeyError(name)
+        return SimpleNamespace(pw_uid=1010, pw_gid=1000)
+
+    monkeypatch.setattr(pwd, "getpwnam", lookup)
+    assert not command_keys_isolated()
+    with pytest.raises(KeyProblem, match="isolated"):
+        with command_account():
+            pytest.fail("unavailable account was offered")

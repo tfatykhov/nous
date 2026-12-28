@@ -532,6 +532,7 @@ BEGIN
     FOR t IN
         SELECT * FROM (VALUES
 -- Rerun after migration 169 to include brain.decisions.model in the generated column grants, and after a change of this list.
+-- After migration 179 rerun this script. Keep nous_system.command_keys out of the reader list entirely.
 -- reader tables begin
             ('brain.commitments', ARRAY['promise_text', 'what', 'trigger_spec', 'action_spec', 'evidence', 'close_reason']),
             ('brain.decisions', ARRAY[]::text[]),

@@ -5,7 +5,7 @@
   import { Button } from '../lib/ui/button';
 
   type Saved = { name: string; purpose: string; unattended: boolean; added: string; last_used: string | null };
-  type Listing = { available: boolean; keys: Saved[] };
+  type Listing = { available: boolean; isolated?: boolean; keys: Saved[] };
   const base = '/integrations/keys';
   let data = $state<Listing>();
   let busy = $state(false);
@@ -84,6 +84,9 @@
 {#if !data && busy}<p role="status">Loading keys…</p>{/if}
 {#if data && !data.available}
   <p class="mb-4" role="status">To save keys, configure the host credential key file in NOUS_MCP_CLIENT_KEY_FILE.</p>
+{/if}
+{#if data?.isolated === false}
+  <p class="mb-4" role="status">This installation cannot use keys yet. Start Nous as root in the current Linux image with NOUS_COMMAND_USER set to nous-shell.</p>
 {/if}
 {#if editing}
   {#key editing}

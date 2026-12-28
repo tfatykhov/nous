@@ -56,3 +56,9 @@ it('adds a chat-only key, edits access without reading the saved value and confi
   await screen.findByText(/No keys saved/);
   expect(calls[3]).toEqual(['DELETE', '/integrations/keys/LOOKUP', {}]);
 });
+
+it('warns when isolated commands are unavailable', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ available: true, isolated: false, keys: [] }));
+  render(Keys);
+  await screen.findByText(/This installation cannot use keys yet/);
+});

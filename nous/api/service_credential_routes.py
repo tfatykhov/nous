@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from nous.api.owner_guard import OwnerGuard
+from nous.integrations.command_accounts import command_keys_isolated
 from nous.integrations.command_keys import KeyProblem
 from nous.integrations.service_credentials import (
     ServiceConfig,
@@ -107,7 +108,11 @@ def build_service_credential_routes(
                     return data
                 await keys.change(request.path_params["name"], json.loads(data or b"{}"), request.method)
             return JSONResponse(
-                {"keys": await keys.listing(), "available": store.can_store_keys()},
+                {
+                    "keys": await keys.listing(),
+                    "available": store.can_store_keys(),
+                    "isolated": command_keys_isolated(),
+                },
                 headers={"Cache-Control": "no-store"},
             )
         except KeyProblem as exc:

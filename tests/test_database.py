@@ -104,6 +104,7 @@ async def test_all_tables_exist(db):
         ("nous_system", "mcp_server_tools"),
         # F112 MCP client PR 2c: a server's stored credential, sealed (migration 110)
         ("nous_system", "mcp_server_secrets"),
+        ("nous_system", "command_keys"),
         # F118 the outside judge's verdicts (migration 121)
         ("nous_system", "judge_verdicts"),
         # F118 the owner's settings of the second judge, its key sealed (migration 122)

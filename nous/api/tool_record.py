@@ -40,7 +40,14 @@ def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, 
 
         keys = tool_input["keys"]
         names = [k for k in keys if isinstance(k, str) and NAME.fullmatch(k)] if isinstance(keys, list) else []
-        return {"keys": names}, result_text
+        from nous.cognitive.execution_ledger import redact_error_text
+
+        field = "command" if name == "bash" else "code"
+        command = tool_input.get(field)
+        kept_input = {"keys": names}
+        if isinstance(command, str):
+            kept_input[field] = redact_error_text(command)
+        return kept_input, result_text
     if name != "task_assign":
         return tool_input, result_text
     given = tool_input if isinstance(tool_input, Mapping) else {}

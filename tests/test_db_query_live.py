@@ -131,6 +131,13 @@ async def test_reader_reads_nothing_in_scoring_or_a2ui(db, reader_role):
     assert guarded >= 4
 
 
+async def test_reader_cannot_read_any_command_key_column(db, reader_role):
+    [(readable,)] = await _rows(
+        db, "SELECT has_any_column_privilege(:r, 'nous_system.command_keys', 'SELECT')", r=reader_role
+    )
+    assert readable is False
+
+
 async def test_reader_reads_nothing_in_public(db, reader_role):
     offenders = await _rows(
         db,

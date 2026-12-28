@@ -278,7 +278,7 @@ async def bash_tool(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT if _key_values else asyncio.subprocess.PIPE,
             cwd=str(workspace),
-            **command_start(env),
+            **command_start(env, keyed_workspace=str(workspace) if _key_values else None),
             # Own process group, so a timeout or a cancelled turn can stop the
             # whole command (``a; b``, pipelines), not only the /bin/sh parent.
             start_new_session=True,
@@ -290,7 +290,10 @@ async def bash_tool(
             await kill_process_group(proc)
             # The first sentence is matched as is (ledger_store._BASH_TIMEOUT,
             # compaction, monitor): add to it, never reword it.
-            if effective_timeout < _MAX_BASH_TIMEOUT:
+            if _key_values:
+                command = scrub(command, _key_values)
+                hint = "Split the command into shorter steps. A keyed command cannot stay running."
+            elif effective_timeout < _MAX_BASH_TIMEOUT:
                 hint = f"Retry with timeout={min(2 * effective_timeout, _MAX_BASH_TIMEOUT)} (max {_MAX_BASH_TIMEOUT})."
             else:
                 hint = (

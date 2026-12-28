@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 
 from nous.api.execution_context import is_background_session
 from nous.brain.intentions import AUTHORITY_OWNER
+from nous.integrations.command_accounts import KeyProblem, command_keys_isolated
 from nous.security.credential_cipher import SecretUnavailable, aad_fields
 from nous.storage.models import CommandKey
 from nous.utils import AGENT_COMMAND_ENV
@@ -20,12 +21,12 @@ RESERVED = ("PG", "LD_", "DYLD_", "PYTHON", "NODE_", "GIT_", "NOUS_", "DB_")
 PARAMETER = {
     "type": "array",
     "items": {"type": "string"},
-    "description": "Optional names of saved keys to put in this command's environment. Never request a value.",
+    "description": (
+        "Optional saved key names for this command's environment. Never request a value. "
+        "Nothing keeps running after a keyed command, even if detached. "
+        "Keyed Python has no recall, learn_fact, db_query or other Nous functions."
+    ),
 }
-
-
-class KeyProblem(Exception):
-    """A fixed diagnostic safe to return to the owner or model."""
 
 
 def validate(name):
@@ -197,6 +198,8 @@ class CommandKeys:
         for name in names:
             validate(name)
         own = self.owner_chat(ctx)
+        if not command_keys_isolated():
+            raise KeyProblem("Using keys requires isolated command users. Check NOUS_COMMAND_USER and the image.")
         box = self.box()
         values = {}
         async with self.db.session() as session, session.begin():

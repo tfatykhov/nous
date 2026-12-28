@@ -75,6 +75,7 @@ from nous.heart.schemas import (
 )
 from nous.heart.subtasks import INLINE_WORKER_ID
 from nous.heart.temporal import as_date, format_said, format_span, sort_dated
+from nous.integrations.command_accounts import command_account
 from nous.integrations.command_keys import PARAMETER, KeyProblem, scrub
 from nous.observability.retrieval_logger import get_active as get_active_retrieval_logger
 from nous.observability.retrieval_trace import RETURNED_TO_SCRIPT, SLICED_OFF
@@ -819,6 +820,7 @@ class ToolDispatcher:
         received: what ``receive`` made of the call, when its arguments differ from what the model sent: ``args`` are
         then the received ones (with what the runner added since) and are not repaired again.
         """
+        public_args = args  # the call the runner will record
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
         is_background = ctx.is_background
         if not self.is_registered(name, owner_chat=ctx.chat_delivery is not None):
@@ -1092,17 +1094,9 @@ class ToolDispatcher:
                 if watch:
                     outcome = outcome or CallOutcome()
                     outcome.watch = watch
-            if name in {"bash", "run_python"} and "keys" in args:
-                names = args.pop("keys")
-                if names != []:
-                    if not self.command_keys:
-                        return "Command keys are unavailable.", True
-                    try:
-                        keys = await self.command_keys.take(names, ctx)
-                    except KeyProblem as exc:
-                        return str(exc), True
-                    # The action checks above retain only the public arguments.
-                    args = {**args, "_key_values": keys}
+            names = args.pop("keys", []) if name in {"bash", "run_python"} else []
+            if names != [] and not self.command_keys:
+                return "Command keys are unavailable.", True
             token = _outcome_var.set(outcome)
             result = None
             try:
@@ -1110,7 +1104,17 @@ class ToolDispatcher:
                 from nous.observability.model_calls import goal_scope
 
                 async with goal_scope(ctx.root_intention_id):
-                    result = await handler(**args)  # P0-6: **kwargs unpacking
+                    with command_account() if names != [] else contextlib.nullcontext():
+                        if names != []:
+                            keys = await self.command_keys.take(names, ctx)
+                            field = "command" if name == "bash" else "code"
+                            if isinstance(public_args.get(field), str):
+                                public_args[field] = scrub(public_args[field], keys)
+                            # Private copy only. Never put decrypted values into the recorded arguments.
+                            args = {**args, "_key_values": keys}
+                        result = await handler(**args)  # P0-6: **kwargs unpacking
+            except KeyProblem as exc:
+                return str(exc), True
             finally:
                 _outcome_var.reset(token)
                 if outcome is not None and outcome.watch is not None:
@@ -6085,7 +6089,7 @@ def create_programmatic_tools(
             len(code),
             run_python_active_runs(),
             max_concurrent,
-            "[command using saved keys]" if _key_values else code,
+            redact_error_text(scrub(code, _key_values)) if _key_values else code,
         )
         _active_runs += 1
         proc: asyncio.subprocess.Process | None = None
@@ -6104,7 +6108,10 @@ def create_programmatic_tools(
                     stderr=asyncio.subprocess.DEVNULL,
                     # Own process group, so that the time limit stops what the script started too.
                     start_new_session=True,
-                    **command_start({**agent_command_env(), **(_key_values or {})}),
+                    **command_start(
+                        {**agent_command_env(), **(_key_values or {})},
+                        keyed_workspace=str(workspace) if _key_values else None,
+                    ),
                 )
                 if _key_values:
                     # A keyed program cannot pass its environment to a memory or publishing callback.
