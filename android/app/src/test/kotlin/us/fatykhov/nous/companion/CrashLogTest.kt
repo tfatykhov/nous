@@ -17,7 +17,7 @@ class CrashLogTest {
         var passedOn: Throwable? = null
         Thread.setDefaultUncaughtExceptionHandler { _, e -> passedOn = e }
         val file = File.createTempFile("crash", ".txt").apply { deleteOnExit() }
-        recordCrashes(file, "test")
+        recordCrashes({ file }, "test")
         val boom = IllegalStateException("boom")
         Thread { throw boom }.apply { start(); join() }
         Thread.setDefaultUncaughtExceptionHandler(old)
@@ -32,7 +32,7 @@ class CrashLogTest {
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
             Thread.setDefaultUncaughtExceptionHandler { _, _ -> }
-            recordCrashes(file, "test")
+            recordCrashes({ file }, "test")
             Thread { error("boom") }.apply { start(); join() }
         } finally { TimeZone.setDefault(zone); Thread.setDefaultUncaughtExceptionHandler(old) }
         val say = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)

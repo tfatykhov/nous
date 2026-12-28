@@ -102,7 +102,7 @@ enum class Refusal {
 }
 
 /** What a redeem gave back. Not a data class: its generated toString would print the token. */
-class Paired(val token: String, val deviceId: String, val name: String, val publicBaseUrl: String?) {
+class Paired(val token: String, val deviceId: String, val name: String, val publicBaseUrl: String?, /** Whose Nous it is, when it says so. */ val person: String? = null) {
     override fun toString(): String = "Paired(deviceId=$deviceId, name=$name)"
 }
 
@@ -196,7 +196,7 @@ object Pairing {
             if (token != null && id != null && DeviceToken.wellFormed(token)) {
                 val public = o["public_base_url"]?.stringOrNull?.trim()?.trimEnd('/')
                     ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                return RedeemOutcome.Done(Paired(token, id, o["name"]?.stringOrNull ?: name, public))
+                return RedeemOutcome.Done(Paired(token, id, o["name"]?.stringOrNull ?: name, public, PersonName.of(o["person"]?.stringOrNull)))
             }
         }
         val error = when (res.status) {

@@ -543,7 +543,7 @@ fun ButtonView(node: Node.Render) {
                     host.graph.sending.remove(host.surfaceId)
                     host.store.replied(host.surfaceId, answered)
                     if (taken != null) host.store.endSend(host.surfaceId, token, taken) else host.store.endActivityIf(host.surfaceId, token, false)
-                    if (host.surfaceId in host.store.answered) Notifications.cancel(host.graph.appContext, host.surfaceId)   // not that of a new question under this id
+                    if (host.surfaceId in host.store.answered) Notifications.cancel(host.graph.home, host.surfaceId)   // not that of a new question under this id
                     busy = false
                 }
             }

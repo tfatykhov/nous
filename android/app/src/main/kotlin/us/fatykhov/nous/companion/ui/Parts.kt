@@ -76,19 +76,20 @@ import us.fatykhov.nous.companion.core.Refusal
 
 /**
  * The navy bar every screen begins with. It lies under the status bar and keeps its own distance from it.
+ * [person] stands where "Back" does on a screen that was opened from another.
  * [second] is the line under the title: "Updated Dec 22 14:02" on an open card. [action] is a [BarButton] at the end, null when there is none.
  * In large text, what does not fit beside goes below: on an open card the title, since Back and the state keep the
  * first row, on a list the state; the second line gets the whole width.
  * The bar takes at most two fifths of the height, so that the page keeps its place: a title too long for that scrolls in it.
  */
 @Composable
-fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, second: @Composable () -> Unit = {}) {
-    if (LocalHead.current != Head.BAR) { PaneHead(title, onBack, action, second); return }
+fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, person: (@Composable () -> Unit)? = null, second: @Composable () -> Unit = {}) {
+    if (LocalHead.current != Head.BAR) { PaneHead(title, onBack, action, person, second); return }
     val t = LocalNousTheme.current
     CompositionLocalProvider(LocalContentColor provides t.barInk) {
         Layout(
             listOf(
-                { if (onBack != null) BarButton("Back", onClick = onBack) },
+                { if (onBack != null) BarButton("Back", onClick = onBack) else person?.invoke() },
                 {
                     val scroll = rememberScrollState()
                     val tooLong = scroll.canScrollForward || scroll.canScrollBackward   // a title that fits is nothing to scroll, for a finger or a screen reader

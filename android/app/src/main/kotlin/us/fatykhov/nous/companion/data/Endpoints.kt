@@ -16,4 +16,7 @@ object Endpoints {
     /** Scheme, host and port of a typed address: a page's address copied from the browser leads to the same Nous. */
     fun address(url: String): String =
         url.trim().toHttpUrlOrNull()?.let { HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/') }.orEmpty()
+
+    /** Whether a name or a password stands before the host. In a link that is only good for making it look like another address. */
+    fun namesSomebody(url: String): Boolean = url.trim().toHttpUrlOrNull()?.run { username.isNotEmpty() || password.isNotEmpty() } == true
 }

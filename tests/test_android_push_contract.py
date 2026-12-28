@@ -121,7 +121,8 @@ def test_the_app_handles_the_card_protocol_and_ignores_the_newer_alerts() -> Non
 def test_the_surface_payload_keys_the_app_reads_are_all_sent() -> None:
     """`surface_id` especially: without it the app cannot tag or cancel."""
     server = PUSH.read_text(encoding="utf-8")
-    sent = set(re.findall(r'^\s+"(\w+)": ', server, re.MULTILINE)) | set(
+    # `{**data, "installation": ...}`: the one place that every alert goes through adds it.
+    sent = set(re.findall(r'(?:^\s+|\*\*data, )"(\w+)": ', server, re.MULTILINE)) | set(
         re.findall(r'data\["(\w+)"\]', server)
     )
     read = set(re.findall(r'd\["(\w+)"\]', _text(MESSAGING)))

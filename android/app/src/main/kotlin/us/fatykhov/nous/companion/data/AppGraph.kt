@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,19 +38,40 @@ import us.fatykhov.nous.companion.push.UpdateAlerts
 import us.fatykhov.nous.companion.ui.open
 
 /**
- * Hand-wired object graph (no DI framework for a beta). One per process. [box] and
+ * Hand-wired object graph (no DI framework for a beta). One per person, see [People]: all that is theirs hangs on [home]. [box] and
  * [cleartextPermitted] (the build's network security config) are replaceable for tests only.
  */
 class AppGraph(
     context: Context,
     box: SecretBox = KeystoreSecretBox(),
     private val cleartextPermitted: (host: String) -> Boolean = { NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(it) },
+    val home: Home = Home(context),
+    device: Settings? = null,
 ) {
     val appContext: Context = context.applicationContext
-    val settings = Settings(appContext)
+    val settings = Settings(appContext, home, device)
+    /** Everybody on this device; null only in a test of one person. */
+    var people: People? = null
+        internal set
+    /** This is the person on the screen. */
+    @Volatile var shown = true
+        internal set
+    /** The app asks for the screen lock before it shows anything of theirs. */
+    var locked by mutableStateOf(settings.askLock); private set
+    /** What happens now is seen by the person, so no alert has to say it. */
+    val seen get() = shown && !locked
+    fun lock() { if (settings.askLock && !locked) { hush(); locked = true } }
+    fun unlock() { locked = false; people?.deliver() }
+    /** The switch for the screen lock. What already stands in Android's notifications says no more than a new one would. */
+    fun askLock(on: Boolean) {
+        settings.askLock = on
+        if (on) { UpdateAlerts.forget(home); ReplyAlerts.forget(home); Notifications.nameless(home) }
+    }
+    /** Their name for an alert, where it helps: somebody else could be meant, and the person does not hide behind the screen lock. */
+    val alertName: String? get() = people?.takeIf { it.connected.size > 1 && !settings.askLock }?.nameOf(this)
     /** Read at run time: the project generates no BuildConfig. A release build is not debuggable. */
     val debuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    private val pairingFile = File(appContext.noBackupFilesDir, "device.properties")
+    private val pairingFile = File(home.files, "device.properties")
     val credential = DeviceCredential(pairingFile, box)
     private val storeChanges = mutableIntStateOf(0)
     /** Compose cannot watch the store. Reading it here also reads a count of its changes, so whatever shows it is drawn again. */
@@ -63,8 +85,8 @@ class AppGraph(
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
         get() = field.also { storeChanges.intValue }
     /** What Nous attached to its replies and what cards show, as far as it was looked at. */
-    val copies = FileCopies(FileCopies.folder(appContext), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
-    val downloads = Downloads(appContext, copies, mainScope)
+    val copies = FileCopies(home.copies, { settings.baseUrl }, http.files, http.elsewhere, mainScope)
+    val downloads = Downloads(home, copies, mainScope)
     val sounds: Sounds = Sounds(appContext, copies, http, mainScope, heard = { chat.heard(it) }) { id -> (chat.messages + earlier.reader.rows).find { it.id == id && !it.running }?.spoken() }
     /** With a screen reader two voices would speak. */
     val replies = ReadReplies({ chat }, mainScope, sounds, on = { settings.readReplies && !screenReader }) { awaited = it }
@@ -74,7 +96,7 @@ class AppGraph(
     var awaited by mutableStateOf(false); private set
     val pictures = Pictures()
     /** What the person attaches, on its way to Nous. */
-    val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
+    val uploads: Uploads = Uploads(home, http, copies, mainScope) { chat }
     /** The picture or video that covers the screen. Kept here, so that a video goes on when the screen is built again. */
     var viewing by mutableStateOf<Viewing?>(null); private set
     /** What Nous saw, over the screen. */
@@ -97,12 +119,12 @@ class AppGraph(
     val withoutPreview = mutableStateSetOf<String>()
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
-    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) }, onPressed = { replies.pressed(it) })
+    val chat: Chat = Chat(http, File(home.files, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) }, onPressed = { replies.pressed(it) })
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
     private val updateChanges = mutableIntStateOf(0)
     /** Read like the chat. In memory only: a report stays off the disk. */
-    val updates: Updates = Updates(http, mainScope, refused = ::refused, wanted = { UpdateAlerts.shown(appContext) })
+    val updates: Updates = Updates(http, mainScope, refused = ::refused, wanted = { UpdateAlerts.shown(home) })
         .apply { onChange { updateChanges.intValue++ } }
         get() = field.also { updateChanges.intValue }
     private val earlierChanges = mutableIntStateOf(0)
@@ -122,13 +144,13 @@ class AppGraph(
         var told: Pair<Int?, List<Update>>? = null
         updates.onChange {
             val now = updates.unread to updates.rows
-            if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
+            if (now != told) { told = now; UpdateAlerts.read(home) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
         }
         // Of a chat that is closed nothing earlier is kept, also not for when the connection is lost next, and it leads nowhere. Without a connection both stay.
         chat.onChange { if (!chat.state.open) { earlier.clear(); past = null; replies.off(); sounds.closed() } }
         // Another conversation: what plays has no button on the screen any more.
         var talk: Long? = null
-        chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(appContext) }; talk = it } }
+        chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(home) }; talk = it } }
         chat.onChange { replies.look() }   // after what another conversation ends
         // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
         // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
@@ -156,12 +178,30 @@ class AppGraph(
         viewing = what
     }
 
+    /** Nothing of theirs is heard or lies over the screen any more. */
+    private fun hush() {
+        replies.off()
+        sounds.stop()
+        view(null)
+        seeing = null; watching = null; reading = null; details = null
+    }
+
+    /** Another person comes to the screen. */
+    internal fun leave() {
+        hush()
+        uploads.pause()
+        downloads.leave()
+        pictures.clear()   // many megabytes for each person; they are read anew from their copies
+        lifecycle.onStop(ProcessLifecycleOwner.get())
+        if (settings.askLock) locked = true
+    }
+
     /** With the messages. What was saved to Downloads is the person's own and stays. */
     private fun forgetShown() {
         updates.clear()
         earlier.clear()
-        UpdateAlerts.forget(appContext)
-        ReplyAlerts.forget(appContext)
+        UpdateAlerts.forget(home)
+        ReplyAlerts.forget(home)
         answer = null; past = null
         uploads.clear()
         downloads.clear()
@@ -184,8 +224,8 @@ class AppGraph(
         engine.tokenRejected()   // whichever call learned of it; before the store, or the loop fills that again
         http.cancelStream()
         store.reset()   // its place in the events too: the next server counts them from its own start
-        Notifications.cancelAll(appContext)
-        lastCrash(appContext).delete()   // the record of the last crash can quote what was shown
+        Notifications.cancelAll(home)
+        lastCrash(home).delete()   // the record of the last crash can quote what was shown
     }
 
     /**
@@ -212,7 +252,7 @@ class AppGraph(
     // The device zone, not the :core default of UTC: the web formatter uses LOCAL
     // date getters, so an offset-bearing timestamp shows the user's wall clock.
     val functions = Functions(fmt = AndroidFormatter, opener = { url -> UrlOpener.open(appContext, url) }, zone = java.time.ZoneId::systemDefault)
-    val push = PushManager(appContext, settings, http)
+    val push: PushManager = PushManager(home, settings, http) { people?.runsForAnother(this) == true }
     val lifecycle = ForegroundLifecycle(this)
     /** Pair and Unpair, on [mainScope] so they finish whatever the screen does. */
     val pairing = PairingActions(this)

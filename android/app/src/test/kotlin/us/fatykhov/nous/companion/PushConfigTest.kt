@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.Settings
 import us.fatykhov.nous.companion.push.PushManager
 
@@ -37,7 +38,7 @@ class PushConfigTest {
     private fun answeredAfter(change: (Settings) -> Unit): Settings = runBlocking {
         val settings = Settings(ctx).apply { clear(); baseUrl = "https://nous.example" }
         val http = HeldConfig()
-        val push = PushManager(ctx, settings, http)
+        val push = PushManager(Home(ctx), settings, http)
         val refresh = async(Dispatchers.IO) { push.refreshConfig() }
         http.asked.await()
         change(settings)
@@ -49,7 +50,7 @@ class PushConfigTest {
     private fun statusAfter(config: String): String = runBlocking {
         val settings = Settings(ctx).apply { clear(); baseUrl = "https://nous.example" }
         val http = HeldConfig().apply { answer.complete(Http.Response(200, config, emptyMap())) }
-        PushManager(ctx, settings, http).run { refreshConfig(); assertNull(config, settings.firebaseOptions); status }
+        PushManager(Home(ctx), settings, http).run { refreshConfig(); assertNull(config, settings.firebaseOptions); status }
     }
 
     @Test fun settings_of_the_wrong_type_are_reported_and_do_not_end_the_app() {

@@ -59,7 +59,6 @@ import us.fatykhov.nous.companion.data.PairingActions
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.NoAlerts
-import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.catalog.Choice
 
 /** This phone, what it may do, and its notifications. What only helps to find a fault is behind "Connection details". */
@@ -74,7 +73,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, chat: Boolean
             Page {
                 Groups(
                     twoGroups(),
-                    device = { ThisDevice(graph) },
+                    device = { ThisDevice(graph); PeopleGroup(graph) },
                     app = {
                         Notifications(graph)
                         Look(graph)
@@ -193,10 +192,12 @@ private fun ThisDevice(graph: AppGraph) {
 private fun RemoveThisDevice(graph: AppGraph, onDisconnect: () -> Unit) {
     val work = graph.pairing.state
     var asking by remember { mutableStateOf(false) }
+    // Where there are several, it says whose.
+    val name = graph.people?.takeIf { it.connected.size > 1 }?.nameOf(graph)
     val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || attached.isNotEmpty() || entries.any { !it.accepted } } }
     NousCard(padding = PaddingValues(4.dp), gap = 0.dp) {
         NousButton(onClick = { asking = true }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy, kind = ButtonKind.Borderless, busy = work.running == PairingActions.Op.DISCONNECT) {
-            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device", color = LocalNousTheme.current.crit)
+            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else if (name != null) "Remove $name from this device" else "Remove this device", color = LocalNousTheme.current.crit)
         }
     }
     // The work is on the app's scope and after any pairing still running (PairingActions). The push
@@ -204,7 +205,7 @@ private fun RemoveThisDevice(graph: AppGraph, onDisconnect: () -> Unit) {
     // clear() nothing could name the orphaned row, and the server would keep pushing to
     // a phone that shows the setup screen (codex P1).
     if (asking) AskFirst(
-        "Remove this device from Nous?", "Cards and chat stop here, and the device forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
+        if (name != null) "Remove $name from this device?" else "Remove this device from Nous?", (if (name != null) "The others stay. " else "") + "Cards and chat stop here, and the device forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
         confirm = "Remove", keep = "Keep it", onConfirm = { asking = false; graph.pairing.disconnect(onDisconnect) }, onDismiss = { asking = false },
     )
 }
@@ -238,6 +239,7 @@ private fun Notifications(graph: AppGraph) {
                         if (allowed) "Approvals are off or silent in Android's settings." else "Off, because Android blocks them. Allow notifications for Nous in Android's settings."
                     NoAlerts.NOT_PAIRED -> "Off, because this device is not paired."   // the way to pair stands right above
                     NoAlerts.NOT_SENT -> "Off, because Nous cannot send them right now."
+                    NoAlerts.OTHER_PROJECT -> "Off, because this Nous sends through another Google project than the other one on this device."
                     null -> "On when Nous needs you"
                 },
                 style = NousType.row, color = t.text, modifier = Modifier.padding(end = 12.dp),
@@ -330,20 +332,20 @@ private fun ConnectionDetails(graph: AppGraph, onBack: () -> Unit) {
                 "Allowed by Android" to yesNo(remember(focused) { graph.push.notificationsEnabled() }),
                 "Approvals make a sound" to yesNo(remember(focused) { graph.push.approvalsRing() }),
                 "Service" to graph.push.status,
-                "Registered" to (TokenState.registeredAt?.let(Words::time) ?: "Not since the app started"),
-                "Last problem" to (TokenState.lastError ?: "None"),
+                "Registered" to (graph.push.tokens.registeredAt?.let(Words::time) ?: "Not since the app started"),
+                "Last problem" to (graph.push.tokens.lastError ?: "None"),
             )
-            LastCrash()
+            LastCrash(graph)
         }
     }
 }
 
 /** Nothing sends a crash by itself: the person does, to whom they choose. */
 @Composable
-private fun LastCrash() {
+private fun LastCrash(graph: AppGraph) {
     val t = LocalNousTheme.current
     val context = LocalContext.current
-    val report = remember { runCatching { lastCrash(context).readText() }.getOrNull() } ?: return
+    val report = remember { runCatching { lastCrash(graph.home).readText() }.getOrNull() } ?: return
     GroupHeading("Last crash", Modifier.padding(top = 12.dp))
     NousCard(gap = 8.dp) {
         Text(report, style = NousType.small, color = t.text, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()))

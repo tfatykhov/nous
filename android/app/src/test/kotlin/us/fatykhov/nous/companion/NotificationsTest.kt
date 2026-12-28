@@ -19,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.Notifications
@@ -51,8 +52,8 @@ class NotificationsTest {
     }
 
     @Test fun aTapLeavesAnApprovalsNotification() {
-        Notifications.post(ctx, "approval", "t", "b", priority = 2, expiresAt = null)
-        Notifications.post(ctx, "update", "t", "b", priority = 1, expiresAt = null)
+        Notifications.post(Home(ctx), "approval", "t", "b", priority = 2, expiresAt = null)
+        Notifications.post(Home(ctx), "update", "t", "b", priority = 1, expiresAt = null)
         fun goesOnTap(id: String) = (shadowOf(nm).getNotification(id, PushManager.NOTIF_ID).flags and Notification.FLAG_AUTO_CANCEL) != 0
         assertFalse(goesOnTap("approval"))
         assertTrue(goesOnTap("update"))
@@ -61,11 +62,11 @@ class NotificationsTest {
     @Test fun cancelByTagAndReconcile() {
         nm.notify("s1", PushManager.NOTIF_ID, n); nm.notify("s2", PushManager.NOTIF_ID, n)
         assertEquals(2, shadowOf(nm).size())
-        Notifications.cancel(ctx, "s1")
+        Notifications.cancel(Home(ctx), "s1")
         assertEquals(1, shadowOf(nm).size())
-        Notifications.reconcile(ctx, liveIds = emptySet(), postedBefore = 0)
+        Notifications.reconcile(Home(ctx), liveIds = emptySet(), postedBefore = 0)
         assertEquals("posted after the reload began", 1, shadowOf(nm).size())
-        Notifications.reconcile(ctx, liveIds = emptySet())
+        Notifications.reconcile(Home(ctx), liveIds = emptySet())
         assertEquals(0, shadowOf(nm).size())
     }
 
@@ -92,10 +93,10 @@ class NotificationsTest {
     }
 
     @Test fun tombstonesExpireAndCap() {
-        Tombstones.add(ctx, "a")
-        assertTrue(Tombstones.contains(ctx, "a"))
-        assertFalse(Tombstones.contains(ctx, "b"))
-        for (i in 0 until 600) Tombstones.add(ctx, "x$i")
+        Tombstones.add(Home(ctx), "a")
+        assertTrue(Tombstones.contains(Home(ctx), "a"))
+        assertFalse(Tombstones.contains(Home(ctx), "b"))
+        for (i in 0 until 600) Tombstones.add(Home(ctx), "x$i")
         assertTrue(ctx.getSharedPreferences("tombstones", Context.MODE_PRIVATE).all.size <= 500)
     }
 

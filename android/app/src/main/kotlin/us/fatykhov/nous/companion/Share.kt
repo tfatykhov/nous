@@ -14,9 +14,12 @@ import us.fatykhov.nous.companion.ui.open
 
 internal fun isShare(intent: Intent?) = intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
 
+/** From the list of recent apps the old one comes again. */
+internal fun isNewShare(intent: Intent) = isShare(intent) && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+
 /** What another app shares goes into the message field. No message is sent before a press on Send. */
 internal fun takeShared(graph: AppGraph, intent: Intent) {
-    if (!isShare(intent) || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return   // from the list of recent apps the old one comes again
+    if (!isNewShare(intent)) return
     // Another app wrote it, so what it holds can be anything. Before Android 13 a list is not checked for what is in it.
     val (files, words) = try {
         val files: List<*> = if (intent.action == Intent.ACTION_SEND) listOf(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))

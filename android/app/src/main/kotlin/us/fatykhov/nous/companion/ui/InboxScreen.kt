@@ -186,6 +186,7 @@ private fun WontRing(why: NoAlerts, modifier: Modifier = Modifier) = Column(modi
         NoAlerts.BLOCKED -> "notifications are off or silent"
         NoAlerts.NOT_SENT -> "Nous cannot send notifications to it"
         NoAlerts.NOT_PAIRED -> "it is not paired"
+        NoAlerts.OTHER_PROJECT -> "its Nous sends through another Google project than the other one on this device"
     }
     Text("This device won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
     if (why == NoAlerts.BLOCKED) NousButton(

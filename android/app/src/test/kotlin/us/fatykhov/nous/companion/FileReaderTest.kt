@@ -37,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.core.FileView
 import us.fatykhov.nous.companion.data.AppGraph
@@ -71,7 +72,7 @@ class FileReaderTest {
     }
 
     private fun chatFile(name: String, words: String): ChatFile = ChatFile(ChatFile.Kind.FILE, "00000000-0000-4000-8000-0000000000%02d".format(++count), name, "application/octet-stream", words.toByteArray().size.toLong(), null, null, null)
-        .also { file -> FileCopies.folder(app).run { mkdirs(); File(this, file.id).writeText(words) } }
+        .also { file -> Home(app).copies.run { mkdirs(); File(this, file.id).writeText(words) } }
     private fun open(name: String, words: String) { val file = chatFile(name, words).saveable(); rule.runOnIdle { graph.open(file) } }
     private fun said(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     private fun wait(done: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); done() }

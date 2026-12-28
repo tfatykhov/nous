@@ -228,7 +228,7 @@ class AppShellTest {
         window = SIDEWAYS; route = Route.Chat
         show(); awaitTalk(); assertTrue(nodes(hasText("Cards") and isHeading).isNotEmpty())
         val file = us.fatykhov.nous.companion.data.Saveable(us.fatykhov.nous.companion.data.FileSource.preview("notes"), "notes.md", "")
-        java.io.File(us.fatykhov.nous.companion.data.FileCopies.folder(graph.appContext).apply { mkdirs() }, "notes").writeText("Green tea")
+        java.io.File(graph.home.copies.apply { mkdirs() }, "notes").writeText("Green tea")
         rule.runOnIdle { graph.open(file) }
         rule.waitUntil(5_000) { nodes(hasText("Green tea")).isNotEmpty() }
         assertTrue("the chat stays", nodes(hasText("message 40")).isNotEmpty()); assertTrue(nodes(hasText("Cards") and isHeading).isEmpty())

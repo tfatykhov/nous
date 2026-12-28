@@ -59,6 +59,13 @@
                 <data android:mimeType="text/*" />
                 <data android:mimeType="application/pdf" />
             </intent-filter>
+            <!-- "Connect" on the page behind a pairing link. Only this address is open to the browser; the app asks before it does anything. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nouscompanion" android:host="connect" />
+            </intent-filter>
         </activity>
 
         <!-- "Open with" and "Share" hand over one copy, to read. -->
