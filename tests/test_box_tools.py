@@ -1691,12 +1691,46 @@ async def test_team_minutes_leave_time_for_a_partial_report(runner_env, tmp_path
     assert "limit reached: time" in (await tools(w, arrival_n=2).team_status())[0]
 
 
+@pg
+async def test_a_short_wish_keeps_the_usual_hour(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    assert not (await assign(w, BOX, minutes=5))[1]
+    assert (await runs(w))[0].timeout_seconds == 3600
+
+
+async def test_a_few_failed_checks_do_not_end_a_long_task(monkeypatch):
+    from nous.handlers import subtask_executor as executor
+
+    real = asyncio.wait
+    monkeypatch.setattr(executor.asyncio, "wait", lambda tasks, timeout=None: real(tasks, timeout=0.01))
+    answers = []
+
+    class Runs:
+        async def team_run_active(self, _):
+            answer = answers.pop(0) if answers else True
+            if answer is None:
+                raise OSError("the database is away")
+            return answer
+
+    async def work():
+        while answers:
+            await asyncio.sleep(0.01)
+        return "done"
+
+    answers[:] = [True, None, None, True, None, None, True]
+    assert await executor._timed_turn(Runs(), None, work) == "done"
+    for end in ([True, None, None, None, True, True, True], [True, False, True, True, True]):
+        answers[:] = end
+        with pytest.raises(team_task.TeamTaskError):
+            await executor._timed_turn(Runs(), None, work)
+
+
 def test_task_assign_time_schema():
     schema = TASK_ASSIGN_SCHEMA["input_schema"]
     assert "minutes" not in schema["required"]
     assert schema["properties"]["minutes"] == {
         "type": "integer",
-        "minimum": 1,
-        "description": "Optional time for a sandbox or Server task, up to the owner's limit. "
+        "minimum": 60,
+        "description": "Optional time for a sandbox or Server task, from 60 up to the owner's limit. "
         "Use for long builds, full test runs and long dry runs. Leave out for research or ratings.",
     }

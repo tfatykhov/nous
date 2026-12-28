@@ -169,12 +169,28 @@ EmitEventCallback = Callable[..., Awaitable[None]] | None
 NotifyCallback = Callable[..., Awaitable[None]] | None
 
 
+WATCH_FAILURES = 3  # reads in a row that may fail while a timed team task runs
+
+
 async def _timed_turn(subtasks, run_id, run_turn, **kwargs):
-    """Watch the whole turn, including a model wait or foreground command. Cancellation kills its process group."""
+    """Watch the whole turn, including a model wait or foreground command. Cancellation kills its process group.
+    A few reads in a row may fail, as in the sandbox's own watch: one bad moment must not cost hours of work."""
+    failures = 0
+
     async def check():
-        async with asyncio.timeout(5):
-            if not await subtasks.team_run_active(run_id):
-                raise team_task.TeamTaskError("The task or goal stopped, or its approval ended.")
+        nonlocal failures
+        try:
+            async with asyncio.timeout(5):
+                active = await subtasks.team_run_active(run_id)
+        except Exception as exc:
+            failures += 1
+            logger.warning("A timed team task was not checked (%s)", type(exc).__name__)
+            if failures >= WATCH_FAILURES:
+                raise team_task.TeamTaskError("The task's permission could not be checked.") from exc
+            return
+        failures = 0
+        if not active:
+            raise team_task.TeamTaskError("The task or goal stopped, or its approval ended.")
 
     await check()
     running = asyncio.create_task(run_turn(**kwargs))

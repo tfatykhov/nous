@@ -240,8 +240,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
             },
             "minutes": {
-                "type": "integer", "minimum": 1,
-                "description": "Optional time for a sandbox or Server task, up to the owner's limit. "
+                "type": "integer", "minimum": 60,
+                "description": "Optional time for a sandbox or Server task, from 60 up to the owner's limit. "
                 "Use for long builds, full test runs and long dry runs. Leave out for research or ratings.",
             },
             "token_cap": {
@@ -1514,7 +1514,8 @@ class TeamTools:
                         prior = history.by_n[retry or continued].task
                         minutes = (prior.selection or {}).get("minutes")
         if minutes is not None:
-            selection["minutes"] = min(minutes, settings.team_task_max_minutes)
+            # Never less than the hour such a task has without it.
+            selection["minutes"] = min(max(minutes, team_task.BOX_SECONDS // 60), settings.team_task_max_minutes)
             if minutes > settings.team_task_max_minutes:
                 note = f"Time cut to the owner's limit of {settings.team_task_max_minutes} minutes. {note}".strip()
         if difficulty is None:
