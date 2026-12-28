@@ -1,6 +1,7 @@
 """Model replies are invented. Delivery, permissions, persistence and card validation use real services."""
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,6 +14,7 @@ from test_peer_connections import circle, pair, queue, rows  # noqa: F401
 from nous import handlers
 from nous.a2ui.actions import ActionRouter
 from nous.a2ui.service import SurfaceService
+from nous.api import tool_policy
 from nous.api.execution_context import ChatDelivery, ExecutionContext
 from nous.api.tools import ToolDispatcher
 from nous.heart.owner_updates import OwnerUpdates
@@ -191,6 +193,44 @@ async def test_receiver_has_only_local_options_and_replies_are_terminal(nodes):
         await receive.receive_one(b.turns, ab)
     assert len(a.model.calls) == count
     assert len(await rows(a, ab)) == 3
+
+
+async def test_nothing_that_arrives_disappears(nodes, monkeypatch):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    b.turns.updates.record = record = AsyncMock()
+
+    async def arrive(**kw):
+        await queue(a, ab, **kw)
+        await a.dispatch(ab)
+        await receive.receive_one(b.turns, ab)
+
+    await arrive(kind="message", body="Dinner moves to seven.")
+    assert a.model.calls == []  # a message is shown, no model decides that
+    assert record.await_args.args[3] == "Dinner moves to seven." and record.await_args.kwargs["notify"]
+    monkeypatch.setattr(handlers, "call_background_llm_structured", AsyncMock(side_effect=OSError("down")))
+    await arrive(kind="remember", body="The spare key is with the baker.")
+    assert record.await_args.args[3] == "The spare key is with the baker."
+    assert not await card(b)
+    await arrive(kind="question", body="Is Friday good?")
+    assert "Is Friday good?" in (await card(b)).data_model["summary"]
+
+
+async def test_a_pressed_step_may_read_and_not_write(nodes):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    await queue(b, ab, kind="message", body="The kettle is back.")
+    await b.dispatch(ab)
+    pressed = replace(context(), suggested_step=True)
+    text, error = await send(a, b.label, "", action="read", ctx=pressed)
+    assert not error and "The kettle is back." in text
+    _, error = await send(a, b.label, "Good.", ctx=pressed)
+    assert error and not [r for r in await rows(a, ab) if r.outgoing]
+    refused = {
+        action: tool_policy.suggested_step_violation(pressed, TOOL, {"action": action}, stamps=True, workspace_dir="/w")
+        for action in ("read", "recall", "message", "withdraw")
+    }
+    assert not refused["read"] and not refused["recall"] and refused["message"] and refused["withdraw"]
 
 
 async def test_ask_the_person_with_typed_reply_and_checked_answer(nodes):
