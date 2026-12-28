@@ -3092,3 +3092,173 @@ async def test_safe_file_cannot_override_a_refused_report_or_brief(runner_env, t
         text, error = await assign(w, member="Bo", on=lead, after=[1], brief=brief)
         assert error and secret not in text, text
     assert len(await runs(w)) == 1
+
+
+async def partial_result(w, run, missing="Full test run"):
+    summary = "The build is pushed and ready for inspection."
+    await finish(w, run, final_outcome="incomplete_blocked", result=summary,
+                 report_jsonb={"status": "partial", "summary": summary, "unchecked": missing})
+
+
+@pytest.mark.parametrize("outcome", ["errored", "timed_out", "cancelled"])
+async def test_never_run_blocked_tasks_free_places(runner_env, tmp_path, outcome):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await set_goal(w, tasks_per_session=3)
+    await finish(w, (await runs(w))[0], status="cancelled" if outcome == "cancelled" else "failed",
+                 final_outcome=outcome)
+    lead = tools(w, arrival_n=2)
+    assert "will not be started" in await lead.start_ready()
+    assert "2 of 3 tasks" in (await lead.team_status())[0]
+    for name in ("Di", "Ed"):
+        assert not (await assign(w, on=lead, member=name))[1]
+    await refused(w, "3 of 3 tasks", on=lead, member="Fay")
+    assert [t.n for t in await rows(w)] == [1, 2, 3, 4, 5]
+
+
+async def test_partial_work_needs_a_choice_and_only_unused_places_return(runner_env, tmp_path):  # noqa: F811
+    from test_team_communication import execute
+
+    report = use("submit_final_report", summary="I checked the pushed code. " * 3)
+    w = await world(runner_env, tmp_path, [report])
+    await set_goal(w, tasks_per_session=3)
+    lead = tools(w)
+    assert not (await assign(w, member="Ann", on=lead))[1]
+    for name in ("Bo", "Cy"):
+        assert not (await assign(w, on=lead, member=name, after=[1]))[1]
+    put(w, 1, "out/build.txt", "build from Ann")
+    await partial_result(w, (await runs(w))[0])
+    lead = tools(w, arrival_n=2)
+    said = await lead.start_ready()
+    for text in (said, (await lead.team_status())[0]):
+        assert "task=2" in text and "task=3" in text
+        assert all(f"partial='{choice}'" in text for choice in ("start", "drop", "wait"))
+    assert len(await runs(w)) == 1
+    assert "0 of 3 tasks" in (await lead.team_status())[0]
+    assert not (await lead.task_assign(task=3, partial="drop"))[1]
+    assert "1 of 3 tasks" in (await lead.team_status())[0]
+    text, error = await lead.task_assign(task=2, partial="start")
+    assert not error, text
+    from nous.autonomy.team import check_counts
+
+    dropped = (await rows(w))[2]
+    assert dropped.dropped_at and dropped.run_id is None
+    async with w.db.session() as s:
+        assert (await check_counts(s, w.agent))["not_started"] == 0
+    _, run = await runs(w)
+    _, result = await execute(w, run)
+    assert result.ok
+    prompt = str(w.model.calls[0])
+    for part in ("Task 1 is partial", "Full test run", "build from Ann", "The build is pushed"):
+        assert part in prompt
+    assert await lead.start_ready() == ""
+    assert (await lead.task_assign(task=2, partial="start"))[1]
+    assert len(await runs(w)) == 2
+
+
+async def test_partial_follow_up_replaces_only_that_input_and_cannot_cycle(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    lead = tools(w)
+    for name in ("Ann", "Bo"):
+        assert not (await assign(w, on=lead, member=name))[1]
+    assert not (await assign(w, on=lead, member="Cy", after=[1, 2]))[1]
+    one, two = await runs(w)
+    await partial_result(w, one)
+    lead = tools(w, arrival_n=2)
+    assert "partial" in await lead.start_ready()
+    assert (await lead.task_assign(task=3, partial="start"))[1]
+    assert not (await assign(w, on=lead, member="Di", after=[3]))[1]
+    assert (await lead.task_assign(task=3, partial="wait", after=[4]))[1]
+    assert not (await assign(w, on=lead, member="Ed", continues=1))[1]
+    text, error = await lead.task_assign(task=3, partial="wait", after=[5])
+    assert not error, text
+    assert (await rows(w))[2].after == [5, 2]
+    await finish(w, (await runs(w))[-1], result="Completed by Ed.")
+    assert not await lead.start_ready()
+    await finish(w, two, result="Bo's package.")
+    assert "Task 3 (Cy) was started" in await lead.start_ready()
+    copied = "".join(p.read_text() for p in task_path(w, 3, "inputs").iterdir())
+    assert "Completed by Ed." in copied and "Bo's package." in copied and "pushed" not in copied
+
+
+async def test_partial_wait_ends_with_its_session(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await partial_result(w, (await runs(w))[0])
+    assert "partial" in await tools(w, arrival_n=2).start_ready()
+    async with w.db.session() as s:
+        await s.execute(
+            update(Intention).where(Intention.root_id == w.root.id).values(state="closed", close_reason="resolved")
+        )
+        await s.commit()
+    assert await w.driver.close_finished() == 1
+    assert [t.not_started for t in await rows(w)] == [None, "blocked", "blocked"]
+    assert len(await runs(w)) == 1
+
+
+async def test_approved_wait_keeps_the_original_text_and_checks_partial_data(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, OUT, member="Ann"))[1]
+    lead = tools(w, arrival_n=2, client=Client(FOUND))
+    await assign(w, OUT, on=lead, after=[1])
+    await assign(w, OUT, on=lead, task=2)
+    held = (await rows(w))[1]
+    text, started = await lead.start_asked({"task": 2, "text_hash": held.text_hash})
+    assert started and "waits" in text, text
+    old = (await runs(w))[0]
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    await partial_result(w, old, secret)
+    assert (await lead.task_assign(task=2, partial="start", brief="Different work."))[1]
+    text, error = await lead.task_assign(task=2, partial="start")
+    assert error and secret not in text and len(await runs(w)) == 1
+    await partial_result(w, old)
+    text, error = await lead.task_assign(task=2, partial="start")
+    assert not error, text
+    assert (await rows(w))[1].text_hash == held.text_hash
+    assert len(await checks(w)) == 3
+
+
+async def test_planning_a_resume_follows_a_wait_redirected_to_a_newer_task(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from test_team_communication import limit
+
+    w = await world(runner_env, tmp_path)
+    lead = tools(w)
+    for name, after in (("Ann", []), ("Bo", [1]), ("Cy", []), ("Di", [3])):
+        assert not (await assign(w, member=name, after=after, on=lead))[1]
+    ann, cy = await runs(w)
+    await partial_result(w, ann)
+    turn = tools(w, arrival_n=2)
+    assert not (await turn.task_assign(task=2, partial="wait", after=[4]))[1]
+    await finish(w, cy, final_outcome="incomplete_blocked", metadata_={**cy.metadata_, "partial_cap": True},
+                 report_jsonb={"status": "partial", "summary": "The code is saved."}, tokens_in=300_000)
+    limit(monkeypatch, left=30_000)
+    text, error = await turn.task_assign(resume=3)
+    assert not error and "2 dependent waits" in text, text
+    assert [t.not_started for t in await rows(w)] == [None, "dropped", None, "dropped"]
+
+
+async def test_a_new_wait_on_existing_partial_work_offers_the_choice_immediately(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, member="Ann"))[1]
+    await partial_result(w, (await runs(w))[0])
+    turn = tools(w, arrival_n=2)
+    text, error = await assign(w, member="Bo", after=[1], on=turn)
+    assert not error and "partial='start'" in text and len(await runs(w)) == 1, text
+    assert not (await assign(w, member="Cy", on=turn))[1]
+    assert (await turn.task_assign(task=2, partial="wait", after=[2]))[1]
+    assert (await turn.task_assign(task=2, partial="wait", after=[99]))[1]
+    assert (await rows(w))[1].after == [1]
+
+
+async def test_partial_start_keeps_the_completed_predecessor_too(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    lead = tools(w)
+    for name, after in (("Ann", []), ("Bo", []), ("Cy", [1, 2])):
+        assert not (await assign(w, member=name, after=after, on=lead))[1]
+    one, two = await runs(w)
+    await partial_result(w, one, "Benchmark results")
+    await finish(w, two, result="The package is signed.")
+    lead = tools(w, arrival_n=2)
+    assert "partial work from task 1" in await lead.start_ready()
+    text, error = await lead.task_assign(task=3, partial="start")
+    assert not error, text
+    assert "Benchmark results" in task_path(w, 3, "inputs/input-1").read_text()
+    assert "The package is signed." in task_path(w, 3, "inputs/input-2").read_text()

@@ -667,6 +667,8 @@ def build_arrival_prompt(
             "private data and the internet goes to two members, the second joined to the first with after. Decide for "
             "yourself: ask the owner only before destroying data, spending money or sending anything to anyone but "
             "the owner.",
+            "For each task waiting on partial work, call task_assign with its task number and partial='start' to "
+            "use that work, partial='wait' with after=[follow-up number], or partial='drop'.",
         ]
     else:
         budget = [
