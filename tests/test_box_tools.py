@@ -282,9 +282,9 @@ def test_a_file_that_is_there_is_not_written_over(tmp_path, monkeypatch):
 
 
 @posix
-def test_a_kept_file_is_the_applications_alone_and_follows_no_link(tmp_path):
+def test_commands_may_read_a_kept_file_and_not_write_it_and_no_link_is_followed(tmp_path):
     path = tmp_path / keep_file(TASK, "x.sh", b"a", str(tmp_path))
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
     other = team_task.TeamTask(uuid.UUID(int=2), ROOT_ID, 4, 1)
     outside = tmp_path / "elsewhere"
     outside.mkdir()

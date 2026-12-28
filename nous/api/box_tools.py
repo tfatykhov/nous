@@ -479,8 +479,8 @@ def keep_file(
     charged: dict[str, int] | None = None,
 ) -> str:
     """Write a kept file into the task's ``out`` folder under a name made here, ``kept-<n>-<name>``, and return its path
-    in the workspace. A new plain file that only the application reads, reached with no link followed; an earlier one
-    is never overwritten. Raises PathRefused for one too many.
+    in the workspace. A new plain file, reached with no link followed, that Nous's own commands may read (a task on the
+    server works with it) and not write; an earlier one is never overwritten. Raises PathRefused for one too many.
 
     ``charged``: the kept paths and bytes of the run's try so far (F126), which the limits count; None: those in the
     folder. A file found kept already with the same name and bytes is taken free only when it is charged already
@@ -527,7 +527,7 @@ def keep_file(
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
     with _parent_dir(target, workspace, create=True) as (dfd, at):
         staging = f".keep-{uuid4().hex}"
-        fd = os.open(staging, flags, 0o600, dir_fd=dfd)
+        fd = os.open(staging, flags, 0o640, dir_fd=dfd)  # the group: the user of Nous's commands
         try:
             with os.fdopen(fd, "wb") as f:
                 shutil.copyfileobj(source, f, length=256 * 1024)
