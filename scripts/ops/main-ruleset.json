@@ -26,6 +26,7 @@
         "required_status_checks": [
           { "context": "Tests", "integration_id": 15368 },
           { "context": "DB roles", "integration_id": 15368 },
+          { "context": "Web", "integration_id": 15368 },
           { "context": "Protected paths", "integration_id": 15368 }
         ]
       }
