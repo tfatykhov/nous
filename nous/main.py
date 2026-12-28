@@ -972,33 +972,6 @@ def _hook_check_intervals(store: Any, registry: Any) -> None:
         store.on_apply(field, lambda _settings, _old, new, field=field: push_interval(registry, field, new))
 
 
-async def _prepare_member(database: Database, settings: Settings) -> None:
-    """Check the destination before running even the migrator against it."""
-    from sqlalchemy import text
-
-    from nous.api.owner_guard import secret_digest
-
-    if (
-        settings.agent_id != "nous-default"
-        or not settings.identity_prompt.strip()
-        or "identity_prompt" not in settings.model_fields_set
-    ):
-        raise ValueError("Member mode needs the seeded agent and an explicit NOUS_IDENTITY_PROMPT")
-    if not secret_digest(settings.member_chat_secret_sha256):
-        raise ValueError("Member mode needs NOUS_MEMBER_CHAT_SECRET_SHA256")
-    async with database.session() as session:
-        target = (await session.execute(text("SELECT current_database(), current_user"))).one()
-        if tuple(target) != ("nous_member", "nous_member_app"):
-            raise ValueError("Member mode needs database nous_member and login nous_member_app")
-        seeded = await session.scalar(text("""
-            SELECT EXISTS (SELECT 1 FROM nous_system.agents WHERE id = :agent)
-               AND (SELECT count(*) FROM nous_system.frames WHERE agent_id = :agent) >= 6
-               AND (SELECT count(*) FROM brain.guardrails WHERE agent_id = :agent) >= 4
-        """), {"agent": settings.agent_id})
-        if not seeded:
-            raise ValueError("Member database is missing its seed")
-
-
 async def create_components(settings: Settings) -> dict:
     """Initialize all components in dependency order.
 
@@ -1022,12 +995,6 @@ async def create_components(settings: Settings) -> dict:
         logger.info("Undo journal: recording before-state snapshots under %s", undo_journal.get_journal().root)
     database = Database(settings, lock_timeout_seconds=settings.db_lock_timeout_seconds)
     await database.connect()  # F1: connect() not initialize()
-    if settings.member_mode:
-        try:
-            await _prepare_member(database, settings)
-        except Exception:
-            await database.disconnect()
-            raise
     await run_migrations(database.engine)  # Apply pending SQL migrations
     await _rollback_continuation(settings, database)
 
@@ -1127,8 +1094,6 @@ async def create_components(settings: Settings) -> dict:
     from nous.identity.manager import IdentityManager
 
     identity_manager = IdentityManager(database, settings.agent_id)
-    if settings.member_mode and not await identity_manager.is_initiated():
-        await identity_manager.mark_initiated()
 
     # 008: Auto-seed from existing facts on upgrade (review fix P2-2)
     try:
@@ -1701,7 +1666,7 @@ async def create_components(settings: Settings) -> dict:
     # F125: the tools of the separate box, where its socket is mounted. Offered only to a team member's run.
     from nous.api.box_tools import register_box_tools
 
-    box_tools = None if settings.member_mode else register_box_tools(dispatcher, settings, database, bus=bus)
+    box_tools = register_box_tools(dispatcher, settings, database, bus=bus)
     if box_tools is not None:
         logger.info("The tools of the separate box are registered (box_run, box_keep)")
     # F124: a file of a task's folder of the goal, and a skill. Offered only to a team member's run.
@@ -1724,8 +1689,7 @@ async def create_components(settings: Settings) -> dict:
         box_tools.relay_store = service_store
         team_task.set_relay_credentials(service_store.list_relay_credentials)
     sandbox_services = SandboxServices(dispatcher, service_store, box_tools, request_service_output)
-    if not settings.member_mode:
-        await sandbox_services.reload()
+    await sandbox_services.reload()
 
     # Owner chat can keep a file without a bot. Every other turn still needs Telegram.
     from nous.api.telegram_tools import register_telegram_tools
@@ -3153,7 +3117,7 @@ def main() -> None:
 
     from nous.api.browser_setup import application
 
-    app = build_app(settings) if settings.member_mode else application(settings, build_app)
+    app = application(settings, build_app)
 
     uvicorn.run(
         app,

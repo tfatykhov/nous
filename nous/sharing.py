@@ -7,7 +7,7 @@ from nous.peers.delivery import Delivery
 from nous.peers.ledger import events
 from nous.peers.protocol import key
 from nous.peers.transport import Refused
-from nous.storage.models import MemberSharing, Peer, PeerEvent
+from nous.storage.models import Peer, PeerEvent, PeerSettings
 
 
 async def history(s, peer, page):
@@ -49,7 +49,7 @@ class Connections(Delivery):
                 id=str(pending.peer.id), name=pending.peer.name, address=pending.peer.origin, stage=pending.stage
             )
         async with self.db.session() as s:
-            root = await s.get(MemberSharing, self.agent)
+            root = await s.get(PeerSettings, self.agent)
             people = []
             for peer in await s.scalars(select(Peer).where(Peer.agent_id == self.agent).order_by(Peer.created.desc())):
                 selected = connection == peer.id

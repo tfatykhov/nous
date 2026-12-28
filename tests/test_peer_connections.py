@@ -22,7 +22,7 @@ from nous.peers.ledger import enqueue, events
 from nous.peers.protocol import ORDER, UPGRADE
 from nous.peers.transport import Offline, Refused
 from nous.sharing import Connections
-from nous.storage.models import MemberSharing, Peer, PeerEvent
+from nous.storage.models import Peer, PeerEvent, PeerSettings
 
 pytestmark = pytest.mark.postgres_only
 
@@ -83,7 +83,7 @@ async def circle(db, settings, tmp_path, monkeypatch):
         yield SimpleNamespace(a=create("blue"), b=create("green"), c=create("amber"), create=create, post=post)
     finally:
         async with db.session() as s, s.begin():
-            for table in (PeerEvent, Peer, MemberSharing):
+            for table in (PeerEvent, Peer, PeerSettings):
                 await s.execute(delete(table).where(table.agent_id.in_([p.agent for p in servers.values()])))
 
 
