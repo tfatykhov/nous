@@ -2730,6 +2730,7 @@ class AgentRunner:
             # defined on every path — including when the feature is off.
             valid_attachments: list[Attachment] = []
             if attachments and self._settings.attachments_enabled:
+                _ctx.private_reads.add("attachment")
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:
@@ -3934,6 +3935,7 @@ class AgentRunner:
             # every path — it's read in the compaction finally + success branch.
             valid_attachments: list[Attachment] = []
             if attachments and self._settings.attachments_enabled:
+                _ctx.private_reads.add("attachment")
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:

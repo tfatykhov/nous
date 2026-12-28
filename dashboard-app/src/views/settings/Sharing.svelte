@@ -40,6 +40,10 @@
     <Button variant="outline" size="sm" disabled={busy} onclick={() => void save({ action: 'list' })}>Check connections</Button>
   </header>
   <p>Only people connected here can exchange messages with this Nous. Send <code>/between</code> in the phone app to see the same list.</p>
+  <Button variant="outline" disabled={busy} onclick={() => void save({ action: 'mode', mode: shared.paused ? 'resume' : 'pause' })}>
+    {shared.paused ? 'Resume connections' : 'Pause everything'}
+  </Button>
+  {#if shared.paused}<p role="status">All exchanges are paused.</p>{/if}
   {#if problem}<p class="warning" role="alert">{problem}</p>{/if}
   {#if current}
     <div class="invite" aria-live="polite">
@@ -74,6 +78,7 @@
             <option value="there">They set up this Nous</option>
           </select>
         </label>
+        <p>{setup === 'here' ? 'Starts with Decides itself. Automatic checks can miss private details.' : 'Starts with Asks me first.'}</p>
         <label>Code from the other dashboard (optional)<input bind:value={code} maxlength="12" autocomplete="off" /></label>
         <Button type="submit" disabled={busy || !address.trim() || !name.trim()}>{code.trim() ? 'Use code' : 'Show a code'}</Button>
       </form>
@@ -85,6 +90,25 @@
         <h3>{person.name}</h3>
         <span>{person.state} · v{person.version} · {new Date(person.date).toLocaleDateString()}</span>
       </header>
+      {#if person.state === 'connected'}
+        <fieldset disabled={busy}>
+          <legend>Sending to {person.name}</legend>
+          {#each [['auto', 'Decides itself'], ['ask', 'Asks me first'], ['off', 'Off']] as [mode, label]}
+            <label>
+              <input type="radio" name={'mode-' + person.id} checked={person.mode === mode}
+                disabled={mode === 'auto' && person.invited}
+                onclick={(event) => {
+                  event.preventDefault();
+                  if (mode !== person.mode) void save({ action: 'mode', connection: person.id, mode });
+                }} />
+              {label}
+            </label>
+          {/each}
+        </fieldset>
+        <p>Automatic checks can miss private details.</p>
+        {#if person.invited}<p>Only the paired person can enable Decides itself in the app.</p>{/if}
+        <p>Changes here appear in Updates.</p>
+      {/if}
       {#if person.notice}
         <p class="warning">{person.notice}</p>
         {#if person.state === 'connected'}
@@ -136,7 +160,10 @@
   .warning { color: var(--warn-text); }
   form, label { display: grid; gap: .5rem; }
   form { max-width: 27rem; gap: .875rem; }
-  input, select { padding: .625rem; min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  fieldset { display: flex; gap: 1rem; flex-wrap: wrap; margin-block: .75rem; }
+  legend { font-weight: 600; margin-bottom: .25rem; }
+  fieldset label { display: flex; align-items: center; min-height: 2.75rem; }
+  form input, select { padding: .625rem; min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   strong { display: block; font: bold 1.375rem/1.6 monospace; letter-spacing: .08em; }
   .message { margin-block: .875rem; padding-inline-start: .75rem; border-inline-start: 2px solid var(--border); }
   .message p { white-space: pre-wrap; }

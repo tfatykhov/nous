@@ -142,6 +142,7 @@ class ActionRouter:
     ):
         self._db = database
         self._settings = settings
+        self.peer_turns = None
         self._service = surface_service
         self._heart = heart
         self._brain = brain
@@ -448,6 +449,9 @@ class ActionRouter:
                 return await reject(403, DEVICE_TOKEN_REJECTED_CODE, DEVICE_TOKEN_TEXT)
             return await reject(403, "OWNER_PROOF_REQUIRED", OWNER_PROOF_TEXT)
 
+        if (surface.dedup_key or "").startswith("between:") and not caller.startswith("device:"):
+            return await reject(403, "PHONE_REQUIRED", "Use a paired phone for this decision.")
+
         if meta.mutating and self._heart is not None:
             from nous.a2ui.service import check_censors_chunked
 
@@ -629,6 +633,17 @@ def _register_default_handlers(router: ActionRouter) -> None:
         if option not in offered:
             return ActionResult(ok=False, message=f"option {option!r} was not offered by this surface")
         key = getattr(ctx.surface, "dedup_key", None) or ""
+        if key.startswith("between:"):
+            from nous.peers import decisions
+            from nous.peers.transport import Refused
+
+            if not router.peer_turns:
+                return ActionResult(ok=False, message=decisions.STALE)
+            try:
+                result = await decisions.decide(router.peer_turns, ctx.surface, option)
+            except Refused as exc:
+                return ActionResult(ok=False, message=str(exc))
+            return ActionResult(message=result, resolve_surface=True, data_patches=[("/summary", result)])
         if key.startswith("goal-resume:"):
             from nous.goals import awaiting
             from nous.goals.store import GoalRefused

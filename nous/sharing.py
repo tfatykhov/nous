@@ -2,6 +2,7 @@
 
 from sqlalchemy import select
 
+from nous.peers import decisions
 from nous.peers.delivery import Delivery
 from nous.peers.ledger import events
 from nous.peers.protocol import key
@@ -38,6 +39,8 @@ async def history(s, peer, page):
 
 
 class Connections(Delivery):
+    turns = None
+
     async def overview(self, connection=None, page=1):
         pending = self.pending_now()
         current = None
@@ -68,9 +71,9 @@ class Connections(Delivery):
                 )
             return dict(people=people, pending=current, paused=bool(root and root.paused))
 
-    async def change(self, action, *, connection=None, name="", address="", setup="", code=None, page=1):
+    async def change(self, action, *, connection=None, name="", address="", setup="", code=None, page=1, mode=""):
         if not self.enabled():
-            raise Refused("Connections need a protected dashboard, a credential key and a separate command user.")
+            raise Refused("Check phone proof, dashboard login, credential key and command user.")
         extra = {}
         if action == "offer" or action == "join":
             if action == "join" and not code:
@@ -88,38 +91,64 @@ class Connections(Delivery):
             async with self.locked(key(connection)) as (_, _, peer):
                 peer.retry_at = None
                 self.next_probe.pop(peer.id, None)
+        elif action == "mode" and self.turns:
+            await decisions.change_mode(self.turns, key(connection) if connection else None, mode, False)
         elif action != "list":
             raise Refused("Choose a connection action.")
+        if self.turns:
+            await self.turns.refresh()
         return {**await self.overview(key(connection) if connection else None, page), **extra}
 
     async def phone(self, text):
-        """A local chat command. No model, executable content or remote history request."""
+        try:
+            return await self._command(text)
+        except Refused as exc:
+            return str(exc)
+
+    async def _command(self, text):
+        """Parsed only from a direct message with phone chat permission."""
         if not self.enabled():
             return "Connections are unavailable."
         parts = text.split(maxsplit=2)
         title = "Between the Nouses"
+        if parts == ["/between", "past"]:
+            async with self.db.session() as s:
+                old = await s.scalars(
+                    select(Peer)
+                    .where(Peer.agent_id == self.agent, Peer.state == "disconnected")
+                    .order_by(Peer.created.desc())
+                )
+                return "\n\n".join([title, *(f"{p.name} · {p.created.date()}\n/between 1 ~{p.id}" for p in old)])
+        if self.turns and (parts[0] == "/answer" or len(parts) > 1 and not parts[1].isdigit()):
+            return await self.turns.command(parts)
         async with self.db.session() as s:
             if len(parts) == 1:
                 people = (await s.scalars(self.peers())).all()
                 if not people:
-                    return title + "\n\nNo connections yet."
+                    return title + "\n\nNo active connections. Send /between past for earlier connections."
                 return "\n\n".join(
                     [
                         title,
-                        "Open a list by sending its command.",
-                        *(f"{p.name} · {p.state} · {p.mode}\n/between 1 {p.name}" for p in people),
+                        "Open a list by sending its command. Use /between past for earlier connections.",
+                        "Use /between pause or /between resume for all.",
+                        "Use /between ask, /between off or /between auto followed by the name. "
+                        "Automatic checks can miss private details.",
+                        *(f"{p.name} · {p.state} · {decisions.MODES[p.mode]}\n/between 1 {p.name}" for p in people),
                     ]
                 )
             if len(parts) != 3 or not parts[1].isascii() or not parts[1].isdigit() or len(parts[1]) > 5:
                 return "Send /between for your connections."
-            peer = await s.scalar(self.peers().where(Peer.name == parts[2]))
+            if parts[2].startswith("~"):
+                peer = await s.get(Peer, (self.agent, key(parts[2][1:])))
+            else:
+                peer = await s.scalar(self.peers().where(Peer.name == parts[2]))
             if not peer:
                 return "No such connection. Send /between for the list."
             page = int(parts[1])
             if not page:
                 return "Page numbers start at 1."
             data = await history(s, peer, page)
-            lines = [title + " · " + peer.name]
+            lines = [title + " · " + peer.name, "Review earlier notes with /between reshare " + peer.name]
             if not data["items"]:
                 lines.append("No messages on this page.")
             for item in data["items"]:
@@ -129,6 +158,13 @@ class Connections(Delivery):
                     f"{item['reason']} · topic {item['topic'][:8]} · {item['tokens']} tokens\n\n"
                     + "\n".join("    " + line for line in (item["text"] or "(taken back)").splitlines())
                 )
+                if (
+                    peer.state == "connected"
+                    and item["outgoing"]
+                    and item["status"] == "delivered"
+                    and item["kind"] != "withdraw"
+                ):
+                    lines.append("/between withdraw " + item["id"])
             if data["older"]:
-                lines.append(f"Earlier messages\n/between {page + 1} {peer.name}")
+                lines.append(f"Earlier messages\n/between {page + 1} {parts[2]}")
             return "\n\n".join(lines)

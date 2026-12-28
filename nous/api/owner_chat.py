@@ -531,7 +531,7 @@ class OwnerChat:
         try:
             if (
                 self.peers and turn.origin == "phone" and not turn.suggested and not turn.attachments
-                and text.split(maxsplit=1)[:1] == ["/between"]
+                and text.split(maxsplit=1)[:1] in (["/between"], ["/answer"])
             ):
                 await self.finish(turn, "done", await self.peers.phone(text))
                 return

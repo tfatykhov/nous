@@ -32,6 +32,8 @@ class Delivery(Pairing):
     async def endpoint(self, request):
         try:
             status, result = await self.receive(request)
+            if status == 200 and request.headers.get("x-nous-operation") == "close" and self.turns:
+                await self.turns.refresh()
         except Refused:
             status, result = 400, {}
         except Exception as exc:
@@ -47,7 +49,10 @@ class Delivery(Pairing):
         connection = key(request.headers.get("x-nous-connection"))
         operation = request.headers.get("x-nous-operation")
         if operation in {"pair", "confirm"}:
-            return await self.pairing_request(request, operation, connection, token)
+            result = await self.pairing_request(request, operation, connection, token)
+            if operation == "confirm" and self.turns and result[0] == 200:
+                await self.turns.refresh()
+            return result
 
         proof = digest(token)
         async with self.db.session() as s:
@@ -95,9 +100,17 @@ class Delivery(Pairing):
                 peer.notice = UPGRADE
                 return
             head = await s.scalar(
-                events(peer).where(PeerEvent.outgoing, PeerEvent.status == "waiting").order_by(PeerEvent.seq).limit(1)
+                events(peer)
+                .where(
+                    PeerEvent.outgoing,
+                    (PeerEvent.status == "waiting") | ((PeerEvent.status == "approval") & PeerEvent.seq.is_not(None)),
+                )
+                .order_by(PeerEvent.seq.nulls_last(), PeerEvent.created, PeerEvent.id)
+                .limit(1)
             )
             if head:
+                if head.status == "approval":
+                    return
                 if head.kind != "withdraw":
                     if not active(root, peer) or (peer.mode != "auto" and not head.approved):
                         return
@@ -105,6 +118,11 @@ class Delivery(Pairing):
                 if packet.digest() != head.digest:
                     mismatch(peer)
                     return
+                if head.seq is None:
+                    peer.sent += 1
+                    head.seq = peer.sent
+                    packet = wire(head)
+                    head.digest = packet.digest()
                 op, payload, expected = "deliver", packet.model_dump(mode="json"), packet.ack()
             else:
                 if time.monotonic() < self.next_probe.get(connection, 0) or not active(root, peer):
@@ -118,7 +136,7 @@ class Delivery(Pairing):
         except Refused:
             status, data = 403, {}
 
-        async with self.locked(connection) as (s, _, peer):
+        async with self.locked(connection) as (s, root, peer):
             if peer.state != "connected":
                 return
             if status == 409:
@@ -142,7 +160,11 @@ class Delivery(Pairing):
             self.next_probe[connection] = time.monotonic() + 300
             if head:
                 row = await s.get(PeerEvent, (self.agent, connection, head.id))
-                if row.status == "waiting":
+                if row.status in {"approval", "waiting"}:
+                    if row.status == "approval":
+                        from nous.peers.decisions import expire
+
+                        await expire(s, root, [n for n, v in root.pending.items() if str(row.id) in v.get("ids", [])])
                     row.status = "delivered"
                     if row.kind == "withdraw":
                         target = await s.get(PeerEvent, (self.agent, connection, row.target))
@@ -166,9 +188,9 @@ class Delivery(Pairing):
                         queued = select(PeerEvent.peer_id).where(
                             PeerEvent.agent_id == self.agent, PeerEvent.outgoing, PeerEvent.status == "waiting"
                         )
-                        current = dict((await s.execute(self.peers().with_only_columns(
-                            Peer.id, Peer.id.in_(queued)
-                        ))).all())
+                        current = dict(
+                            (await s.execute(self.peers().with_only_columns(Peer.id, Peer.id.in_(queued)))).all()
+                        )
                     for old in self.job.keys() - current.keys():
                         if self.job[old].done():
                             del self.job[old]

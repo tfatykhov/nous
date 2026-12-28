@@ -62,7 +62,7 @@ async def limits(s, peer, event):
             PeerEvent.agent_id == peer.agent_id,
             PeerEvent.outgoing == event.outgoing,
             PeerEvent.kind != "withdraw",
-            PeerEvent.seq.is_not(None),
+            PeerEvent.seq.is_not(None) | (PeerEvent.status == "waiting"),
         )
     )
     today = base.where(PeerEvent.created >= now().replace(hour=0, minute=0, second=0, microsecond=0))
@@ -84,7 +84,9 @@ async def target_of(s, peer, event):
         if event.kind == "answer" and event.outgoing != target.outgoing and target.kind == "question":
             if not await s.scalar(
                 events(peer).where(
-                    PeerEvent.target == target.id, PeerEvent.kind == "answer", PeerEvent.seq.is_not(None)
+                    PeerEvent.target == target.id,
+                    PeerEvent.kind == "answer",
+                    PeerEvent.seq.is_not(None) | (PeerEvent.status == "waiting"),
                 )
             ):
                 return target
@@ -113,11 +115,10 @@ async def enqueue(s, root, peer, event):
         raise Refused("The delivery queue is full.")
     await limits(s, peer, event)
     event.id = event.id or uuid4()
-    event.seq = peer.sent + 1
+    # A switch to Ask can still cancel a queued draft. Assign its sequence at first dispatch.
     event.digest = wire(event).digest()
     event.status = "waiting"
     event.created = now()
-    peer.sent = event.seq
     s.add(event)
 
 
@@ -166,7 +167,9 @@ class Ledger:
 
     async def forget(self, s, root, peer):
         clean(peer)
-        root.pending = {k: v for k, v in root.pending.items() if v.get("connection") != str(peer.id)}
+        from nous.peers.decisions import expire
+
+        await expire(s, root, [n for n, v in root.pending.items() if v.get("connection") == str(peer.id)])
         match = (PeerEvent.agent_id == self.agent, PeerEvent.peer_id == peer.id)
         await s.execute(update(PeerEvent).where(*match).values(remembered=False))
         await s.execute(
@@ -184,7 +187,7 @@ class Ledger:
             return 400, {}
         existing = await s.get(PeerEvent, (self.agent, peer.id, packet.id))
         if existing:
-            if existing.outgoing or existing.digest != packet.digest() or packet.seq < peer.received:
+            if existing.outgoing or existing.digest != packet.digest():
                 return mismatch(peer)
             return 200, packet.ack()
         if packet.seq != peer.received + 1:
@@ -208,7 +211,20 @@ class Ledger:
         except Refused:
             return 429, {}
         if packet.kind == "withdraw":
+            from nous.peers.decisions import expire
+
+            await expire(s, root, [n for n, v in root.pending.items() if str(target.id) in v.get("ids", [])])
             target.body, target.remembered, target.status = "", False, "withdrawn"
+            await s.execute(
+                update(PeerEvent)
+                .where(
+                    PeerEvent.agent_id == self.agent,
+                    PeerEvent.peer_id == peer.id,
+                    PeerEvent.target == target.id,
+                    PeerEvent.status == "approval",
+                )
+                .values(status="cancelled")
+            )
             event.status = "done"
         s.add(event)
         peer.received = packet.seq

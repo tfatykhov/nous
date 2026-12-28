@@ -101,6 +101,7 @@ class SharingChange(_Body):
     connection: str | None = None
     address: str = ""
     name: str = ""
+    mode: str = ""
     setup: str = ""
     code: str | None = None
     page: StrictInt = 1

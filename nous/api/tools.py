@@ -508,6 +508,7 @@ class ToolDispatcher:
         allowlist: frozenset[str] = frozenset(),
     ) -> None:
         self._allowlist = frozenset(allowlist)
+        self.peer_turns = None
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.server_authorize = None
@@ -540,7 +541,7 @@ class ToolDispatcher:
         return not self._allowlist or name in self._allowlist
 
     def validate_allowlist(self) -> None:
-        missing = self._allowlist.difference(self._handlers, self._aliases, _CHAT_EXTRAS)
+        missing = self._allowlist.difference(self._handlers, self._aliases, _CHAT_EXTRAS, {"message_nous"})
         unknown = sorted(name for name in missing if not name.startswith("mcp__"))
         if unknown:
             raise ValueError("Unknown or disabled tools in NOUS_TOOL_ALLOWLIST: " + ", ".join(unknown))
@@ -889,6 +890,8 @@ class ToolDispatcher:
                 # scheduled turn composes origin="agent" apps (F092.1 push
                 # path); a chat turn composes origin="chat".
                 args = {**args, "_is_background": is_background}
+            if name == "message_nous":
+                args = {**args, "_ctx": ctx}
             if name == "bash":
                 # bash's longer default timeout would outlast a short turn, which would then
                 # be cancelled before the call returned its output or its timeout error.
@@ -1097,6 +1100,19 @@ class ToolDispatcher:
             # returns) — absent means success, as before.
             result_text = result["content"][0]["text"]
             is_error = bool(result.get("is_error"))
+            if not is_error and name in {"read_file", "read_email", "read_pdf", "analyze_file"}:
+                ctx.private_reads.add(name)
+            if not is_error and name == "recall_deep":
+                from nous.peers.privacy import SENSITIVE
+
+                if SENSITIVE.search(result_text):
+                    ctx.private_reads.add("sensitive memory")
+                if self.peer_turns and ctx.chat_delivery and not ctx.suggested_step and not args.get("memory_types"):
+                    notes = await self.peer_turns.remembered(ctx, args.get("query"))
+                    if notes:
+                        result_text += "\n\n" + notes
+                        if isinstance(ctx.outside, OutsideMark):
+                            ctx.outside.set()
             if name == "read_email" and not is_error and isinstance(ctx.outside, OutsideMark):
                 ctx.outside.set()
             if outcome is not None and not is_error and (name == "read_file" or mcp_tool_background(name) is not None):

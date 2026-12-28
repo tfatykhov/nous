@@ -73,6 +73,19 @@ describe('Between the Nouses', () => {
     expect(screen.queryByText('Between the Nouses')).toBeNull();
   });
 
+  it('shows per-connection choices and restricts invited users to phone consent', async () => {
+    const person = { id: 'other', name: 'Blue', state: 'connected' as const, version: 1, date: '2026-01-02',
+      mode: 'ask' as const, invited: true, notice: '', items: [] };
+    const shared = { pending: null, people: [person], paused: false };
+    serve({ sharing: shared });
+    handlers['POST /autonomy/sharing'] = () => [200, { ...shared, paused: true }];
+    render(Settings);
+    expect((await screen.findByLabelText('Decides itself') as HTMLInputElement).disabled).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause everything' }));
+    expect(await screen.findByText('All exchanges are paused.')).toBeTruthy();
+    expect(sent('POST')[0].body).toEqual({ action: 'mode', mode: 'pause' });
+  });
+
   it('pairs by explicit address, displays quoted text and asks before disconnecting', async () => {
     const empty = { pending: null, people: [], paused: false };
     const item = { id: 'one', time: '2026-01-02', text: '<b>Gate opens at noon</b>', outgoing: false,

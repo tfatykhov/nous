@@ -49,7 +49,8 @@ class Packet(BaseModel):
 
 
 def wire(event):
-    return Packet.model_validate({key: getattr(event, key) for key in Packet.model_fields if key != "version"})
+    fields = {k: getattr(event, k) for k in Packet.model_fields if k not in {"seq", "version"}}
+    return Packet(seq=event.seq or 1, **fields)
 
 
 def key(value):

@@ -78,6 +78,7 @@ export interface SharingAction {
   name?: string;
   address?: string;
   setup?: string;
+  mode?: string;
   connection?: string;
   code?: string;
   page?: number;
