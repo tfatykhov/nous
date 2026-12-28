@@ -1455,6 +1455,16 @@ def _uninitiated_identity() -> MagicMock:
     return identity
 
 
+async def test_phone_without_identity_tools_does_not_claim_setup(brain, heart, settings, session):
+    identity = _uninitiated_identity()
+    layer = CognitiveLayer(
+        brain, heart, settings.model_copy(update={"tool_allowlist": frozenset({"learn_fact"})}),
+        identity_prompt="You are Nous.", identity_manager=identity,
+    )
+    await layer.pre_turn("nous-default", str(uuid.uuid4()), "hello", session=session, context_kind="interactive")
+    identity.claim_initiation.assert_not_awaited()
+
+
 async def test_pre_turn_forces_initiation_frame(brain, heart, settings, session):
     """The forced initiation frame builds (match_method "direct") instead of raising a ValidationError."""
     layer = CognitiveLayer(

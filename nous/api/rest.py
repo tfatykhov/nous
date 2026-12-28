@@ -62,6 +62,7 @@ from nous.api.autonomy_routes import build_autonomy_routes
 from nous.api.commitment_routes import build_commitment_routes
 from nous.api.companion_assets import OverlayStaticFiles
 from nous.api.companion_devices import CompanionProof, Device, DeviceStore, PairingDesk, build_device_routes
+from nous.api.connect import connect
 from nous.api.entry_gate import EntryGate
 from nous.api.execution_context import ExecutionContext
 from nous.api.goal_routes import build_goal_routes
@@ -4511,6 +4512,7 @@ def create_app(
         Route("/a2ui/call", a2ui_call, methods=["POST"]),
         # F097 push. Detail before collection, same rule as the surfaces pair
         # above: Starlette matches top-down.
+        Route("/connect", connect, methods=["GET"]),
         Route("/a2ui/push/config", a2ui_push_config),
         owner_guard.route("/a2ui/push/installations", a2ui_push_installations, methods=["GET"]),
         Route("/a2ui/push/test", a2ui_push_test, methods=["POST"]),

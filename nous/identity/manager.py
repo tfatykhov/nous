@@ -332,7 +332,7 @@ class IdentityManager:
                 await _reset(s)
                 await s.commit()
 
-    async def claim_initiation(self, session: AsyncSession) -> bool:
+    async def claim_initiation(self, session: AsyncSession | None) -> bool:
         """Atomically claim initiation ownership.
 
         Review fix P2-1: Prevents race condition when two concurrent
@@ -341,6 +341,11 @@ class IdentityManager:
 
         Returns True if this caller won the claim, False if someone else did.
         """
+        if session is None:
+            async with self.db.session() as own:
+                claimed = await self.claim_initiation(own)
+                await own.commit()
+                return claimed
         result = await session.execute(
             update(Agent)
             .where(Agent.id == self.agent_id, Agent.is_initiated == False)  # noqa: E712

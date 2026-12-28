@@ -111,6 +111,10 @@ class CommitmentWatcher:
         self._release_unlogged: dict[SendResult, int] = {}
 
     @property
+    def updates_available(self) -> bool:
+        return self._with_updates and self._settings.companion_chat_enabled is True
+
+    @property
     def interval_seconds(self) -> int:
         return self._settings.promise_watcher_interval_seconds
 
@@ -232,7 +236,7 @@ class CommitmentWatcher:
         # Chat is live. Without Telegram a later switch can start or pause checks without a restart.
         if (
             self._with_updates
-            and not self._settings.companion_chat_enabled
+            and not self.updates_available
             and not (self._settings.telegram_bot_token and self._settings.telegram_chat_id)
         ):
             return

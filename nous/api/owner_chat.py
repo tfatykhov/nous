@@ -56,6 +56,7 @@ from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.next_steps import STEP_MAX_CHARS
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
+from nous.brain.continuation import APP_CHANNEL
 from nous.heart.owner_updates import FILES_KEY, file_keys, plain
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
@@ -218,8 +219,8 @@ class OwnerChat:
         return value if value.isdigit() else None
 
     @property
-    def _channel(self) -> str | None:
-        return f"telegram:{self._owner_id}" if self._owner_id else None
+    def _channel(self) -> str:
+        return f"telegram:{self._owner_id}" if self._owner_id else APP_CHANNEL
 
     async def admit(
         self, request: Request, body: dict[str, Any], message: str, attachments: list[Attachment] | None = None
@@ -229,7 +230,7 @@ class OwnerChat:
         channel = derive_channel(body, self._settings.telegram_chat_id)
         if not self.enabled:
             return Entry(session_id, channel, None)
-        ours = self._channel is not None and channel == self._channel
+        ours = channel == self._channel
         if not await self._guard.grants(request, OWNER):
             if ours and not self._no_secret_logged:
                 self._no_secret_logged = True
@@ -536,8 +537,8 @@ class OwnerChat:
                 **({"suggested_step": True} if turn.suggested else {}),
                 extra_tools=self._tools(turn),
                 chat_delivery=self.delivery(turn),
-                user_id=self._owner_id,
-                **({"channel": self._channel} if self._channel else {}),
+                user_id=self._owner_id or "owner",
+                channel=self._channel,
             )
             async for _event in self.follow(turn, stream):
                 pass

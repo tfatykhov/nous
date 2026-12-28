@@ -52,6 +52,15 @@ def test_policy_is_separate_from_member_mode(monkeypatch, caplog):
         Settings(_env_file=None, member_mode=True, owner_route_secret_sha256="a" * 64)
 
 
+def test_allowlisted_chat_tools_only_exist_on_turns_that_supply_them():
+    dispatcher = ToolDispatcher(allowlist=frozenset({"ask_with_card", "show_chart"}))
+    dispatcher.validate_allowlist()
+    assert not dispatcher.is_registered("show_chart")
+    extras = {name: ({"name": name}, object()) for name in ("show_chart", "show_web_media", "bash")}
+    extras["ask_with_card"] = ({"name": "bash"}, object())
+    assert set(dispatcher.filter_extras(extras)) == {"show_chart"}
+
+
 async def test_private_text_only():
     sender = uuid4().int % (2**48) + 1
     proof = secrets.token_hex(32)

@@ -539,3 +539,29 @@ async def test_only_an_explicit_choice_sets_the_next_three_owner_messages_in_one
     await w.settled()
     assert "about" not in calls[-1].kwargs
     assert w.sessions()[-1] != w.sessions()[-2]
+
+
+async def test_without_telegram_reports_reminders_and_questions_have_one_alert_each(feed, monkeypatch):
+    w = feed
+    w.settings.telegram_chat_id = None
+    w.updates.push = AsyncMock()
+    channel = continuation.owner_channel(w.settings, None)
+    assert channel == "owner-chat:"
+    await report(w, channel=channel)
+    assert await w.publisher.push_due() == 1
+    reminder = task()
+    reminder.metadata_ = {"schedule_id": "garden", "schedule_name": "Garden check"}
+    await w.pool._notify_telegram(reminder, result="Check the garden")
+    await w.pool._notify_telegram(reminder, result="Check the garden")
+    assert len(await rows(w)) == 2
+    assert w.updates.push.notify_update.await_count == 2
+
+    card = AsyncMock(return_value={"type": "surface", "surface_id": "ask-1"})
+    monkeypatch.setattr(w.publisher, "_push_card", card)
+    await report(w, kind="QUESTION", channel=channel)
+    assert await w.publisher.push_due() == 1
+    assert await w.publisher.push_due() == 0
+    assert [item.source for item in await rows(w)][-1] == "Question"
+    card.assert_awaited_once()
+    assert w.updates.push.notify_update.await_count == 2
+    w.http.post.assert_not_called()

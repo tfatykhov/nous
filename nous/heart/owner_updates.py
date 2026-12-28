@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import delete, event, func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from nous.brain.continuation import APP_CHANNEL
 from nous.storage.models import ChatMessage, Intention, OwnerUpdate
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ class OwnerUpdates:
 
     async def record(
         self, key: str, source: str, title: str, body: str, *, kind: str = "report", session_id: str | None = None,
-        distinguish_existing: bool = False,
+        distinguish_existing: bool = False, notify: bool = True,
     ) -> bool | None:
         """True for durable storage. With distinguish_existing, return None for a row already present."""
         if not self.settings.companion_chat_enabled:
@@ -158,7 +159,10 @@ class OwnerUpdates:
             logger.warning("Could not save an owner update (%s)", type(exc).__name__)
             return False
         if update_id is not None:
-            self._committed(update_id, from_chat)
+            if notify:
+                self._committed(update_id, from_chat)
+            elif self.chat:
+                self.chat.updates_changed()  # the card already owns the alert
         elif distinguish_existing:
             return None  # already durable, do not repeat a notification
         return True
@@ -168,9 +172,9 @@ class OwnerUpdates:
         if not self.settings.companion_chat_enabled or agent_id != self.settings.agent_id:
             return
         chat = goal_chat
-        if not chat and channel and channel.startswith("owner-chat:"):
-            chat = channel.removeprefix("owner-chat:")
-        if not chat and channel != f"telegram:{str(self.settings.telegram_chat_id or '').strip()}":
+        if not chat and channel and channel.startswith(APP_CHANNEL):
+            chat = channel.removeprefix(APP_CHANNEL) or None
+        elif not chat and channel != f"telegram:{str(self.settings.telegram_chat_id or '').strip()}":
             return
         try:
             async with s.begin_nested():

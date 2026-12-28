@@ -254,6 +254,17 @@ def blocked_on(gate: asyncio.Event, *, swallow_cancel: bool = False):
 # ---- session -----------------------------------------------------------------------------------------------------
 
 
+async def test_app_only_has_an_owner_channel_that_other_chat_requests_cannot_claim(env):
+    env.settings.telegram_chat_id = None
+    await env.chat.send("one", None)
+    await settled(env)
+    session, _, args = env.runner.calls[0]
+    assert args["channel"] == "owner-chat:" and args["user_id"] == "owner"
+    for channel in (args["channel"], f"owner-chat:{session}"):
+        other = await env.chat.admit(request(None), {"channel": channel, "session_id": session}, "guest")
+        assert other.channel is None and other.session_id != session
+
+
 async def test_second_message_joins_the_first_ones_session(env):
     await env.chat.send("one", None)
     await settled(env)

@@ -678,6 +678,7 @@ class PushService:
     ) -> tuple[bool, str, bool]:
         """One FCM v1 send: `(accepted, detail, may_retry)`. Accepted means ACCEPTED BY FCM, not delivered."""
         assert self._client_config is not None  # `configured` was checked by the caller
+        data = {**data, "installation": installation_id}
         message = {
             "message": {
                 "token": fcm_token,

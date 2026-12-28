@@ -543,6 +543,19 @@ async def test_deregister_an_unknown_installation_is_404(push_service) -> None:
 
 
 @pytest.mark.postgres_only
+@pytest.mark.parametrize("kind", ["surface", "dismiss", "test", "update", "reply"])
+async def test_every_fcm_envelope_targets_its_own_installation(push_service, kind):
+    shared = {"type": kind}
+    for installation in ("first", "second"):
+        await push_service._send_one("fake", installation, "same-phone", shared, 30, True)
+    assert push_service.fake.data_payloads == [
+        {"type": kind, "installation": "first"},
+        {"type": kind, "installation": "second"},
+    ]
+    assert shared == {"type": kind}
+
+
+@pytest.mark.postgres_only
 async def test_notify_surface_sends_data_only_to_every_recipient(push_service) -> None:
     """Data-only is what lets the app cancel the notification later."""
     await _register(push_service, "phone-a")
@@ -554,6 +567,7 @@ async def test_notify_surface_sends_data_only_to_every_recipient(push_service) -
 
     fake = push_service.fake
     assert len(fake.sends) == 2
+    assert {d["installation"] for d in fake.data_payloads} == {"phone-a", "phone-b"}
     message = fake.sends[0]["body"]["message"]
     assert "notification" not in message, "a notification-type message can never be cancelled"
     assert message["data"]["type"] == "surface"

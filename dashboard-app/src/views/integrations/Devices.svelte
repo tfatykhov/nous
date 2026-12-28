@@ -1,4 +1,5 @@
 <script lang="ts">
+  import qrcode from 'qrcode-generator';
   import { tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Button } from '../../lib/ui/button';
@@ -35,13 +36,39 @@
     return store.refresh();
   }
 
-  type Shown = { code: string; deadline: number; made: number; replaced: boolean };
+  function phoneOrigin(base: string) {
+    try {
+      const address = new URL(base);
+      if (address.protocol !== 'https:' || address.username || address.password ||
+          address.pathname !== '/' || address.search || address.hash) return null;
+      return address.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  function handoff(origin: string | null, code: string, person: string) {
+    if (!origin) return null;
+    try {
+      const link = origin + '/connect#c=' + encodeURIComponent(code) + '&n=' + encodeURIComponent(person);
+      const qr = qrcode(0, 'M');
+      qr.addData(link);
+      qr.make();
+      return { link, image: qr.createDataURL(5) };
+    } catch {
+      return null; // Even if QR generation fails the manual code stays usable.
+    }
+  }
+
+  type Shown = { handoff: ReturnType<typeof handoff>; code: string; deadline: number; made: number; replaced: boolean };
   /** `id`: the device whose row says it (its chat switch); none: the end of the section. */
   type Note = { text: string; ok: boolean; id?: string };
   let shown = $state<Shown | null>(null);
   /** How the code on screen ended: said in its place until Done, a new try, or two minutes, whichever is first. */
   let ended = $state<CodeEnd | null>(null);
   let name = $state('');
+  let person = $state('');
+  let phoneAddress = $state('');
   /** The change in flight: 'pair', or the id of the device being revoked. */
   let busy = $state<string | null>(null);
   let pairError = $state<string | null>(null);
@@ -131,16 +158,26 @@
   async function pair(e: SubmitEvent) {
     e.preventDefault();
     if (busy) return;
+    const address = phoneOrigin(phoneAddress.trim());
+    if (phoneAddress.trim() && !address) {
+      pairError = 'Enter an HTTPS address without a path, username, query or fragment.';
+      byId('dev-address')?.focus();
+      return;
+    }
     busy = 'pair';
     pairError = null;
     note = null;
     ended = null; // what became of the last code is read: a new try speaks for itself
     const had = shown !== null;
     try {
-      const opened = await openPairing(name.trim());
+      const opened = await openPairing(name.trim(), person.trim());
       made += 1;
       clock = Date.now();
-      shown = { code: opened.code, deadline: clock + opened.expires_in * 1000, made, replaced: had };
+      shown = {
+        code: opened.code, deadline: clock + opened.expires_in * 1000, made, replaced: had,
+        handoff: handoff(address, opened.code, opened.person || ''),
+      };
+      person = '';
       name = '';
     } catch (err) {
       pairError = problemText(err, 'pair');
@@ -272,7 +309,19 @@
     <h3>Pair a device</h3>
     <form onsubmit={pair}>
       <div class="field">
-        <label for="dev-name">Name (optional)</label>
+        <label for="dev-address">Address for phones</label>
+        <input id="dev-address" type="url" bind:value={phoneAddress} maxlength="300" autocomplete="off" spellcheck="false"
+          placeholder="https://…ts.net" aria-describedby="dev-address-hint" disabled={busy !== null} />
+        <p id="dev-address-hint" class="hint">Use the HTTPS address the phone reaches. Leave blank for a manual code.</p>
+      </div>
+      <div class="field">
+        <label for="dev-person">Person (optional)</label>
+        <input id="dev-person" bind:value={person} maxlength={NAME_MAX} autocomplete="off" spellcheck="false"
+          aria-describedby="dev-person-hint" disabled={busy !== null} />
+        <p id="dev-person-hint" class="hint">The name shown in the app for this connection.</p>
+      </div>
+      <div class="field">
+        <label for="dev-name">Device name (optional)</label>
         <input id="dev-name" bind:value={name} maxlength={NAME_MAX} autocomplete="off" spellcheck="false"
           aria-describedby="dev-name-hint" disabled={busy !== null} />
         <p id="dev-name-hint" class="hint">{NAME_HINT}</p>
@@ -286,9 +335,13 @@
     </form>
     {#if shown}
       <div class="code-box" role="group" aria-label="Pairing code">
+        {#if shown.handoff}
+          <img class="pair-qr" src={shown.handoff.image} alt="Scan to pair this phone" />
+          <a class="pair-link" href={shown.handoff.link} rel="noreferrer">Open pairing link</a>
+        {/if}
         <p class="code" id="dev-code" tabindex="-1">{shown.code}</p>
         <p class="valid">{validForText(shown.deadline - clock)}</p>
-        <p class="hint">{CODE_HELP}</p>
+        <p class="hint">{shown.handoff ? CODE_HELP : 'Type this code in the app. It works once.'}</p>
         {#if shown.replaced}<p class="hint">{REPLACED_TEXT}</p>{/if}
         {#if tries}<p class="line tone-warn">{tries}</p>{/if}
         <div class="actions">
@@ -411,7 +464,12 @@
   .field .hint { margin: 0; }
   .actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
   /* The code, large enough to read across a desk and type on a phone. */
-  .code-box { margin-top: 0.75rem; padding: 0.875rem 1rem; border-radius: var(--card-radius-sm); background: var(--wash);
+  .pair-link { text-decoration: underline; text-underline-offset: 0.2em; }
+  .pair-qr { float: right; width: min(12rem, 42%); margin-left: 1rem; image-rendering: pixelated; }
+  @media (max-width: 36rem) {
+    .pair-qr { float: none; width: min(100%, 14rem); margin: 0 0 0.75rem; }
+  }
+  .code-box { display: flow-root; margin-top: 0.75rem; padding: 0.875rem 1rem; border-radius: var(--card-radius-sm); background: var(--wash);
     max-width: 30rem; }
   .code { font-family: var(--font-mono); font-size: 2rem; font-weight: 600; letter-spacing: 0.08em; line-height: 1.2;
     margin: 0; color: var(--text); user-select: all; overflow-wrap: anywhere; }

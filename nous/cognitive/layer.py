@@ -732,7 +732,10 @@ class CognitiveLayer:
 
         # 008: Check initiation state before frame selection
         _is_initiation = False
-        if self._identity_manager is not None:
+        # The first chat cannot finish setup if the server deliberately omitted its identity tools.
+        allowed = self._settings.tool_allowlist
+        can_initiate = not allowed or {"store_identity", "complete_initiation"} <= allowed
+        if self._identity_manager is not None and can_initiate and (interactive or session is not None):
             try:
                 _is_initiated = await self._identity_manager.is_initiated(session=session)
                 if not _is_initiated:

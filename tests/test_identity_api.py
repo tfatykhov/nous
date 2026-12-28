@@ -186,3 +186,25 @@ class TestResetIdentity:
         assert await identity_manager.is_initiated() is False
         sections = await identity_manager.get_current()
         assert sections == {}
+
+
+@pytest.mark.postgres_only
+async def test_first_turn_without_borrowed_session_claims_identity_only_once(db):
+    from uuid import uuid4
+
+    from sqlalchemy import delete, insert
+
+    from nous.storage.models import Agent
+
+    agent = str(uuid4())
+    async with db.session() as s:
+        await s.execute(insert(Agent).values(id=agent, name="Test", is_initiated=False))
+        await s.commit()
+    try:
+        manager = IdentityManager(db, agent)
+        assert await manager.claim_initiation(None)
+        assert not await manager.claim_initiation(None)
+    finally:
+        async with db.session() as s:
+            await s.execute(delete(Agent).where(Agent.id == agent))
+            await s.commit()

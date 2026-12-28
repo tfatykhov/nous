@@ -272,6 +272,7 @@ READS: set[str] = {
     "/subtasks/{id}",
     "/schedules",
     "/health",
+    "/connect",
     "/a2ui/push/config",
     "/a2ui/catalog/{name}",
     "/events/stats",

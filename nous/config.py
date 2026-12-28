@@ -5012,7 +5012,7 @@ class Settings(BaseSettings):
     companion_chat_enabled: bool = Field(
         False,
         description=(
-            "A chat in the companion app that is one conversation with your private Telegram chat. "
+            "Chat and Updates in the app. If you use a private Telegram chat, both share one conversation. "
             "Messages older than a year are deleted every day, also while it is off."
         ),
     )

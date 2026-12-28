@@ -41,6 +41,51 @@ docker compose exec nous python -m nous.owner_login reset
 
 If first setup stops after writing the owner files but before the database records the claim, Nous treats that installation as externally managed and closes enrollment. For a fresh installation with no data to keep, stop Compose, remove only that project's `pgdata` and `nous-owner` volumes, then start Compose again.
 
+#### Use the Android app without Telegram
+
+Give each person a fresh VM with its own Compose project, database, owner volume and workspace. Repeat browser setup there. Leave both Telegram tokens and the Telegram chat ID unset. Keep PostgreSQL private. For Tailscale HTTPS forwarding to the local port, add these settings to `.env` before startup. Supply your own database password before the first start. Connect the VM and phone to the same tailnet and restrict access to the intended devices. Keep both addresses private.
+
+```dotenv
+DB_PORT=127.0.0.1:5432
+NOUS_PORT=127.0.0.1:8000
+NOUS_COMPANION_CHAT_ENABLED=true
+NOUS_COMPANION_PROOF_REQUIRED=true
+```
+
+Use the private dashboard through a trusted tunnel or a private HTTPS address. For later environment changes run `docker compose up -d nous`. If you manage chat in dashboard settings, check the saved chat switch there too. Stored settings take precedence. To omit the idle bot container from a new install run `docker compose up -d postgres nous nous-scorer`.
+
+1. In **Integrations → Devices**, enter the exact Tailscale HTTPS origin in **Address for phones**, including any nonstandard port. It can differ from the dashboard address. Optionally enter the person label for the app and a separate device name. Choose **Show a code**. Scan the QR code or open the pairing link on the phone. Keep it private. Anyone with the unused code can pair for five minutes. Leaving the address blank gives a manual code only. The page never guesses the address from the dashboard or contacts an external QR service.
+2. Press **Open in the Nous app** and confirm, or type the address and code. Back on Devices, enable **Chat with Nous** for that phone. Check the global **Chat in the companion app** setting if chat stays off. Revoke a lost phone here.
+3. Send a message, attach a text file, start a new chat and search for the first message. Read aloud can use the device voice. Set a reminder and look in **Updates**. For notifications while the app is closed, mount the Firebase files read-only as shown in Compose, configure [push](reference/environment-variables.md) and allow Android notifications. All servers used by the same Android app need the same Firebase project. Keep a separate service credential on each VM. Without push, open the app to check Updates and cards.
+4. For optional background questions and approvals, enable the result inbox, intentions, continuation and intention cards together (`NOUS_RESULT_INBOX_ENABLED`, `NOUS_INTENTIONS_ENABLED`, `NOUS_CONTINUATION_ENABLED`, `NOUS_INTENTION_CARDS_ENABLED`). Keep the companion enabled. Tap the card to answer. A question in an ordinary chat can also use a small inline form.
+
+**Optional tool limit**
+
+The Tools settings cover background permissions. To limit interactive chat as well, set a server-wide list and recreate Nous. The example keeps chat presentation, memory, web, reminders, sending chat files, cards and micro apps. Search needs a configured search provider. Leave goals, mail and computer use disabled. This limits tool registration. It does not disable dashboard routes or turn an owner into a restricted user.
+
+```dotenv
+NOUS_TOOL_ALLOWLIST=learn_fact,recall_deep,web_search,web_fetch,schedule_task,list_tasks,cancel_task,send_file,show_chart,show_web_media,ask_with_card,push_surface,compose_surface
+```
+
+**Back up each VM**
+
+Keep a matched, encrypted backup outside the VM. On a fresh browser installation using the default database role, run these commands from the project directory. Set `BACKUP` to a new directory on a private encrypted mount. For a [hardened database](reference/database-roles.md) use `nous_admin` for the dump and save the role configuration too.
+
+```bash
+set -e
+umask 077
+mkdir -m 700 "${BACKUP:?Set a new backup directory}"
+docker compose stop nous nous-scorer telegram
+docker compose exec -T postgres pg_dump -U nous -d nous -Fc > "$BACKUP/nous.dump"
+docker compose run --rm -T --no-deps --entrypoint tar nous \
+  -C / -cf - var/lib/nous/owner var/lib/nous/chat-files tmp/nous-workspace > "$BACKUP/files.tar"
+docker compose exec -T postgres pg_restore --list < "$BACKUP/nous.dump" > /dev/null
+tar -tf "$BACKUP/files.tar" > /dev/null
+docker compose up -d postgres nous nous-scorer
+```
+
+Save the deployment version, private environment file, overrides and mounted credentials with the encrypted backup. The owner volume contains the key for stored credentials. Test restoration on an isolated VM with outbound access disabled. Restore the dump into an empty database and extract the archive into the same mounted paths with ownership and modes preserved before starting Nous. Verify login, chat history, file downloads and linked devices. Revoke devices that should no longer have access. Never run both copies with the same credentials.
+
 For Telegram on a browser installation, add `NOUS_OWNER_ROUTE_SECRET` to the bot and its matching `NOUS_OWNER_ROUTE_SECRET_SHA256` to Nous only after **Finish setup**. Providing the owner digest before then permanently marks the installation as externally managed.
 
 An upgrade, a used database or an installation with existing owner or provider credentials keeps its normal startup and access rules. Deleting a key or a variable does not reopen setup. The browser session grants owner access to the dashboard only on a browser-managed installation. It grants no MCP access.
@@ -105,7 +150,7 @@ This launches four containers:
 | `nous-scorer` | Built from `Dockerfile` | — | Deterministic task scorer (runs every 15 minutes; reads agent records and writes only its own `scoring` tables) |
 | `nous-telegram` | Built from `Dockerfile` | — | Telegram bot (chat interface) |
 
-> The `telegram` service is optional. If `TELEGRAM_BOT_TOKEN` is not set, the container starts but the bot exits immediately. To skip it entirely, run `docker compose up -d nous postgres`. That command also skips `nous-scorer`, so task scores are not recorded until you start it.
+> The `telegram` service is optional. If `TELEGRAM_BOT_TOKEN` is not set, the container sleeps without starting the bot. To skip it entirely, run `docker compose up -d nous postgres`. That command also skips `nous-scorer`, so task scores are not recorded until you start it.
 
 PostgreSQL initializes automatically with:
 - `sql/init.sql` — Creates 3 schemas, 23 tables, 79 indexes, pgvector + pg_trgm extensions

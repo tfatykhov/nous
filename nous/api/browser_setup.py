@@ -353,7 +353,10 @@ class BrowserSetup:
                 return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
             except HTTPException as exc:
                 return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
-        # Pin the two public GETs here. A client route change must not
+        # The pairing handoff and public Firebase client configuration carry no owner data.
+        if self.real and read and path in ("/connect", "/a2ui/push/config"):
+            return await self.real(scope, receive, send)
+        # Pin the two public OAuth GETs here. A client route change must not
         # implicitly grant another path an exception to browser sign-in.
         if (
             self.real
