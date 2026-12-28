@@ -223,7 +223,7 @@ Step 4 — Temporal-update test. Could time passing reconcile the two facts (a m
 
 Examples to disambiguate:
 - "Meeting room is Room 204" vs "Meeting room is Room 310" → SUPERSEDE_A (room reassigned; B is the later-stated, current booking).
-- "Tim's flight is at 3pm" vs "Tim's flight is at 5pm" → SUPERSEDE_A (schedule moved; A was correct earlier).
+- "Alex's flight is at 3pm" vs "Alex's flight is at 5pm" → SUPERSEDE_A (schedule moved; A was correct earlier).
 - "API returns 200" vs "API returns 500" → SUPERSEDE_A (status changes; both true at different times).
 - "X uses Postgres" + "X uses Redis for cache" → KEEP_BOTH (different layers, both valid).
 - "Project is 50% done" + "Project finished on schedule" → MERGE (combine into a single fact spanning the timeline).
@@ -352,7 +352,7 @@ Apply this decision tree IN ORDER:
 
 Step 1 — Coherence test. Are all facts about the SAME entity/topic?
 - Same entity (just different aspects, time points, or detail levels) → continue to Step 2.
-- Different entities sharing only a string match (e.g., two people named "Tim") → set should_merge=false with refuse_reason explaining the entity collision.
+- Different entities sharing only a string match (e.g., two people named "Alex") → set should_merge=false with refuse_reason explaining the entity collision.
 
 Step 2 — Merge feasibility test. Can the facts be summarized in 1-3 sentences that preserves what MATTERS about this topic?
 - Yes → set should_merge=true and write merged_content. Loss of specific dates, exact numbers, or fine-grained detail is ACCEPTABLE — source facts remain accessible via the supersede chain.
@@ -383,10 +383,10 @@ GOOD REFUSE — different entities:
 
 GOOD REFUSE — irreconcilable contradiction:
   Inputs:
-    - "Tim's flight is at 3pm"
-    - "Tim's flight is at 5pm"
-    - "Tim's flight was cancelled"
-  → should_merge=false, refuse_reason: "Three contradictory states of Tim's flight; merging would erase the cancellation which is the load-bearing latest state."
+    - "Alex's flight is at 3pm"
+    - "Alex's flight is at 5pm"
+    - "Alex's flight was cancelled"
+  → should_merge=false, refuse_reason: "Three contradictory states of Alex's flight; merging would erase the cancellation which is the load-bearing latest state."
 
 Default lean: if you can produce ANY coherent merged_content even with detail loss, prefer should_merge=true over refuse. The supersede chain preserves the source facts — they remain reachable via `superseded_by` links if the merged version turns out wrong, so an over-eager merge is recoverable. A refused-but-mergeable cluster, by contrast, sits as bloat in memory forever.
 

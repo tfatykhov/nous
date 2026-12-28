@@ -5,6 +5,7 @@ x-member: &member
   init: true
   restart: unless-stopped
   stop_grace_period: 60s
+  mem_limit: 2g  # a runaway here must not take the memory of the owner's instance
 
 x-member-settings: &member-settings
   NOUS_MEMBER_MODE: "true"

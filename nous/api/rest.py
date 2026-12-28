@@ -145,7 +145,7 @@ def create_app(
     # mounted only then.
     devices = DeviceStore(database, settings.agent_id)
     owner_guard = OwnerGuard(settings, devices=devices if settings.a2ui_enabled else None)
-    if not owner_guard.configured and not settings.member_mode:
+    if not owner_guard.configured and settings.member_mode is not True:
         logger.warning(
             "Neither NOUS_OWNER_ROUTE_SECRET_SHA256 nor NOUS_MCP_CLIENT_UI_SECRET_SHA256 is set to a SHA-256 digest, "
             "so the owner routes refuse every call"
@@ -153,7 +153,7 @@ def create_app(
     # The chat routes and the MCP server require the owner's or the proxy's secret under NOUS_OWNER_ENTRY_MODE
     # (nous/api/entry_gate.py). main.py wraps the /mcp mount with the same gate, from app.state.
     entry_gate = EntryGate(settings, owner_guard)
-    if not settings.member_mode:
+    if settings.member_mode is not True:
         entry_gate.startup_report()
     # The card reads and the push registration need the owner, the login proxy or a paired phone.
     companion = CompanionProof(settings, owner_guard)
@@ -4432,7 +4432,7 @@ def create_app(
             return JSONResponse({"error": "unknown catalog"}, status_code=404)
         return JSONResponse(catalog)
 
-    if settings.member_mode:
+    if settings.member_mode is True:
         from nous.api.commitment_routes import owner_secret_matches
         from nous.api.owner_guard import secret_digest
 

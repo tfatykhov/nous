@@ -121,6 +121,30 @@ def request_checks_on(settings: object) -> bool:
     return getattr(settings, "request_checks_mode", "off") == "on"
 
 
+# What a member's instance (NOUS_MEMBER_MODE) runs with. Scheduled workers and the making of memories stay on.
+MEMBER_POLICY: dict[str, Any] = {
+    "owner_entry_mode": "off",  # the member's chat has its own proof
+    "settings_overrides_ignored": True,
+    "episode_summary_enabled": True,
+    "fact_extraction_enabled": True,
+    "outside_judge_mode": "off",
+    "outside_judge_second": "",
+    "entity_profile_use": "off",
+    **dict.fromkeys(
+        (
+            "mcp_enabled", "programmatic_tools_enabled", "heartbeat_enabled", "goals_enabled", "dag_enabled",
+            "continuation_enabled", "intentions_enabled", "result_inbox_enabled", "result_memory_enabled",
+            "schedule_guards_enabled", "schedule_continuation_enabled", "job_lessons_enabled", "job_fixes_enabled",
+            "autonomy_settings_enabled", "a2ui_enabled", "companion_chat_enabled", "attachments_enabled",
+            "browser_task_enabled", "email_tool_enabled", "critic_enabled", "outside_judge_settings_enabled",
+            "outside_judge_reports_enabled", "profile_card_enabled", "profile_card_writer_enabled",
+            "entity_profile_writer_enabled", "procedure_learning_enabled", "tool_notes_enabled",
+        ),
+        False,
+    ),
+}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NOUS_",
@@ -5353,6 +5377,15 @@ class Settings(BaseSettings):
         ),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _member_policy(cls, data: Any) -> Any:
+        """Start values of a member's instance, whatever its environment says. Stored overrides are ignored there, so
+        nothing changes them later."""
+        if isinstance(data, dict) and str(data.get("member_mode", "")).strip().lower() in ("true", "t", "1", "yes", "y", "on"):
+            data = {**data, **MEMBER_POLICY}
+        return data
+
     @model_validator(mode="after")
     def _member_settings(self) -> "Settings":
         if not self.member_mode:
@@ -5361,23 +5394,6 @@ class Settings(BaseSettings):
             raise ValueError("NOUS_MEMBER_MODE needs a nonempty NOUS_TOOL_ALLOWLIST")
         if self.owner_route_secret_sha256 or self.mcp_client_ui_secret_sha256 or os.getenv("NOUS_OWNER_ROUTE_SECRET"):
             raise ValueError("Member mode cannot use an owner or proxy secret")
-        # Deployment policy. Keep scheduled workers and memory formation.
-        self.owner_entry_mode = "off"  # Member chat has its own proof. No owner entry notices.
-        self.settings_overrides_ignored = True
-        self.episode_summary_enabled = self.fact_extraction_enabled = True
-        self.mcp_enabled = self.programmatic_tools_enabled = self.heartbeat_enabled = False
-        self.goals_enabled = self.dag_enabled = self.continuation_enabled = self.intentions_enabled = False
-        self.result_inbox_enabled = self.result_memory_enabled = False
-        self.schedule_guards_enabled = self.schedule_continuation_enabled = False
-        self.job_lessons_enabled = self.job_fixes_enabled = self.autonomy_settings_enabled = False
-        self.a2ui_enabled = self.companion_chat_enabled = self.attachments_enabled = False
-        self.browser_task_enabled = self.email_tool_enabled = self.critic_enabled = False
-        self.outside_judge_mode = "off"
-        self.outside_judge_second = ""
-        self.outside_judge_settings_enabled = self.outside_judge_reports_enabled = False
-        self.profile_card_enabled = self.profile_card_writer_enabled = self.entity_profile_writer_enabled = False
-        self.entity_profile_use = "off"
-        self.procedure_learning_enabled = self.tool_notes_enabled = False
         return self
 
     @model_validator(mode="after")

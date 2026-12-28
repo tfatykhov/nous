@@ -12,7 +12,7 @@ import pytest
 from test_entry_gate_routes import _rest_app, _send
 
 from nous.api.tools import ToolDispatcher
-from nous.config import Settings
+from nous.config import MEMBER_POLICY, Settings
 from nous.heart.schedules import ScheduleManager
 from nous.storage.models import Agent
 from nous.telegram_bot import NousTelegramBot
@@ -155,3 +155,20 @@ async def test_schedule_limits_under_lock(db):
         await schedules.restore_row(hourly.id, before, on_current=AsyncMock())
     with pytest.raises(ValueError, match="one hour"):
         await schedules.restore_row(hourly.id, {**before, "cron_expr": "* * * * *"}, on_current=AsyncMock())
+
+
+def test_member_policy_wins_over_the_environment(monkeypatch):
+    fields = set(Settings.model_fields)
+    assert set(MEMBER_POLICY) <= fields
+    assert not [name for name in MEMBER_POLICY if Settings.model_fields[name].validation_alias]
+    for name in ("GOALS_ENABLED", "COMPANION_CHAT_ENABLED", "HEARTBEAT_ENABLED", "MCP_ENABLED"):
+        monkeypatch.setenv(f"NOUS_{name}", "true")
+    monkeypatch.setenv("NOUS_EPISODE_SUMMARY_ENABLED", "false")
+    monkeypatch.setenv("NOUS_TOOL_ALLOWLIST", "learn_fact")
+    for value in ("true", "T", "1", "yes", "Y", "on"):  # every spelling that switches the mode on
+        monkeypatch.setenv("NOUS_MEMBER_MODE", value)
+        settings = Settings(_env_file=None)
+        assert settings.member_mode
+        assert {name: getattr(settings, name) for name in MEMBER_POLICY} == MEMBER_POLICY
+    monkeypatch.setenv("NOUS_MEMBER_MODE", "false")
+    assert Settings(_env_file=None).companion_chat_enabled
