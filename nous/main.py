@@ -1739,7 +1739,7 @@ async def create_components(settings: Settings) -> dict:
 
     # F078.1: Register guarded send_email tool (gated on SMTP login user).
     # Additive — the agent-authored bash+smtplib path stays available (BC).
-    if settings.email_user and not settings.member_mode:
+    if settings.email_user:
         from nous.api.email_tools import register_email_tools
         from nous.api.read_email import register_read_email
 

@@ -125,6 +125,7 @@ def request_checks_on(settings: object) -> bool:
 MEMBER_POLICY: dict[str, Any] = {
     "owner_entry_mode": "off",  # the member's chat has its own proof
     "settings_overrides_ignored": True,
+    "email_user": "",
     "episode_summary_enabled": True,
     "fact_extraction_enabled": True,
     "outside_judge_mode": "off",
@@ -5377,14 +5378,14 @@ class Settings(BaseSettings):
         ),
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _member_policy(cls, data: Any) -> Any:
-        """Start values of a member's instance, whatever its environment says. Stored overrides are ignored there, so
-        nothing changes them later."""
-        if isinstance(data, dict) and str(data.get("member_mode", "")).strip().lower() in ("true", "t", "1", "yes", "y", "on"):
-            data = {**data, **MEMBER_POLICY}
-        return data
+    @model_validator(mode="after")
+    def _member_policy(self) -> "Settings":
+        """First of the model validators, so the others already see these values. A member's instance ignores stored
+        overrides, so nothing changes them later."""
+        if self.member_mode:
+            for name, value in MEMBER_POLICY.items():
+                setattr(self, name, value)
+        return self
 
     @model_validator(mode="after")
     def _member_settings(self) -> "Settings":

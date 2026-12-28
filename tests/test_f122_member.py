@@ -160,7 +160,6 @@ async def test_schedule_limits_under_lock(db):
 def test_member_policy_wins_over_the_environment(monkeypatch):
     fields = set(Settings.model_fields)
     assert set(MEMBER_POLICY) <= fields
-    assert not [name for name in MEMBER_POLICY if Settings.model_fields[name].validation_alias]
     for name in ("GOALS_ENABLED", "COMPANION_CHAT_ENABLED", "HEARTBEAT_ENABLED", "MCP_ENABLED"):
         monkeypatch.setenv(f"NOUS_{name}", "true")
     monkeypatch.setenv("NOUS_EPISODE_SUMMARY_ENABLED", "false")

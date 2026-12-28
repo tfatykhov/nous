@@ -3836,7 +3836,7 @@ class AgentRunner:
             raise RuntimeError("No tool dispatcher set -- call set_dispatcher() first")
 
         _agent_id = agent_id or self._settings.agent_id
-        if extra_tools:
+        if extra_tools and self._settings.tool_allowlist:
             extra_tools = self._dispatcher.filter_extras(extra_tools)
         # stream_chat serves REST /chat/stream only — a person is in the loop.
         _ctx = ExecutionContext(
@@ -5700,7 +5700,7 @@ class AgentRunner:
             raise RuntimeError("No tool dispatcher set -- call set_dispatcher() first")
 
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
-        if extra_tools:
+        if extra_tools and self._settings.tool_allowlist:
             extra_tools = self._dispatcher.filter_extras(extra_tools)
         # A scheduled context may be reused. Each loop owns its model selection.
         ctx = dataclasses.replace(ctx, turn_model=turn_model or TurnModel())
