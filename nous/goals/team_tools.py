@@ -689,6 +689,7 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _PRIVATE_WORDS = frozenset(
     "apikey key keys mnemonic pass passphrase password private salt secret seed signer token value wallet".split()
 )
+_HASH = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _SUM_NAME = re.compile(r" [ *](\S+)[ \t]*(?:\r?\n|$)")  # after the hash in a line of sha256sum: the file's name
 
 
@@ -710,10 +711,18 @@ def _is_path(value: str) -> bool:
 
 def _is_file_hash(match: re.Match[str], text: str) -> bool:
     """Accept contextual SHA-256 values, never a bare value or one following a credential label."""
-    before = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
-    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", before)  # signingKey is two words
+    # Bounded, so a long line of hashes costs no more for each. What stands before an earlier hash decided that one.
+    line = text[max(0, match.start() - 400) : match.start()].rpartition("\n")[2]
+    *earlier, before = _HASH.split(line)
+    words = re.findall(r"[A-Za-z]+", before)
     if words:
-        return not any(word.lower() in _PRIVATE_WORDS or _label_of(word) for word in words)
+        parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", before)  # signingKey and APIKey are two words
+        return not any(
+            word.lower() in _PRIVATE_WORDS or _label_of(word) or word.lower().endswith(("key", "secret", "token"))
+            for word in words + parts
+        )
+    if earlier:
+        return True
     name = _SUM_NAME.match(text, match.end())
     return not before.strip(" \t>*`-") and name is not None and not _label_of(name[1])
 

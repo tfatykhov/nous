@@ -153,6 +153,11 @@ def test_a_files_hash_passes(text):
         f'"privateKey": "{DIGEST}"',
         f'"private": "{DIGEST}"',
         f"signingKey {DIGEST}",
+        f"APIKey {DIGEST}",
+        f"APISecret {DIGEST}",
+        f"APIkey {DIGEST}",
+        f"sha256 {DIGEST}, APIKey {DIGEST}",
+        f"password {DIGEST}, {DIGEST}",
         f"seed: {DIGEST}",
         f"wallet {DIGEST}",
         f'"name": "API_KEY",\n "value": "{DIGEST}"',
@@ -207,3 +212,12 @@ def test_a_key_the_cut_of_what_is_handed_on_would_split_is_seen_whole(tmp_path):
     read = team_task.outputs_of(str(tmp_path), root, 1, "", 1000)
     [cut] = (file.text for file in team_task.handed_files(read, 1, 1000, 100))
     assert key not in cut and holds_secret(read)
+
+
+def test_a_long_line_of_hashes_is_quick():
+    from time import perf_counter
+
+    text = "sha256: [" + ", ".join([DIGEST] * 5000) + "] " + ", ".join([f"sha256: {DIGEST}"] * 5000)
+    start = perf_counter()
+    assert not holds_secret(text)
+    assert perf_counter() - start < 10
