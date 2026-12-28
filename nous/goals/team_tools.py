@@ -683,8 +683,6 @@ _WORD = re.compile(
     r"[A-Z]?[a-z]{0,20}\d{0,4}[a-z]{0,4}|[A-Z]{1,20}\d{0,4}|(?:[A-Z][a-z]{2,12}){1,5}\d{0,4}|\d{1,8}|[0-9a-f]{7,12}"
 )
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_DIGEST_LABEL = re.compile(r"(?i)\b(?:sha-?256|digest)\W{1,4}$")
-_DIGEST_LINE = re.compile(r"(?i)(?<![a-z])(?:sha-?256(?:sum)?|checksum|digest)(?![a-z])")
 _SUM_NAME = re.compile(r" [ *](\S+)[ \t]*(?:\r?\n|$)")  # after the hash in a line of sha256sum: the file's name
 
 
@@ -705,13 +703,11 @@ def _is_path(value: str) -> bool:
 
 
 def _is_file_hash(match: re.Match[str], text: str) -> bool:
-    """Whether 64 hexadecimal characters are plainly a file's SHA-256: right after such a label, after one on the same
-    line that names no key or password, or in a line of ``sha256sum``."""
-    before = text[max(0, match.start() - 100) : match.start()].rpartition("\n")[2]
-    if _DIGEST_LABEL.search(before):
-        return True
-    if _DIGEST_LINE.search(before):
-        return not any(map(_label_of, re.findall(r"[A-Za-z]+", before)))
+    """Accept contextual SHA-256 values, never a bare value or one following a credential label."""
+    before = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
+    words = re.findall(r"[A-Za-z]+", before)
+    if words:
+        return not any(map(_label_of, words))
     name = _SUM_NAME.match(text, match.end())
     return not before.strip(" \t>*`-") and name is not None and not _label_of(name[1])
 
@@ -736,7 +732,7 @@ def _not_a_secret(match: re.Match[str] | None, text: str) -> bool:
     whole = match.group(0)
     if re.fullmatch(r"[0-9a-f]{40}", whole):
         return True
-    if re.fullmatch(r"[0-9a-f]{64}", whole):
+    if re.fullmatch(r"[0-9a-fA-F]{64}", whole):
         return _is_file_hash(match, text)
     if match.re.groups:  # label: value, the value after the label group
         value = whole[match.end(1) - match.start() :]
