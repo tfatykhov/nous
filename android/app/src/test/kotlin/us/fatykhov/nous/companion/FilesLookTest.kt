@@ -205,7 +205,7 @@ class FilesLookTest {
     @Test fun share_hands_over_the_copy_and_leaves_nous_out() {
         rule.runOnUiThread { graph.downloads.share(pdf().saveable()) }
         val (page, send) = list()
-        assertEquals(listOf(Intent.ACTION_SEND, "application/pdf"), listOf(send.action, send.type))
+        assertEquals(listOf(Intent.ACTION_SEND, "application/pdf"), listOf(send.action, send.type)); assertEquals(false, page.getBooleanExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, true))
         assertEquals("%PDF-words", words(send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!))
         assertEquals(MainActivity::class.java.name, (page.getParcelableArrayExtra(Intent.EXTRA_EXCLUDE_COMPONENTS)!!.single() as android.content.ComponentName).className)
     }

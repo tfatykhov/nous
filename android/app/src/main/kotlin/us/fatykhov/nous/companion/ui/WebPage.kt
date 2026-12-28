@@ -71,10 +71,10 @@ internal fun ColumnScope.WebPage(graph: AppGraph, file: Saveable, page: Content.
     key(allowed) {
         val look = remember { PageLook() }
         val hosts = (page.still.hosts + look.wanted).sorted()
-        if (!allowed && (page.still.scripts || hosts.isNotEmpty())) Row(Modifier.fillMaxWidth().background(t.surfaceHover).padding(start = Dimens.edge, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+        if (!allowed && (page.still.run { scripts || less } || hosts.isNotEmpty())) Row(Modifier.fillMaxWidth().background(t.surfaceHover).padding(start = Dimens.edge, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (!page.still.scripts) "Parts of this page are on the internet: ${named(hosts)}"
-                else "The scripts of this page are off, because they can reach the internet." + if (hosts.isEmpty()) "" else " It asks for ${named(hosts)}.",
+                if (!page.still.scripts) if (hosts.isEmpty()) "Parts of this page are not shown yet." else "Parts of this page are on the internet: ${named(hosts)}"
+                else (if (page.still.cut) "This is the beginning of the page. Its scripts are off, because they can reach the internet." else "The scripts of this page are off, because they can reach the internet.") + if (hosts.isEmpty()) "" else " It asks for ${named(hosts)}.",
                 Modifier.weight(1f).padding(vertical = 10.dp), style = NousType.small, color = t.text,
             )
             TextButton(if (page.still.scripts) "Allow" else "Load them") { graph.allowed += once }
@@ -102,7 +102,7 @@ private fun hostOf(address: String) = address.toHttpUrlOrNull()?.host?.trimEnd('
 private fun pageOf(context: Context, page: Content.Page, look: PageLook, client: OkHttpClient, never: Set<String>?, leave: (String) -> Unit): WebView {
     val web = WebView(context)
     web.closed()
-    web.settings.run { useWideViewPort = true; loadWithOverviewMode = true; builtInZoomControls = true; displayZoomControls = false; javaScriptEnabled = never != null }
+    web.settings.run { useWideViewPort = true; loadWithOverviewMode = true; builtInZoomControls = true; displayZoomControls = false; javaScriptEnabled = never != null && page.still.scripts }
     web.webViewClient = object : WebViewClient() {
         /** Nothing but the file itself is ever the page here. A link leaves the app after a press. */
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {

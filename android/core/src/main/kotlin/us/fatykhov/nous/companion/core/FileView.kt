@@ -70,17 +70,29 @@ enum class FileView {
  * that are read only later. Both become a `<meta>` that says nothing: that too has no end tag and may stand in the head.
  * The [text] is always UTF-8, because there are ways of writing in which "<link" can be hidden.
  */
-class StillPage private constructor(val text: String, /** Whether it has any. */ val scripts: Boolean, /** From where its scripts and styles come. */ val hosts: Set<String>) {
+class StillPage private constructor(
+    val text: String,
+    /** Whether it has any, or can have: only its beginning was read when it is [cut]. */
+    val scripts: Boolean, val cut: Boolean,
+    /** Whether something was taken out. */
+    val less: Boolean,
+    /** From where its scripts and styles come, the first of them. */
+    val hosts: Set<String>,
+) {
     companion object {
-        private val REACHING = Regex("<(?:link|iframe|frame)(?=[\\s/>])", RegexOption.IGNORE_CASE)
-        private val SCRIPT = Regex("<script[\\s/>]|<[^<>]*[\\s/\"']on[a-z]{3,30}\\s{0,9}=", RegexOption.IGNORE_CASE)
-        private val FROM = Regex("<(?:script|link)[\\s/][^<>]{0,500}?(?:src|href)\\s{0,9}=\\s{0,9}[\"']?(?:https?:)?//([a-z0-9.-]{1,255})", RegexOption.IGNORE_CASE)
-        private val LETTERS = Regex("charset\\s{0,9}=\\s{0,9}[\"']?([\\w-]{1,40})", RegexOption.IGNORE_CASE)
+        private val REACHING = JsRegex.compile("<(?:link|iframe|frame)(?=[\\s/>])", RegexOption.IGNORE_CASE)
+        private val SCRIPT = JsRegex.compile("<script[\\s/>]|<[^<>]*[\\s/\"']on[a-z]{3,30}\\s{0,9}=", RegexOption.IGNORE_CASE)
+        private val FROM = JsRegex.compile("<(?:script|link)[\\s/][^<>]{0,500}?(?:src|href)\\s{0,9}=\\s{0,9}[\"']?(?:https?:)?//([a-z0-9.-]{1,255})", RegexOption.IGNORE_CASE)
+        private val LETTERS = JsRegex.compile("charset\\s{0,9}=\\s{0,9}[\"']?([\\w-]{1,40})", RegexOption.IGNORE_CASE)
 
         fun of(bytes: ByteArray, cut: Boolean): StillPage {
             val named = LETTERS.find(String(bytes, 0, minOf(bytes.size, 2_048), Charsets.ISO_8859_1))?.groupValues?.get(1)?.takeIf { !it.startsWith("utf", ignoreCase = true) }
             val text = FileText.read(bytes, cut, named?.let { try { Charset.forName(it) } catch (_: IllegalArgumentException) { null } } ?: FileText.WINDOWS)
-            return StillPage(REACHING.replace(text, "<meta"), SCRIPT.containsMatchIn(text), FROM.findAll(text).map { it.groupValues[1].lowercase() }.toSet())
+            val hosts = sortedSetOf<String>()
+            val from = FROM.toPattern().matcher(text)   // one for all: with `findAll` Android copies the whole page for each hit
+            while (hosts.size < 20 && from.find()) hosts += from.group(1)!!.lowercase()
+            val still = REACHING.replace(text, "<meta")
+            return StillPage(still, cut || SCRIPT.containsMatchIn(text), cut, still != text, hosts)
         }
     }
 }

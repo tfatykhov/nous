@@ -198,8 +198,12 @@ private fun ColumnScope.TableOfFile(table: Content.Table) = BoxWithConstraints(M
     val t = LocalNousTheme.current; val measurer = rememberTextMeasurer(); val density = LocalDensity.current
     val room = maxWidth - Dimens.edge * 2
     val columns = minOf(table.columns, FileText.MOST_COLUMNS)
-    // The first rows say how wide a column is. What is longer further down is broken.
-    val some = remember(table) { table.rows.take(1 + maxOf(5, 600 / columns)) }
+    // The first rows say how wide a column is, and the first cell of one that begins further down. What is longer after that is broken.
+    val some = remember(table) {
+        val first = table.rows.take(1 + maxOf(5, 600 / columns)); val seen = BooleanArray(columns)
+        fun isNew(row: List<String>) = row.withIndex().count { (i, cell) -> cell.isNotEmpty() && !seen[i].also { seen[i] = true } } > 0
+        first.forEach(::isNew); first + table.rows.drop(first.size).filter(::isNew)
+    }
     val widths = remember(table, room, density) {
         tableWidths(columns, some.map { row -> row.map { Cell(AnnotatedString(it.take(200)), isToken(it), t.text) } }, room, with(density) { 32_000.toDp() }, false, HashMap()) { isName, text ->
             with(density) { measurer.measure(text, if (isName) NousType.pill else NousType.row, softWrap = false).size.width.toDp() }

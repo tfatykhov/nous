@@ -19,6 +19,9 @@ class FileViewTest {
         assertEquals(setOf("cdn.example.com", "fonts.example.org"), still("<script src=\"https://CDN.example.com/a.js\"></script><link rel=stylesheet href='//fonts.example.org/a'><a href=https://no.example>").hosts)
         for (page in listOf("<script>a()</script>", "<body onload=\"a()\">", "<svg/onload=a()>")) assertTrue(still(page).scripts, page)
         for (page in listOf("<p>on time = good</p>", "<h1>Tea</h1>", "<p class=\"a\">")) assertTrue(!still(page).scripts, page)
+        still("<link href=\"data:text/css,p{}\">").run { assertTrue(less); assertEquals(emptySet(), hosts) }; assertTrue(!still("<h1>Tea</h1>").less)
+        assertTrue(StillPage.of("<h1>Tea".toByteArray(), cut = true).scripts, "nobody has seen the rest")
+        assertEquals(20, still((1..5_000).joinToString("") { "<script src=//a$it.example></script>" }).hosts.size)
         still("<".repeat(200_000)); still("<script ".repeat(50_000)); still("<a ".repeat(100_000))
     }
 

@@ -168,7 +168,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
 
     fun share(file: Saveable): Unit = hand(file, { share(file) }) { copy ->
         Intent.createChooser(Intent(Intent.ACTION_SEND).setType(file.openAs).putExtra(Intent.EXTRA_STREAM, copy(file.openAs)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
-            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))   // from Nous to Nous
+            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java))).putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false)   // not from Nous to Nous
     }
 
     /** Hands over the app's own copy, fetched first when there is none. [page] says how, or null when no app can take it. */

@@ -16,7 +16,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -109,6 +112,9 @@ class FileReaderTest {
 
     @Test fun a_table_and_a_text_are_shown() {
         open("costs.csv", "Item,Cost\nTea,4.50\nBread,3.20"); wait { said("Bread") && said("4.50") && said("Item") }
+        open("uneven.csv", "Item,Cost\n" + ("a rather long name of a thing that is bought, " + "4\n").repeat(700) + "Tea,1,late\n"); wait { said("Cost") }
+        rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(androidx.compose.ui.test.hasText("late", substring = true))
+        assertTrue("a column that begins further down has room", rule.onNodeWithText("late", useUnmergedTree = true).getUnclippedBoundsInRoot().run { right - left } > 15.dp)
         open("run.log", "started\nended"); wait { said("started\nended") }
     }
 
@@ -164,6 +170,10 @@ class FileReaderTest {
         val before = web()
         rule.onNodeWithText("Allow").performClick(); wait { web().let { it != null && it !== before } }
         assertTrue(web()!!.settings.javaScriptEnabled); assertEquals(whole, page()); assertFalse(said("scripts of this page"))
+        // Without scripts none are switched on, and what was taken out can come back.
+        open("plain.html", "<link rel=stylesheet href='data:text/css,p{}'><p>Tea"); wait { said("Parts of this page are not shown yet.") }
+        rule.onNodeWithText("Load them").performClick(); wait { !said("Load them") && web() != null }
+        assertFalse(web()!!.settings.javaScriptEnabled); assertTrue("<link" in page())
     }
 
     @Test fun what_a_page_may_load_comes_through_the_app_and_never_from_nous() {
