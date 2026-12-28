@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
 
@@ -598,8 +599,11 @@ def _leaf(exc: BaseException) -> BaseException:
 
 
 def error_class(exc: BaseException) -> str:
-    """The class name a log line or an event gives for ``exc``: its leaf's, never its message."""
-    return type(_leaf(exc)).__name__
+    """The class name a log line or an event gives for ``exc``: its leaf's, never its message. An HTTP error's status
+    number is added."""
+    leaf = _leaf(exc)
+    status = f" {leaf.response.status_code}" if isinstance(leaf, httpx.HTTPStatusError) else ""
+    return type(leaf).__name__ + status
 
 
 def safe_error(exc: BaseException) -> str:

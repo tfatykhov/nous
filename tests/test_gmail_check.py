@@ -228,6 +228,12 @@ async def test_provider_failure_is_retryable_and_never_displays_body(box):
     await b.check.tick()
     status = await b.check.status(b.account)
     assert status["enabled"] and "retry" in status["error"] and "private" not in str(status)
+    b.clock[0] += timedelta(minutes=5)  # one early retry, then the chosen interval again
+    await b.check.tick()
+    assert b.manager.gmail_read.await_count == 2
+    b.clock[0] += timedelta(minutes=5)
+    await b.check.tick()
+    assert b.manager.gmail_read.await_count == 2
     b.manager.gmail_read = original
     b.clock[0] += timedelta(hours=1)
     await b.check.tick()
@@ -339,3 +345,13 @@ async def test_budget_before_first_and_later_group_preserves_checkpoint(box, ava
     b.clock[0] += timedelta(hours=1)
     await b.check.tick()
     assert len(b.alerts) == 1 and (await b.check.status(b.account))["count"] == 23
+
+
+def test_an_http_error_is_named_with_its_status_and_no_address():
+    import httpx
+
+    from nous.mcp_client.bridge import error_class
+
+    request = httpx.Request("POST", "https://private.example/mcp")
+    error = httpx.HTTPStatusError("private", request=request, response=httpx.Response(504, request=request))
+    assert error_class(ExceptionGroup("group", [error])) == "HTTPStatusError 504"
