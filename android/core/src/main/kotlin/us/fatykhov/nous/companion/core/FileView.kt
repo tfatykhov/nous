@@ -27,6 +27,9 @@ enum class FileView {
                 "py js mjs cjs ts tsx jsx kt kts java c h cc cpp hpp cs go rs rb php swift scala lua pl r sh bash zsh ps1 bat cmd sql css scss less svelte vue gradle tf proto graphql dockerfile makefile gitignore")
         }
 
+        /** Files of words that have no ending. */
+        private val WHOLE = setOf("dockerfile", "makefile")
+
         private val TOLD = mapOf(
             "txt" to "text/plain", "log" to "text/plain", "md" to "text/markdown", "html" to "text/html", "htm" to "text/html", "csv" to "text/csv", "tsv" to "text/tab-separated-values",
             "json" to "application/json", "xml" to "text/xml", "svg" to "image/svg+xml", "pdf" to "application/pdf", "zip" to "application/zip",
@@ -46,7 +49,7 @@ enum class FileView {
         /** By what the server says it is. It calls many a text "plain", so there the ending is asked too. */
         fun of(name: String, mediaType: String): FileView {
             val type = mediaType.substringBefore(';').trim().lowercase()
-            val byName = ENDINGS[name.substringAfterLast('.').lowercase()]
+            val byName = ENDINGS[name.substringAfterLast('.', name.takeIf { it.lowercase() in WHOLE }.orEmpty()).lowercase()]
             return when {
                 vague(type) -> byName ?: OUTSIDE
                 type == "text/plain" -> byName?.takeIf { it.isText } ?: TEXT
@@ -100,13 +103,15 @@ object FileText {
 
     /**
      * JSON with every value on a line of its own. It goes letter by letter, so a file that is cut off or nested without end is no
-     * trouble, and no figure is changed. With anything in it that is not JSON, such as a comment, it stays as it is.
+     * trouble, and no figure is changed. With anything in it that is not JSON, such as a comment, it stays as it is, and also when
+     * it would become far longer, which only a file made for that does.
      */
     fun indented(json: String): String {
         val out = StringBuilder(json.length * 2)
         var depth = 0; var inText = false; var i = 0
         fun line() { out.append('\n'); repeat(minOf(depth, 40)) { out.append("  ") } }
         while (i < json.length) {
+            if (out.length > 200_000 + 8 * json.length) return json
             val c = json[i]
             when {
                 inText -> { out.append(c); if (c == '\\' && i + 1 < json.length) out.append(json[++i]) else if (c == '"') inText = false }

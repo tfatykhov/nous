@@ -56,7 +56,7 @@ class FileViewTest {
         assertEquals("{\n  \"a\": 1\n}\n{\n  \"a\": 2\n}", FileText.indented("{\"a\":1}\n{\"a\":2}"))
         assertEquals("{\n  \"a\": [\n    tru", FileText.indented("""{"a":[tru"""), "cut off")
         for (other in listOf("{\n  // why\n  \"a\": 1\n}", "{'a': 1}", "<html>")) assertEquals(other, FileText.indented(other))
-        assertTrue(FileText.indented("[".repeat(100_000)).length < 10_000_000)
+        "[".repeat(100_000).let { assertEquals(it, FileText.indented(it), "made to fill the memory") }
     }
 
     @Test fun a_table_is_read_with_its_quotes_and_any_mark_between_the_cells() {
