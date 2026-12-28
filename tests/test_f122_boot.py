@@ -1,14 +1,17 @@
 """Disposable PG17 only. No connection to the configured developer database."""
 
 import hashlib
+import json
 import os
 import secrets
 import shutil
 import subprocess
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import asyncpg
 import pytest
 from sqlalchemy import select, text
 from test_fact_writes_fail_closed import ANCHOR, UPDATE_NEW, _vec
@@ -18,6 +21,8 @@ from nous.api.execution_context import ExecutionContext
 from nous.api.models import ApiResponse
 from nous.config import Settings
 from nous.llm.router import Router
+from nous.storage.database import Database
+from nous.storage.migrator import run_migrations
 from nous.storage.models import Fact
 
 IMAGE = "pgvector/pgvector:pg17"
@@ -25,7 +30,7 @@ TOOLS = "learn_fact,recall_deep,web_search,web_fetch,schedule_task,list_tasks,ca
 
 
 @pytest.fixture(scope="module")
-def cluster():
+def empty_cluster():
     if (
         not shutil.which("docker")
         or subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode
@@ -60,26 +65,55 @@ def cluster():
         else:
             pytest.fail("Test Postgres did not start")
 
-        def sql(database, code):
-            subprocess.run(
-                ["docker", "exec", "-i", db, "psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-U", "nous", "-d", database],
-                input=code,
-                text=True,
-                check=True,
-            )
-
-        login = secrets.token_hex(24)
-        sql("nous", f"CREATE ROLE nous_member_app LOGIN PASSWORD '{login}'; CREATE DATABASE nous_member;")
-        base = Path("sql/init.sql").read_text() + "\n" + Path("sql/seed.sql").read_text()
-        sql("nous", base)
-        sql(
-            "nous_member",
-            "CREATE EXTENSION vector; GRANT CREATE ON SCHEMA public TO nous_member_app;"
-            "GRANT CREATE ON DATABASE nous_member TO nous_member_app; SET ROLE nous_member_app;\n" + base,
-        )
-        yield port, password, login
+        yield db, port, password
     finally:
         subprocess.run(["docker", "rm", "-f", db], check=True, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+async def roles(empty_cluster):
+    db, port, _ = empty_cluster
+    credentials = {f"NOUS_{name}_DB_PASSWORD": secrets.token_hex(24) for name in ("APP", "SCORER", "READER")}
+    login = secrets.token_hex(24)
+    sql = ["docker", "exec", "-i"]
+    for key in credentials:
+        sql.extend(["-e", key])
+    sql.extend([db, "psql", "-Xq", "-U", "nous", "-d", "nous", "-v", "ON_ERROR_STOP=1"])
+    base = Path("sql/init.sql").read_text() + "\n" + Path("sql/seed.sql").read_text()
+    subprocess.run(sql, input=base, text=True, check=True)
+    bootstrap = Database(
+        Settings(
+            _env_file=None,
+            DB_HOST="127.0.0.1",
+            DB_PORT=port,
+            DB_USER="nous",
+            DB_NAME="nous",
+            DB_PASSWORD=empty_cluster[2],
+        )
+    )
+    try:
+        await run_migrations(bootstrap.engine)
+    finally:
+        await bootstrap.disconnect()
+    subprocess.run(
+        sql,
+        input=Path("scripts/ops/db_roles.sql").read_text(),
+        text=True,
+        env={**os.environ, **credentials},
+        check=True,
+    )
+    subprocess.run(
+        ["scripts/ops/member_db.sh", "init", db], env={**os.environ, "MEMBER_DB_PASSWORD": login}, check=True
+    )
+    return {
+        "nous_member_app": login,
+        **{f"nous_{name}": credentials[f"NOUS_{name.upper()}_DB_PASSWORD"] for name in ("app", "scorer", "reader")},
+    }
+
+
+@pytest.fixture(scope="module")
+def cluster(empty_cluster, roles):
+    return empty_cluster[1], roles["nous_app"], roles["nous_member_app"]
 
 
 @pytest.fixture
@@ -99,7 +133,7 @@ def instances(cluster, tmp_path, mock_embeddings, monkeypatch):
             _env_file=None,
             DB_HOST="127.0.0.1",
             DB_PORT=port,
-            DB_USER="nous_member_app" if member else "nous",
+            DB_USER="nous_member_app" if member else "nous_app",
             DB_NAME="nous_member" if member else "nous",
             DB_PASSWORD=login if member else password,
             member_mode=member,
@@ -195,8 +229,6 @@ async def test_wrong_destination_and_identity_refused_before_migrations(instance
 
 
 async def test_missing_seed_refused(instances):
-    from nous.storage.database import Database
-
     _, member = instances
     database = Database(member)
     try:
@@ -236,3 +268,219 @@ async def test_corrected_fact_replaces_previous_value(instances, monkeypatch):
             assert not old.active and old.superseded_by == new.id and new.active
     finally:
         await main.shutdown_components(c)
+
+
+async def test_operator_and_tcp_connections(empty_cluster, roles, instances):
+    db, port, _ = empty_cluster
+    _, member = instances
+    c = await main.create_components(member)
+    await main.shutdown_components(c)
+    for action in ("finish", "check"):
+        subprocess.run(["scripts/ops/member_db.sh", action, db], check=True)
+    for role, password in roles.items():
+        own, other = ("nous_member", "nous") if role == "nous_member_app" else ("nous", "nous_member")
+        args = dict(host="127.0.0.1", port=port, user=role, password=password)
+        connection = await asyncpg.connect(database=own, **args)
+        try:
+            assert await connection.fetchval("SELECT current_database()") == own
+        finally:
+            await connection.close()
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await asyncpg.connect(database=other, **args)
+
+
+async def test_owner_markers_never_enter_member_chat(instances, monkeypatch):
+    from copy import deepcopy
+
+    import httpx
+    from f099_support import say, use
+
+    from nous.brain.schemas import ReasonInput, RecordInput
+    from nous.events import Event
+    from nous.heart.schemas import EpisodeInput, FactInput
+
+    owner, member = instances
+    fact, decision, episode, filename, contents = [secrets.token_hex(12) for _ in range(5)]
+    markers = (fact, decision, episode, filename, contents)
+    requests = []
+    query = "What did we decide about the garden lantern?"
+
+    async def model(payload, **kwargs):
+        requests.append(deepcopy(payload))
+        if (payload.get("tool_choice") or {}).get("name") == "store_reflection":
+            block = use(
+                "store_reflection", patterns=[], lessons=[], connections=[], gaps=[], facts=[], summary="Quiet."
+            )
+        elif any(t.get("name") == "recall_deep" for t in payload.get("tools", [])):
+            last = payload["messages"][-1]["content"]
+            if "tool_result" in str(last):
+                block = say("I checked the garden notes.")
+            else:
+                block = use("recall_deep", query=query, hours=24)
+        else:
+            block = say("Quiet.")
+        return ApiResponse(
+            content=[block],
+            stop_reason="tool_use" if block["type"] == "tool_use" else "end_turn",
+            usage={"input_tokens": 10, "output_tokens": 8},
+        )
+
+    monkeypatch.setattr(Router, "call", AsyncMock(side_effect=model))
+
+    async def sleep(c):
+        start = len(requests)
+        handler = c["sleep_handler"]
+        emitted = AsyncMock(wraps=handler._bus.emit)
+        with monkeypatch.context() as patch:
+            patch.setattr(handler._bus, "emit", emitted)
+            await handler._run_sleep(Event(type="sleep_started", agent_id="system", data={}))
+        completed = [call.args[0] for call in emitted.await_args_list if call.args[0].type == "sleep_completed"]
+        assert "reflect" in completed[0].data["phases_completed"]
+        assert any((p.get("tool_choice") or {}).get("name") == "store_reflection" for p in requests[start:])
+
+    async def chat(client, c, turn):
+        start = len(requests)
+        response = await client.post("/chat", json={"session_id": turn, "message": query, "platform": "telegram"})
+        response.raise_for_status()
+        reply = response.json()["response"]
+        sent = requests[start:]
+        assert reply == "I checked the garden notes."
+        assert any("Member test identity" in str(p["system"]) for p in sent)
+        results = [
+            block
+            for p in sent
+            for msg in p["messages"]
+            for block in msg["content"]
+            if isinstance(block, dict) and block.get("type") == "tool_result"
+        ]
+        assert results and all(not result.get("is_error") for result in results)
+        assert all(m not in str((requests, results, response.json())) for m in markers)
+        if turn == "next":
+            assert "Garden lantern note" in str(results)
+        assert not (Path(member.workspace_dir) / filename).exists()
+        assert not c["dispatcher"].is_registered("read_file")
+
+    c = await main.create_components(owner)
+    try:
+        heart = c["heart"]
+        saved = await heart.learn(
+            FactInput(
+                content=f"The garden lantern uses the indoor switch {fact}.",
+                subject="garden lantern",
+                category="technical",
+                source="user_direct",
+            )
+        )
+        chosen = await c["brain"].record(
+            RecordInput(
+                description=f"Use the garden lantern {decision}.",
+                category="process",
+                stakes="low",
+                confidence=0.9,
+                reasons=[ReasonInput(type="analysis", text="Easy to use.")],
+            )
+        )
+        for i in range(2):
+            note = await heart.start_episode(EpisodeInput(summary=f"Garden lantern meeting {i} {episode}"), dedup=False)
+            await heart.end_episode(note.id, "success")
+        path = Path(owner.workspace_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+        assert fact in (await heart.get_fact(saved.id)).content
+        assert decision in (await c["brain"].get(chosen.id)).description
+        assert episode in (await heart.get_episode(note.id)).summary
+        read, failed = await c["dispatcher"].dispatch("read_file", {"path": filename})
+        assert not failed and contents in read
+        await sleep(c)
+    finally:
+        await main.shutdown_components(c)
+
+    requests.clear()
+    proof = secrets.token_hex(32)
+    member.member_chat_secret_sha256 = hashlib.sha256(proof.encode()).hexdigest()
+    app = main.build_app(member)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-Nous-Member-Chat": proof}
+        ) as client,
+    ):
+        c = app.state.components
+        await chat(client, c, "first")
+        for i in range(2):
+            note = await c["heart"].start_episode(EpisodeInput(summary=f"Garden lantern note {i}"), dedup=False)
+            await c["heart"].end_episode(note.id, "success")
+        await sleep(c)
+        await chat(client, c, "next")
+
+
+def test_member_network(tmp_path, empty_cluster):
+    postgres = empty_cluster[0]
+    project = "member-" + secrets.token_hex(6)
+    owner_net, db_net, owner = project + "-owner", project + "-db", project + "-peer"
+    env = {**os.environ, "MEMBER_IMAGE": IMAGE, "MEMBER_DB_NETWORK": db_net}
+    for key in (
+        "CHAT_ID",
+        "DB_PASSWORD",
+        "CHAT_DIGEST",
+        "BOT_TOKEN",
+        "MODEL_KEY",
+        "EMBEDDING_KEY",
+        "SEARCH_KEY",
+        "MODEL",
+        "BACKGROUND_MODEL",
+        "CHAT_PROOF",
+    ):
+        env["MEMBER_" + key] = secrets.token_hex(24)
+    # Replace only the entry point and health check. Use the locally cached PG image as a network probe.
+    probe = tmp_path / "probe.yml"
+    probe.write_text(
+        'services:\n  member-api:\n    entrypoint: ["sleep", "infinity"]\n    healthcheck: {disable: true}\n'
+    )
+    compose = [
+        "docker",
+        "compose",
+        "-p",
+        project,
+        "--env-file",
+        "/dev/null",
+        "--profile",
+        "member",
+        "-f",
+        "docker-compose.member.yml",
+        "-f",
+        str(probe),
+    ]
+
+    def run(*args):
+        return subprocess.check_output(args, text=True, env=env).strip()
+
+    rendered = json.loads(run(*compose, "config", "--format", "json"))["services"]
+    assert set(rendered) == {"member-api", "member-telegram"}
+    assert set(rendered["member-telegram"]["networks"]) == {"member-chat"}
+    for service in rendered.values():
+        assert not any(service.get(k) for k in ("ports", "devices", "secrets", "privileged", "cap_add"))
+        assert not any("OWNER" in k for k in service["environment"])
+    assert "DB_PASSWORD" not in rendered["member-telegram"]["environment"]
+    assert "NOUS_MEMBER_CHAT_SECRET" not in rendered["member-api"]["environment"]
+
+    with ExitStack() as stack:
+        for net in (owner_net, db_net):
+            run("docker", "network", "create", net)
+            stack.callback(run, "docker", "network", "rm", net)
+            run("docker", "network", "connect", "--alias", "member-postgres", net, postgres)
+            stack.callback(run, "docker", "network", "disconnect", net, postgres)
+        run("docker", "run", "-d", "--network", owner_net, "--name", owner, IMAGE, "sleep", "infinity")
+        stack.callback(run, "docker", "rm", "-fv", owner)
+        stack.callback(run, *compose, "down", "-v")
+        run(*compose, "up", "-d", "--no-deps", "member-api")
+        api = run(*compose, "ps", "-q", "member-api")
+        mounts = json.loads(run("docker", "inspect", "--format", "{{json .Mounts}}", api))
+        # The probe image itself declares an anonymous PG data directory.
+        assert {m["Name"] for m in mounts if m["Destination"] != "/var/lib/postgresql/data"} == {
+            project + "_member-workspace",
+            project + "_member-chat-files",
+        }
+        assert run("docker", "exec", postgres, "getent", "hosts", owner)
+        assert run("docker", "exec", api, "getent", "hosts", "member-postgres")
+        assert subprocess.run(["docker", "exec", api, "getent", "hosts", owner]).returncode == 2
