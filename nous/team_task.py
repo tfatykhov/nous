@@ -144,6 +144,7 @@ _STAMP_KEYS = {"task_id", "n", "dir", "cap"}
 # F125: the time, the model rounds and the calls of a run whose list names a tool of the separate box. Its token cap
 # bounds it as any other run.
 BOX_SECONDS = 3600
+REPORT_SECONDS = 180  # leave time for the member to report
 BOX_ROUNDS = 60
 BOX_CALLS = 80
 
@@ -252,6 +253,8 @@ class CapEvidence:
     calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
     text: str = ""
     stopped_at: int | None = None
+    report_at: float | None = None
+    stopped_by: str = ""
     plain_answer: str = ""
     corrections_seen: int = 0
     corrections: list[str] = field(default_factory=list)
@@ -371,6 +374,27 @@ def build_stamp(task: TeamTask) -> dict[str, Any]:
 def _metadata(subtask: Any) -> dict[str, Any]:
     meta = getattr(subtask, "metadata_", None)
     return meta if isinstance(meta, dict) else {}
+
+
+def assigned_minutes(run: Any) -> int | None:
+    """An explicit sandbox or Server assignment keeps its granted time, including while queued."""
+    meta = _metadata(run)
+    minutes = meta.get("team_minutes")
+    if (STAMP_KEY in meta and REVIEW_KEY not in meta and type(minutes) is int
+            and 1 <= minutes <= 360 and run.timeout_seconds == minutes * 60):
+        return minutes
+    return None
+
+
+def report_seconds(run: Any) -> int:
+    """Keep at most a quarter of a short explicit assignment for the closing report."""
+    return min(REPORT_SECONDS, run.timeout_seconds // 4) if assigned_minutes(run) else REPORT_SECONDS
+
+
+def run_seconds(run: Any, settings: Any) -> int:
+    if assigned_minutes(run):
+        return run.timeout_seconds
+    return min(run.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
 
 
 def run_problem(settings: Any, subtask: Any) -> str | None:
@@ -1500,6 +1524,8 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         closed=settings.team_closed_folders,
         attachments=record.attachments,
     )
+    if minutes := assigned_minutes(subtask):
+        block += f"\nYou have {minutes} minutes for this task, including saving your work and reporting."
     if _metadata(subtask).get("reduced_allowance"):
         block += f"\nReduced allowance: {task.cap:,} tokens including inputs. Record progress before it runs out."
     if notice := _metadata(subtask).get("held_file_notice"):

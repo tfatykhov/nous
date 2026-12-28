@@ -169,6 +169,27 @@ EmitEventCallback = Callable[..., Awaitable[None]] | None
 NotifyCallback = Callable[..., Awaitable[None]] | None
 
 
+async def _timed_turn(subtasks, run_id, run_turn, **kwargs):
+    """Watch the whole turn, including a model wait or foreground command. Cancellation kills its process group."""
+    async def check():
+        async with asyncio.timeout(5):
+            if not await subtasks.team_run_active(run_id):
+                raise team_task.TeamTaskError("The task or goal stopped, or its approval ended.")
+
+    await check()
+    running = asyncio.create_task(run_turn(**kwargs))
+    try:
+        while True:
+            done, _ = await asyncio.wait({running}, timeout=5)
+            if done:
+                return running.result()
+            await check()
+    finally:
+        if not running.done():
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+
 @resource_link_scope()  # every attempt's turn joins it, so the links are still known when the outcome is written
 async def execute_hardened(
     subtask,
@@ -335,13 +356,18 @@ async def execute_hardened(
     context = ExecutionContext.for_subtask(subtask, session_id)
     team_run = _team_run(subtask, heart, context.team_task)
     max_tool_calls = settings.subtask_tool_call_limit
-    if context.box is not None:  # F125: work in the separate box takes more rounds and calls
+    minutes = team_task.assigned_minutes(subtask)
+    if context.box is not None or minutes:
         started = subtask.started_at or datetime.now(UTC)
-        limit = min(subtask.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
-        context = replace(context, box_warn_at=started.timestamp() + limit - 600)
-    if context.box is not None or context.review:  # a review role reads the whole work: a box member's rounds and calls
-        max_tool_calls = max(max_tool_calls, team_task.BOX_CALLS)
-        team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
+        limit = team_task.run_seconds(subtask, settings)
+        end = started.timestamp() + limit
+        context = replace(context, box_warn_at=end - (900 if minutes else 600))
+        if minutes:
+            team_run["cap_evidence"].report_at = end - team_task.report_seconds(subtask)
+    if context.box is not None or context.review or minutes:
+        duration = minutes or 60
+        max_tool_calls = max(max_tool_calls, (team_task.BOX_CALLS * duration + 59) // 60)
+        team_run["max_rounds"] = max(settings.max_turns, (team_task.BOX_ROUNDS * duration + 59) // 60)
     spent: dict[str, int] = {}
 
     outputs = context.box if not_run is None and "box_keep" in (context.worker_tools or ()) else None
@@ -358,6 +384,7 @@ async def execute_hardened(
                 evidence.corrections.clear()
                 evidence.corrections_seen = 0
                 evidence.plain_answer = ""
+                evidence.stopped_by = ""
             # F062 (Codex round-6 P2): reset per-attempt so a False from
             # the prior attempt cannot leak into a later non-schema
             # terminal outcome (e.g. attempt 1 schema-mismatch, attempt 2
@@ -367,7 +394,10 @@ async def execute_hardened(
             if team_run:
                 spent = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
             try:
-                response_text, _ctx, usage = await runner.run_turn(
+                run_turn = runner.run_turn
+                if minutes:
+                    run_turn = functools.partial(_timed_turn, heart.subtasks, subtask.id, run_turn)
+                response_text, _ctx, usage = await run_turn(
                     session_id=session_id,
                     user_message=user_message,
                     agent_id=settings.agent_id,
@@ -545,6 +575,8 @@ async def execute_hardened(
                     )
                     payload_schema_valid = False
 
+            if minutes and team_run["cap_evidence"].stopped_by:
+                break  # the closing report used the last round of this assignment
             if last_result.ok or last_result.outcome == "incomplete_blocked":
                 break
             if (
@@ -597,6 +629,17 @@ async def execute_hardened(
                 member_details = {**last_payload, "status": "partial"}
                 partial_cap = True
                 state.last_payload = last_payload
+            if minutes and evidence.stopped_by and not last_result.ok:
+                reason = f"Task limit reached ({evidence.stopped_by})."
+                report = last_result.report or SubtaskReport(summary=evidence.text or last_result.reason or reason)
+                report = report.model_copy(update={
+                    "summary": f"{reason} {report.summary}",
+                    "blocked_reason": f"{reason} {report.blocked_reason}".strip(),
+                    "incomplete": True,
+                })
+                last_result = ValidationResult.incomplete(team_task.PARTIAL_CAP if partial_cap else reason, report)
+            if evidence and evidence.stopped_by and last_result.outcome == "incomplete_blocked":
+                member_details["stopped_by"] = evidence.stopped_by
         except asyncio.CancelledError:
             # The worker's timeout can arrive while an otherwise finished run is collecting its files.
             cancelled = True

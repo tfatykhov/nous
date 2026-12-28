@@ -37,6 +37,7 @@ KEYS = (
     "team_review_task_cap",
     "team_task_cap_ceiling_x",
     "team_task_extension_pct",
+    "team_task_max_minutes",
     "goal_attachment_max_mb",
     "goal_attachments_total_mb",
 )
@@ -65,6 +66,7 @@ RANGES = {
     "team_review_task_cap": (100000, 1000000),
     "team_task_cap_ceiling_x": (1, 5),
     "team_task_extension_pct": (10, 100),
+    "team_task_max_minutes": (60, 360),
     "goal_attachment_max_mb": (1, 32),
     "goal_attachments_total_mb": (1, 200),
 }

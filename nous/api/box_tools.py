@@ -62,7 +62,7 @@ READ_SECONDS = 10.0  # what a read of the goal may take
 WATCH_FAILURES = 3  # reads of the goal in a row that may fail while a command runs
 BUSY_WAIT = 60.0  # for a place among the commands of the box
 BUSY_PAUSE = 2.0
-REPORT_SECONDS = 180  # of the run's time, kept for its report
+REPORT_SECONDS = team_task.REPORT_SECONDS
 LEAST_SECONDS = 10
 TIMEOUT_MARGIN = 30  # a command ends this long before the runner's own wait for a tool
 
@@ -221,6 +221,7 @@ class Access(NamedTuple):
     merging: tuple[str, ...] = ()
     made: tuple[str, ...] = ()
     offline: bool = False
+    report_seconds: int = REPORT_SECONDS
 
 
 def _stream(stream: protocol.Stream) -> str:
@@ -611,14 +612,15 @@ class BoxTools:
             raise _NotAllowed(why)
         if run.status != "running" or run.started_at is None:
             raise _NotAllowed("this task was ended")
-        limit = min(run.timeout_seconds or self._settings.subtask_default_timeout, self._settings.subtask_max_timeout)
+        limit = team_task.run_seconds(run, self._settings)
         left = limit - (datetime.now(UTC) - run.started_at).total_seconds()
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
         own = sandbox.effective(self._settings, goal)
         made = tuple(item for item in own.repositories if item.lower() in {mine.lower() for mine in own.made})
+        reserve = team_task.report_seconds(run)
         if own.net == "off":
-            return Access(name, str(goal.id), left, offline=True)
-        return Access(name, str(goal.id), left, bool(own.repositories), own.merge, made)
+            return Access(name, str(goal.id), left, offline=True, report_seconds=reserve)
+        return Access(name, str(goal.id), left, bool(own.repositories), own.merge, made, report_seconds=reserve)
 
     async def _ask(self, task: team_task.BoxTask) -> Access:
         async with asyncio.timeout(READ_SECONDS):
@@ -801,7 +803,7 @@ class BoxTools:
 
         async def call(access: Access) -> protocol.RunResult:
             nonlocal began, seconds, goal_id, binding
-            seconds = min(asked, int(access.left) - REPORT_SECONDS)
+            seconds = min(asked, int(access.left) - access.report_seconds)
             if seconds < min(asked, LEAST_SECONDS):
                 raise _NotAllowed(
                     "the time of this task is nearly over. If you have box_keep, it can still keep files. "
@@ -825,7 +827,7 @@ class BoxTools:
                     live = await self._allowed(_box)
                     if live.offline:
                         raise _NotAllowed(sandbox.OFFLINE)
-                    if live.goal_id != access.goal_id or live.left <= REPORT_SECONDS:
+                    if live.goal_id != access.goal_id or live.left <= live.report_seconds:
                         raise _NotAllowed("the sandbox run has ended")
                     await verify()
 

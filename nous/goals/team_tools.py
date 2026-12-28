@@ -239,6 +239,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
             },
+            "minutes": {
+                "type": "integer", "minimum": 1,
+                "description": "Optional time for a sandbox or Server task, up to the owner's limit. "
+                "Use for long builds, full test runs and long dry runs. Leave out for research or ratings.",
+            },
             "token_cap": {
                 "type": "integer", "minimum": 20000, "maximum": 2000000,
                 "description": "Defaults to the goal's task cap. Hard tasks may get more, within the owner's ceiling.",
@@ -1458,6 +1463,10 @@ class TeamTools:
             persona = await worker_options.resolve_persona(self._heart, settings, name)
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
+        minutes = kwargs.get("minutes")
+        timed = server or not BOX_TOOLS.isdisjoint(tools)
+        if "minutes" in kwargs and (not timed or type(minutes) is not int or minutes < 1):
+            raise _Refused("minutes must be a positive whole number for a sandbox or Server task")
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
         redo_of = ("task", retry) if retry else ("continues", continues) if continues else None
         preserved = None
@@ -1501,6 +1510,13 @@ class TeamTools:
                 continued = continues or retry
                 if continued is not None and continued in history.by_n:
                     floor = _highest_failure(history, continued)
+                    if timed and minutes is None:
+                        prior = history.by_n[retry or continued].task
+                        minutes = (prior.selection or {}).get("minutes")
+        if minutes is not None:
+            selection["minutes"] = min(minutes, settings.team_task_max_minutes)
+            if minutes > settings.team_task_max_minutes:
+                note = f"Time cut to the owner's limit of {settings.team_task_max_minutes} minutes. {note}".strip()
         if difficulty is None:
             raise _Refused(DIFFICULTY_MISSING)
         model, source = _pick_model(settings, difficulty, model_named, model, floor, preserved)
@@ -2476,12 +2492,15 @@ class TeamTools:
                 # The owner's list as it is now, after the last await before the run: a model taken off it starts
                 # nothing, and none is picked instead.
                 _model_allowed(settings, asked.model)
+                minutes = (task.selection or {}).get("minutes")
+                if minutes:
+                    carry["team_minutes"] = minutes
                 run = await self._heart.subtasks.create(
                     task=self._text_of(asked) + (
                         "\n" + server_work.instructions(goal.server_access) if task.server_run else ""
                     ),
                     priority="low",
-                    timeout=min(
+                    timeout=minutes * 60 if minutes else min(
                         settings.subtask_default_timeout
                         if BOX_TOOLS.isdisjoint(asked.tools)
                         else team_task.BOX_SECONDS,
@@ -3507,6 +3526,18 @@ class TeamTools:
                     state += f" (task_assign(resume={task.n}) to continue)"
             cap = task.extended_to or task.token_cap
             line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {cap:,}"
+            if task.run_id is not None:
+                line += f", run {task.run_id}"
+            if view.run:
+                run = view.run
+                used = (run.completed_at or datetime.now(UTC)) - run.started_at if run.started_at else timedelta()
+                line += f", time {max(0, used.total_seconds()) / 60:.1f} of {run.timeout_seconds / 60:g} min"
+                if run.final_outcome == "timed_out":
+                    line += " (time limit reached)"
+                elif limit := (run.report_jsonb or {}).get("stopped_by"):
+                    line += f" (limit reached: {limit})"
+            elif minutes := (task.selection or {}).get("minutes"):
+                line += f", time 0 of {minutes} min"
             if view.run and (view.run.report_jsonb or {}).get("status") == "question":
                 question = view.run.report_jsonb.get("questions") or view.run.report_jsonb.get("blocked_reason", "")
                 line += f". Has a question. Answer with continues={task.n} and brief. {IS_DATA}\n"
@@ -3515,8 +3546,6 @@ class TeamTools:
                 line += f" (extensions: {task.extensions})"
             if view.partial_cap and view.run:
                 line += f"\n{IS_DATA}\n{data_lines(redact_output(view.run.result or ''))}"
-            if task.run_id is not None:
-                line += f", run {task.run_id}"
             if view.run and (notice := (view.run.metadata_ or {}).get("held_file_notice")):
                 line += f"\n{notice}"
             if task.continues_n is not None:

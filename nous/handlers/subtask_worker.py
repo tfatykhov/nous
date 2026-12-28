@@ -69,7 +69,8 @@ def bound_by_max_timeout(subtask: Subtask) -> bool:
     """Whether NOUS_SUBTASK_MAX_TIMEOUT binds ``subtask`` when it starts: a task that no creator setting its own time
     limit made (a spawned task, a goal session's first task)."""
     metadata = subtask.metadata_ or {}
-    return subtask.dag_node_id is None and not any(marker in metadata for marker in OWN_TIME_LIMIT_MARKERS)
+    return (subtask.dag_node_id is None and not any(marker in metadata for marker in OWN_TIME_LIMIT_MARKERS)
+            and team_task.assigned_minutes(subtask) is None)
 
 
 def start_timeout(subtask: Subtask, settings: Settings) -> int:
