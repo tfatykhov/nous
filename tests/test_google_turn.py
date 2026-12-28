@@ -150,12 +150,15 @@ async def test_private_followup_is_absent_from_every_record(db, caplog, source, 
 
 
 @pytest.mark.parametrize("stream", [True, False])
-async def test_asking_about_a_gmail_update_is_private_before_offering_tools(stream, monkeypatch):
+@pytest.mark.parametrize("source", ["gmail", "mail"])
+async def test_asking_about_a_mail_update_is_private_before_offering_tools(stream, source, monkeypatch):
     from types import SimpleNamespace
 
-    from test_tool_call_recording import _Spy
+    from test_turn_record import _TurnSpy
 
-    spy = _Spy()
+    from nous.heart.chat_transcript import MAIL_REPLY
+
+    spy = _TurnSpy()
     runner, _ = _runner(recorder=spy, tool_context_policy_mode="off", tool_offered_set_enforcement_mode="off")
     runner._heart.learn = AsyncMock()
     blocked = AsyncMock(return_value=response("ran"))
@@ -168,7 +171,7 @@ async def test_asking_about_a_gmail_update_is_private_before_offering_tools(stre
         return original(ctx, *args, **kwargs)
 
     monkeypatch.setattr(runner, "_offered_tools", offered)
-    about = SimpleNamespace(source_key="gmail:fixture", body=PRIVATE)
+    about = SimpleNamespace(source_key=f"{source}:fixture", body=PRIVATE)
     rounds = [[("first", "web_fetch", {"url": "https://example.invalid", "reason": PRIVATE})]]
     try:
         if stream:
@@ -182,7 +185,11 @@ async def test_asking_about_a_gmail_update_is_private_before_offering_tools(stre
     finally:
         runner._api_shared = True
         await runner.close()
-    assert seen and seen[0].mail.google == {"gmail"} and seen[0].mail.opened and seen[0].mail.unknown
+    assert seen and seen[0].mail.opened and seen[0].mail.unknown
+    assert seen[0].mail.google == ({"gmail"} if source == "gmail" else set())
+    assert spy.turns and spy.turns[0].reply_text == MAIL_REPLY
+    seen[0].read_google("google-calendar", CAL)
+    assert mail_refusal(seen[0], "web_search", {}, None)
     assert seen[0].outside and seen[0].private_reads
     blocked.assert_not_awaited()
     assert spy.records and PRIVATE not in str(spy.records)

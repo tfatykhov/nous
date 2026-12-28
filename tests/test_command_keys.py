@@ -265,3 +265,15 @@ def test_unavailable_accounts_never_fall_back(monkeypatch, missing):
     with pytest.raises(KeyProblem, match="isolated"):
         with command_account():
             pytest.fail("unavailable account was offered")
+
+
+@pytest.mark.parametrize("source", ["mail", "gmail"])
+async def test_even_an_unattended_key_is_unavailable_in_chat_about_mail(store, dispatcher, source):
+    await store.commands.change(NAME, {**FIELDS, "unattended": True}, "PUT")
+    ctx = ExecutionContext(kind="interactive", session_id="local")
+    ctx.read_update(SimpleNamespace(source_key=f"{source}:fixture"))
+    assert "Synthetic lookup" not in str(store.commands.describe(dispatcher.available_tools("task"), ctx))
+    for tool, args in [("bash", {"command": "true"}), ("run_python", {"code": "print(1)"})]:
+        _, failed = await dispatcher.dispatch(tool, {**args, "keys": [NAME]}, context=ctx)
+        assert failed
+    assert (await store.commands.listing())[0]["last_used"] is None
