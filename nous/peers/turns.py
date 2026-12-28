@@ -352,7 +352,12 @@ class Turns:
                         raise Refused(decisions.STALE)
                     card = decisions.reserve(root, peer, "withdraw", [row])
             if answer:
-                return await self.answer(peer, row, value)
+                try:
+                    return await self.answer(peer, row, value)
+                except Refused:  # nothing was sent, so the person can answer again
+                    async with self.net.locked(peer.id) as (s, _, _):
+                        (await s.get(PeerEvent, (self.net.agent, peer.id, row.id))).status = "question"
+                    raise
             await decisions.push(self.surfaces, card)
             return "Check the phone card to take this back."
         async with self.net.db.session() as s:

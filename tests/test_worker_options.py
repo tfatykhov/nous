@@ -104,12 +104,12 @@ def test_a_class_that_states_no_reach_counts_as_both(monkeypatch):
 # What each handler returns and sends, held here so a change of one is a change of both.
 PRIVATE = {"recall_deep", "read_file", "get_procedure", "list_tasks", "list_decisions", "db_query", "learn_fact"}
 PRIVATE |= {"cancel_task", "heartbeat_check_manage", "dag_manage", "compose_surface"}
-PRIVATE |= {"read_email", "run_python", "bash", "spawn_task", "spawn_sync", "send_file", "send_email"}
+PRIVATE |= {"read_email", "run_python", "bash", "spawn_task", "spawn_sync", "send_file", "send_email", "message_nous"}
 OUT = {"web_search", "web_fetch", "browser_task", "learn_skill", "compose_surface", "run_python", "bash", "spawn_task"}
 OUT |= {"read_email", "spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "send_file", "send_email"}
 # What is put in the sandbox can be sent from there.
 BOX = {"box_run", "box_keep"}
-OUT |= BOX
+OUT |= BOX | {"message_nous"}
 
 
 def test_the_reach_of_each_tool():
@@ -201,6 +201,7 @@ NEITHER = {
     "recall_deep",
     "record_decision",
     "resolve_decisions",
+    "message_nous",
     "send_email",
     "send_file",
     "show_chart",
@@ -236,7 +237,7 @@ def _listable() -> list[str]:
 
 
 def test_what_a_list_may_name():
-    refused = RUNS_OR_STARTS | HARNESS_TOOLS | {"resolve_decisions", "send_file", "send_email", "read_email"}
+    refused = RUNS_OR_STARTS | HARNESS_TOOLS | {"resolve_decisions", "send_file", "send_email", "read_email", "message_nous"}
     assert set(_listable()) == set(TOOL_CLASSES) - refused
     for name in [*refused, "not_a_tool", "mcp__notes__search", ""]:
         with pytest.raises(WorkerOptionsError, match="cannot be listed"):

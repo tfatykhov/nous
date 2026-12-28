@@ -145,7 +145,7 @@ async def receive_one(turns, connection):
                 return
             if row.kind == "answer":
                 original = await s.get(PeerEvent, (net.agent, connection, row.target))
-                row.context = {"seen": original.context.get("keys", [])}
+                row.context = {"seen": sorted({*row.context.get("seen", []), *original.context.get("keys", [])})}
                 row.status = "done"
             else:
                 today = now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -161,7 +161,7 @@ async def receive_one(turns, connection):
                 if (used or 0) + RESERVE > DAILY_TOKENS:
                     return
                 row.tokens, row.status = RESERVE, "processing"
-                row.context = {"started": now().isoformat()}
+                row.context = {**row.context, "started": now().isoformat()}
                 facts, sensitive = await recall(s, net.agent, row.body)
         if row.kind == "answer":
             await route_answer(turns, peer, row, original)

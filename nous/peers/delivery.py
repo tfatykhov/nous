@@ -105,7 +105,12 @@ class Delivery(Pairing):
                     PeerEvent.outgoing,
                     (PeerEvent.status == "waiting") | ((PeerEvent.status == "approval") & PeerEvent.seq.is_not(None)),
                 )
-                .order_by(PeerEvent.seq.nulls_last(), PeerEvent.created, PeerEvent.id)
+                .order_by(
+                    PeerEvent.seq.nulls_last(),
+                    PeerEvent.kind != "withdraw",  # a pause that holds a draft does not hold what is taken back
+                    PeerEvent.created,
+                    PeerEvent.id,
+                )
                 .limit(1)
             )
             if head:

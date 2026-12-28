@@ -131,6 +131,9 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     # leave the host — NOT compensable (cannot unsend)
     "send_file": _reach(_EXTERNAL, private=True, out=True),  # reads the file it sends
     "send_email": _reach(_EXTERNAL, private=True, out=True),  # reads the files it attaches
+    # another person's Nous: notes come from there, text goes there; its two reading actions are rated in
+    # classify_side_effect
+    "message_nous": _reach(ToolClass("external", ingress="outside"), private=True, out=True),
     # F125: a command in the separate box, and a file of it: what is there can be sent, so both state sends_out
     "box_run": _reach(_WRITE_OUT, private=False, out=True),
     "box_keep": _reach(_WRITE_OUT, private=False, out=True),

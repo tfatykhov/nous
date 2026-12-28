@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import os
+import select
 import sys
 import time
 from datetime import date
@@ -35,6 +36,20 @@ def _alive(pid: int) -> bool:
             return stat.read().rpartition(b")")[2].split()[0] != b"Z"
     except OSError:
         return False
+
+
+def _ended(pid: int) -> bool:
+    """Whether the process is gone, or goes now: a killed one is still there for the moment until the kernel ends it."""
+    try:
+        process = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    try:
+        end = select.poll()
+        end.register(process, select.POLLIN)  # readable once the process has ended
+        return bool(end.poll(10_000))
+    finally:
+        os.close(process)
 
 
 async def test_a_script_gets_the_environment_of_the_agents_commands(monkeypatch, tmp_path):
@@ -155,7 +170,7 @@ async def test_the_script_and_what_it_started_are_stopped(tmp_path, stop):
             await call
     else:
         assert _text(await call) == "Error: execution timed out (3s)"
-    assert not any(_alive(pid) for pid in started) and T.run_python_active_runs() == 0
+    assert all(_ended(pid) for pid in started) and T.run_python_active_runs() == 0
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
@@ -165,9 +180,11 @@ async def test_after_a_normal_end_only_a_process_with_a_session_of_its_own_lives
         f"import subprocess\nresult = subprocess.Popen(['sleep', '30'], start_new_session={own_session}).pid"
     )
     pid = int(_text(answer))
-    assert _alive(pid) is own_session
     if own_session:
+        assert _alive(pid)
         os.kill(pid, 9)
+    else:
+        assert _ended(pid)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")

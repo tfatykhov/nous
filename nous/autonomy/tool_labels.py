@@ -48,6 +48,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "read_email": "Read mail",
         "send_email": "Send mail",
         "send_file": "Send a file to chat",
+        "message_nous": "Write to another person's Nous",
         "spawn_sync": "Start a task and wait",
         "spawn_task": "Start a task",
         "store_identity": "Change the identity",

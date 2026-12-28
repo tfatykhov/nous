@@ -518,6 +518,8 @@ def classify_side_effect(tool_name: str, tool_input: dict[str, Any] | None = Non
         return _classify_bash_command(_extract_bash_command(tool_input))
     if tool_name == "run_python" and code_reaches_network(str(tool_input.get("code") or "")):
         return "external"
+    if tool_name == "message_nous" and tool_input.get("action") in {"read", "recall"}:
+        return "none"  # notes already here
     if tool_name in IRREVERSIBLE_TOOLS:
         return "irreversible"
     if tool_name in EXTERNAL_TOOLS:

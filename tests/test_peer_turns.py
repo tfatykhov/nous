@@ -133,7 +133,7 @@ async def test_modes_are_local_pause_all_and_dashboard_notice(nodes):
     assert len(await rows(c, ac)) == 1
     async with a.db.session() as s:
         notices = (await s.scalars(select(OwnerUpdate).where(OwnerUpdate.agent_id == a.agent))).all()
-    assert len(notices) == 4 and "Off" in notices[1].body
+    assert len(notices) == 4 and sum("Off" in n.body for n in notices) == 1
 
 
 async def test_unknown_name_and_fixed_blocks_do_not_reach_checker(nodes):
@@ -202,6 +202,7 @@ async def test_ask_the_person_with_typed_reply_and_checked_answer(nodes):
     await receive.receive_one(b.turns, ab)
     view = await card(b)
     assert q.id.hex in view.data_model["summary"]
+    assert "2,000" in await b.phone(f"/answer {q.id.hex} " + "x" * 2001)  # refused, still to be answered
     assert "Awaiting" in await b.phone(f"/answer {q.id.hex} Meet after one.")
     assert await tap(b, view) != 200
     assert await tap(b, await card(b)) == 200
@@ -508,3 +509,35 @@ async def test_chat_question_gets_one_answer_without_waking_the_chat(nodes):
     chat.background.assert_awaited_once()
     assert chat.background.await_args.kwargs["session_id"] == "local"
     assert "At noon." in str(chat.background.await_args.args)
+
+
+async def test_a_pause_does_not_hold_what_is_taken_back(nodes):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    note = await queue(a, ab, kind="remember", body="The gate code moved.")
+    await a.dispatch(ab)
+    await queue(a, ab, kind="message", body="The kettle is back.")
+    await a.phone("/between pause")
+    await queue(a, ab, kind="withdraw", target=note.id, body="", topic=note.topic)
+    await a.dispatch(ab)
+    assert [r.status for r in await rows(b, ab) if r.kind == "remember"] == ["withdrawn"]
+    assert not [r for r in await rows(b, ab) if r.kind == "message"]
+
+
+async def test_reading_before_the_worker_keeps_where_a_note_came_from(nodes):
+    a, b = nodes.a, nodes.b
+    ab = await pair(a, b)
+    await queue(b, ab, kind="message", body="The blue lantern is inside the barn.")
+    await b.dispatch(ab)
+    assert "barn" in (await send(a, b.label, "", action="read", ctx=context("early")))[0]
+    await receive.receive_one(a.turns, ab)
+    assert "early" in (await rows(a, ab))[0].context["seen"]
+
+
+def test_background_work_may_use_the_tool_and_reading_is_no_send():
+    from nous.api import tool_policy
+
+    work = ExecutionContext(kind="subtask", session_id="work")
+    assert tool_policy.evaluate(work, TOOL, {"action": "message"}) is None
+    assert tool_policy.classify_side_effect(TOOL, {"action": "message"}) == "external"
+    assert tool_policy.classify_side_effect(TOOL, {"action": "read"}) == "none"
