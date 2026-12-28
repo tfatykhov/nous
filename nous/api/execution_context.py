@@ -17,7 +17,7 @@ from uuid import UUID
 
 from nous import team_task, worker_options
 from nous.api.chat_screens import Screens
-from nous.api.tool_classes import BOX_TOOLS
+from nous.api.tool_classes import BOX_TOOLS, google_tool
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
 ContextKind = Literal[
@@ -140,6 +140,30 @@ class MailTurn:
     notes: dict[str, str] = field(default_factory=dict)
     unknown: bool = False
     offsets: dict[str, int | None] = field(default_factory=dict)
+    google: set[str] = field(default_factory=set)
+    draft_recipients: set[str] = field(default_factory=set, repr=False)
+
+    def draft_note(self, reply: str) -> str:
+        missing = [address for address in sorted(self.draft_recipients) if address not in reply]
+        if not missing:
+            return ""
+        return "Draft saved for " + ", ".join(missing) + ". Nothing was sent."
+
+    @property
+    def calendar_only(self) -> bool:
+        return self.google == {"google-calendar"} and not self.sources
+
+    @property
+    def source_name(self) -> str:
+        if self.calendar_only:
+            return "Calendar"
+        if "google-calendar" in self.google:
+            return "Mail and calendar"
+        return "Mail"
+
+    def private_call(self, name: str) -> bool:
+        """The mailbox keeps its own header-only preview. Other private calls retain no content."""
+        return name != "read_email" and (google_tool(name) or self.opened or self.allowed is not None)
 
 
 @dataclass(frozen=True, slots=True)

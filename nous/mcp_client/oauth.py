@@ -884,7 +884,6 @@ async def refresh_tokens(record: OAuthRecord, http: HttpFactory, allow: frozense
     )
 
 
-
 async def revoke_google(record: OAuthRecord, http: HttpFactory, allow: frozenset[str]) -> bool:
     """Use the fixed Google revocation endpoint. Never include credentials in the URL."""
     if record.issuer.rstrip("/") != google.ISSUER:

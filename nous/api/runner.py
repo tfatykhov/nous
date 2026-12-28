@@ -301,6 +301,25 @@ def _carries_image(content: Any) -> bool:
     return False
 
 
+def _ledger_output(ctx, name, text):
+    return "" if ctx.mail.private_call(name) else diagnostic_copy(text)
+
+
+def _step_input(ctx, name, args):
+    if name == "read_email":
+        # Steps uses only this marker to exclude the reply from extraction after a restart.
+        return {"action": "read"} if args.get("action") == "read" else {}
+    return {} if ctx.mail.private_call(name) else args
+
+
+def _record_action(ctx, ledger, name, args, text, status):
+    if name == "read_email":
+        args = {}  # the ledger extracts the safe header preview from the response
+    elif ctx.mail.private_call(name):
+        args, text = {}, ""
+    ledger.record(name, args, text, status)
+
+
 def _with_alias_note(note: str | None, text: str) -> str:
     """A tool result whose first line is the alias note, when the model called a tool by an old name
     (``AgentRunner._resolve_alias``). Added ahead of any ``[input repaired]`` or harness prefix."""
@@ -838,10 +857,10 @@ class AgentRunner:
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
         recording must not change a turn. The caller checks ``self._tool_call_recorder`` first."""
         try:
-            if name == "read_email" or google_tool(name) or ctx.mail.opened or ctx.mail.allowed is not None:
+            if name == "read_email":
                 reason = None
-                if name != "read_email":
-                    tool_input, result_text = {}, ""
+            elif ctx.mail.private_call(name):
+                reason, tool_input, result_text = None, {}, ""
             tool_input, result_text = recorded(name, diagnostic_copy(tool_input), diagnostic_copy(result_text))
             self._tool_call_recorder.record(
                 ToolCallRecord(
@@ -2955,6 +2974,8 @@ class AgentRunner:
                             if conversation.messages[i].role == "user":
                                 conversation.messages[i] = compact_message_for_history(conversation.messages[i])
                                 break
+                if note := _ctx.mail.draft_note(response_text):
+                    response_text = f"{response_text}\n\n{note}"
                 conversation.messages.append(Message(role="assistant", content=response_text, mail=_ctx.mail.opened))
             except Exception as e:
                 logger.error("API call error: %s", e)
@@ -4422,6 +4443,8 @@ class AgentRunner:
                                 own_reasons,
                                 self._settings.tool_reason_max_chars,
                             )
+                        if target == "read_email" or _ctx.mail.private_call(target):
+                            reason = None
                         yield StreamEvent(type="tool_run", tool_name=target, reason=reason)
 
                         # F120 On: a loader call whose input could not be read is the window's to answer.
@@ -4637,7 +4660,7 @@ class AgentRunner:
                                     started_at=call_started,
                                 )
                             if ledger:
-                                ledger.record(tool_name, tool_input, refusal.text, "blocked")
+                                _record_action(_ctx, ledger, tool_name, tool_input, refusal.text, "blocked")
                             await self._ledger_blocked(
                                 _ctx,
                                 tool_name,
@@ -4687,7 +4710,7 @@ class AgentRunner:
                                         result_text += f"\n{gate_result.suggestion}"
                                     is_error = True
                                     gated = True
-                                    ledger.record(tool_name, dispatch_input, result_text, "blocked")
+                                    _record_action(_ctx, ledger, tool_name, dispatch_input, result_text, "blocked")
                                     await self._ledger_blocked(
                                         _ctx,
                                         tool_name,
@@ -4751,7 +4774,8 @@ class AgentRunner:
                                             keyed=send_key is not None,
                                         )
                                         if ledger:
-                                            ledger.record(
+                                            _record_action(
+                                                _ctx, ledger,
                                                 tool_name,
                                                 dispatch_input,
                                                 _snap_blocked,
@@ -4765,7 +4789,8 @@ class AgentRunner:
                                 elif suppressed is not None:
                                     result_text, is_error = suppressed.text, suppressed.is_error
                                     if ledger:
-                                        ledger.record(
+                                        _record_action(
+                                            _ctx, ledger,
                                             tool_name,
                                             dispatch_input,
                                             result_text,
@@ -4825,7 +4850,7 @@ class AgentRunner:
                                     await self._ledger_close(
                                         entry_id,
                                         _status,
-                                        result_text,
+                                        _ledger_output(_ctx, tool_name, result_text),
                                         output_of=tool_name,
                                         external_ref=outcome.external_ref,
                                         keyed=send_key is not None,
@@ -4844,7 +4869,8 @@ class AgentRunner:
                                         result_text = f"{_unrevertible_note}\n{result_text}"
                                     # F026: Record in execution ledger (post-dispatch)
                                     if ledger:
-                                        ledger.record(
+                                        _record_action(
+                                            _ctx, ledger,
                                             tool_name,
                                             dispatch_input,
                                             result_text,
@@ -4946,7 +4972,7 @@ class AgentRunner:
                         yield StreamEvent(
                             type="tool_end",
                             tool_name=tool_name,
-                            tool_input={} if is_error else dispatch_input,
+                            tool_input={} if is_error else _step_input(_ctx, tool_name, dispatch_input),
                             is_error=is_error,
                             failure=failure,
                         )
@@ -4992,6 +5018,11 @@ class AgentRunner:
                         shown.append(response_text)
                         yield StreamEvent(type="text_delta", text=response_text)  # it did not come from the stream
 
+                if note := _ctx.mail.draft_note(response_text):
+                    addition = "\n\n" + note
+                    response_text += addition
+                    show(addition)
+                    yield StreamEvent(type="text_delta", text=addition)
                 keep_reply("done")
 
             except Exception as e:
@@ -5181,7 +5212,7 @@ class AgentRunner:
             pass
         if ledger:
             record_status = "blocked" if refused_by else "success" if status == "ran" else "error"
-            ledger.record("web_fetch", args, text, record_status)
+            _record_action(ctx, ledger, "web_fetch", args, text, record_status)
         if self._tool_call_recorder:
             self._note_tool_call(
                 ctx,
@@ -5299,7 +5330,8 @@ class AgentRunner:
                         keyed=send_key is not None,
                     )
                     if ledger:
-                        ledger.record(
+                        _record_action(
+                            ctx, ledger,
                             tool_name,
                             tool_input,
                             _snap_blocked2,
@@ -5336,7 +5368,7 @@ class AgentRunner:
             elif lapsed is not None:
                 await self._ledger_close(entry_id, "blocked", lapsed, keyed=send_key is not None)
                 if ledger:
-                    ledger.record(tool_name, tool_input, lapsed, "blocked")
+                    _record_action(ctx, ledger, tool_name, tool_input, lapsed, "blocked")
                 result_text, is_error = lapsed, True
             else:
                 keyed = send_key is not None
@@ -5427,8 +5459,7 @@ class AgentRunner:
                 await self._ledger_close(
                     entry_id,
                     _status2,
-                    "" if (ctx.mail.allowed is not None or ctx.mail.opened) and tool_name != "read_email"
-                    else diagnostic_copy(result_text),
+                    _ledger_output(ctx, tool_name, result_text),
                     output_of=tool_name,
                     external_ref=outcome.external_ref,
                     keyed=keyed,
@@ -5934,7 +5965,9 @@ class AgentRunner:
                     result_text, is_error = await extra_tools[name][1](**received.args)
                     total_usage["tool_calls"] += 1
                     if ledger:
-                        ledger.record(name, received.args, result_text, "error" if is_error else "success")
+                        _record_action(
+                            ctx, ledger, name, received.args, result_text, "error" if is_error else "success"
+                        )
                 else:
                     result_text, is_error = f"Tool error: '{name}' did not run: only the final report did.", True
                 all_tool_results.append(
@@ -6448,7 +6481,7 @@ class AgentRunner:
                                 started_at=call_started,
                             )
                         if ledger:
-                            ledger.record(tool_name, tool_input, refusal.text, "blocked")
+                            _record_action(ctx, ledger, tool_name, tool_input, refusal.text, "blocked")
                         await self._ledger_blocked(
                             ctx,
                             tool_name,
@@ -6493,7 +6526,7 @@ class AgentRunner:
                                     result_text += f"\n{gate_result.suggestion}"
                                 is_error = True
                                 gated = True
-                                ledger.record(tool_name, tool_input, result_text, "blocked")
+                                _record_action(ctx, ledger, tool_name, tool_input, result_text, "blocked")
                                 await self._ledger_blocked(
                                     ctx,
                                     tool_name,
@@ -6566,7 +6599,8 @@ class AgentRunner:
                         # (a 2c claim about the first send stays grounded); a
                         # refused one records blocked.
                         if ledger:
-                            ledger.record(
+                            _record_action(
+                                ctx, ledger,
                                 tool_name,
                                 tool_input,
                                 result_text,
@@ -6581,7 +6615,7 @@ class AgentRunner:
                     # lines it is served, and a page compressed loses some of them.
                     compress_result = (
                         None
-                        if ctx.review or tool_name == "read_email" or google_tool(tool_name)
+                        if ctx.review or tool_name == "read_email" or ctx.mail.private_call(tool_name)
                         else await smart_compress(
                             tool_name,
                             tool_input,
@@ -7743,9 +7777,11 @@ Rules:
         result.response_text = result.full_reply = MAIL_REPLY
         result.thinking_blocks = []
         for tool in result.tool_results:
-            if tool.tool_name == "read_email" or google_tool(tool.tool_name):
+            if tool.tool_name == "read_email":
                 tool.arguments, tool.result = recorded(tool.tool_name, tool.arguments, tool.result)
-        if ctx.kind != "interactive" or not answer or result.error:
+            elif ctx.mail.private_call(tool.tool_name):
+                tool.arguments, tool.result, tool.error = {}, None, None
+        if ctx.mail.google or ctx.kind != "interactive" or not answer or result.error:
             return  # the mailbox check owns its own atomic checkpoint
         content, tags = chat_summary(ctx.mail.sources, answer)
         try:

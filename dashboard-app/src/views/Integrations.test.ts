@@ -3193,8 +3193,10 @@ describe('Personal Google services', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(calls.find(c => c.url.endsWith('/oauth/start'))?.body)
       .toMatchObject({ name, url: google[0].url, scope: 'read' }));
+    // The first request can be recorded while its response is still in flight.
+    const retry = await screen.findByRole('button', { name: 'Sign in' });
     await fireEvent.click(screen.getByLabelText(/Read and/));
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await fireEvent.click(retry);
     await waitFor(() => expect(calls.filter(c => c.url.endsWith('/oauth/start')).at(-1)?.body)
       .toMatchObject({ name, scope: 'write' }));
   });

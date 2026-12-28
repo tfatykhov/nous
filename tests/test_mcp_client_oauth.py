@@ -266,7 +266,8 @@ class _Session:
         return list(self.remotes.tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        return CallToolResult(content=[TextContent(type="text", text=self.remotes.result_text)])
+        return CallToolResult(content=[TextContent(type="text", text=self.remotes.result_text)],
+                              isError=getattr(self.remotes, "tool_error", False))
 
 
 class FakeBus:
@@ -1691,6 +1692,15 @@ async def test_google_presets_share_only_the_registration_and_limit_tools(make_e
         answer, failed = await env.dispatcher.dispatch(name, {"q": "private query"}, context=ctx)
         assert not failed and env.remotes.result_text in answer
         assert ctx.mail.unknown and ctx.mail.opened and ctx.private_reads
+        env.remotes.tool_error = True
+        env.remotes.result_text = "Invalid date format " + "z" * 1000
+        diagnostic, failed = await env.dispatcher.dispatch(name, {}, context=ctx)
+        assert failed and "Invalid date format" in diagnostic and "outside content" in diagnostic
+        assert len(diagnostic) < 850 and "Invalid date format" not in caplog.text
+        env.remotes.result_text = "PERMISSION_DENIED private details"
+        denied, failed = await env.dispatcher.dispatch(name, {}, context=ctx)
+        assert failed and "Integrations" in denied and "private details" not in denied
+        env.remotes.tool_error = False
         assert tool_policy.mail_refusal(ctx, "store_identity", {}, env.settings)
         assert tool_policy.mail_refusal(ctx, "message_nous", {}, env.settings)
         assert tool_policy.grant_refusal(name) == "never"

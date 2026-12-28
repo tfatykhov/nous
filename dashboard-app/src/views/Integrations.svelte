@@ -965,30 +965,29 @@
             </form>
 
             {#if !google}
-            {#key JSON.stringify([s.name, s.url, s.team_artifact_max_bytes])}
-            <form class="call-limit" onsubmit={(e) => { e.preventDefault(); void saveArtifactLimit(s, e.currentTarget); }}>
-                <label for="mcp-artifact.{s.name}">Team file request limit (bytes)</label>
-                <div class="call-limit-row">
-                  <input id="mcp-artifact.{s.name}" name="bytes" type="number" min="0" max={maxArtifactBytes} step="1"
-                    required value={s.team_artifact_max_bytes} disabled={!!inFlight} aria-describedby="mcp-artifact-hint.{s.name}" />
-                  <Button type="submit" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={!!inFlight}>Save file limit</Button>
-                </div>
-                <p id="mcp-artifact-hint.{s.name}" class="hint">Enter 0 to turn transfers off. The limit includes the encoded file and the rest of the request, up to 16 MiB.</p>
-              </form>
-            {/key}
+              {#key JSON.stringify([s.name, s.url, s.team_artifact_max_bytes])}
+                <form class="call-limit" onsubmit={(e) => { e.preventDefault(); void saveArtifactLimit(s, e.currentTarget); }}>
+                  <label for="mcp-artifact.{s.name}">Team file request limit (bytes)</label>
+                  <div class="call-limit-row">
+                    <input id="mcp-artifact.{s.name}" name="bytes" type="number" min="0" max={maxArtifactBytes} step="1"
+                      required value={s.team_artifact_max_bytes} disabled={!!inFlight} aria-describedby="mcp-artifact-hint.{s.name}" />
+                    <Button type="submit" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={!!inFlight}>Save file limit</Button>
+                  </div>
+                  <p id="mcp-artifact-hint.{s.name}" class="hint">Enter 0 to turn transfers off. The limit includes the encoded file and the rest of the request, up to 16 MiB.</p>
+                </form>
+              {/key}
 
-            {#key JSON.stringify([s.name, s.url])}
-              <FileOperations server={s} disabled={!!inFlight} save={async (file_operations, revision) => {
-                let saved = false;
-                await act(s.name, 'operations', s.name, async () => {
-                  await updateServer(s.name, {file_operations, expected_file_operations_revision: revision});
-                  saved = true;
-                  return {text: 'File operations saved.', ok: true};
-                });
-                return saved;
-              }} />
-            {/key}
-
+              {#key JSON.stringify([s.name, s.url])}
+                <FileOperations server={s} disabled={!!inFlight} save={async (file_operations, revision) => {
+                  let saved = false;
+                  await act(s.name, 'operations', s.name, async () => {
+                    await updateServer(s.name, {file_operations, expected_file_operations_revision: revision});
+                    saved = true;
+                    return {text: 'File operations saved.', ok: true};
+                  });
+                  return saved;
+                }} />
+              {/key}
             {/if}
             <div class="key">
               <p class="key-line">{keyLine(s.auth, oauthAvailable && secretsAvailable)}</p>

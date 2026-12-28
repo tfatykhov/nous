@@ -803,7 +803,8 @@ class McpClientManager:
         # Apply the ceiling on every reload, including seeded rows, scope changes and sign-out.
         limited = []
         for config, tools in rows:
-            if service := google.service(config.url):
+            service = google.service(config.url)
+            if service or config.name in google.SERVICES:
                 secret = secrets.get(config.name)
                 record = (
                     self.stored_oauth(config.name, config.url, secret) if secret and secret.kind == "oauth" else None
@@ -1632,8 +1633,6 @@ class McpClientManager:
                 server.drop(session)
             logger.warning("MCP client: %s failed (%s)", name, error_class(exc))
             return _error(f'the call to the MCP server "{server_name}" failed: {safe_error(exc)}.'), refusal()
-        if google.service(server.url) and raw.isError:
-            return _error("Google could not complete this request. Check access on Integrations."), None
         if conn.refused is None:  # answered on a connection that was refused nothing: the listing's status clears
             server.refusal = None
         dropped = False
@@ -1656,6 +1655,14 @@ class McpClientManager:
             )
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
+        if google.service(server.url) and raw.isError:
+            text, _ = await asyncio.to_thread(flatten_result, raw, min(600, self._max_chars), withheld)
+            if any(code in text.casefold() for code in (
+                "unauthenticated", "permission_denied", "permission denied", "invalid_token",
+                "insufficient_scope", "insufficient authentication scopes", "unauthorized", "forbidden",
+            )):
+                return _error("Google refused access. Check the connection and permissions in Integrations."), None
+            return _error(wrap_result(server_name, text)), None
         outcome = current_outcome()
         links = not uploaded and outcome is not None and outcome.resource_link_tool == name
         # The owner's switch on this server's row.

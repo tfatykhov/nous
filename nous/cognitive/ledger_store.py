@@ -952,8 +952,7 @@ class LedgerStore:
             side_effect = classify_side_effect(tool_name, tool_input)
             if side_effect == "none":
                 return None
-            private = (google_tool(tool_name) or tool_name == "read_email"
-                       or context.mail.opened or context.mail.allowed is not None)
+            private = tool_name == "read_email" or context.mail.private_call(tool_name)
             tool_input = {} if private else diagnostic_copy(tool_input)
             result_summary = diagnostic_copy(result_summary)
             row = ExecutionLedgerEntry(
