@@ -1029,6 +1029,9 @@ async def create_components(settings: Settings) -> dict:
             await database.disconnect()
             raise
     await run_migrations(database.engine)  # Apply pending SQL migrations
+    from nous import sharing
+
+    await sharing.start(database, settings)
     await _rollback_continuation(settings, database)
 
     # Load runtime config overrides from DB (must be after migrations)

@@ -329,6 +329,7 @@ AUTONOMY_ROUTE_SET = {
     ("GET", "/autonomy/tools"),
     ("PUT", "/autonomy/tools/{tool}"),
     ("DELETE", "/autonomy/tools/{tool}"),
+    ("POST", "/autonomy/sharing"),
     ("GET", "/autonomy/settings"),
     ("PUT", "/autonomy/settings/{key}"),
     ("DELETE", "/autonomy/settings/{key}"),
@@ -643,7 +644,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
     }
     assert chat_guarded == CHAT_ROUTE_SET
     assert len(GOAL_ROUTE_SET) == 34
-    assert len(AUTONOMY_ROUTE_SET) == 17
+    assert len(AUTONOMY_ROUTE_SET) == 18
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2
 

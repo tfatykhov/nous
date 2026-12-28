@@ -210,6 +210,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("PUT", "/autonomy/tools/{tool}"): OWNER,
     ("DELETE", "/autonomy/tools/{tool}"): OWNER,
     # Settings to UI: the settings the owner changes live (reads included)
+    ("POST", "/autonomy/sharing"): OWNER,
     ("GET", "/autonomy/settings"): OWNER,
     ("PUT", "/autonomy/settings/{key}"): OWNER,
     ("DELETE", "/autonomy/settings/{key}"): OWNER,

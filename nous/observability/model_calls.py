@@ -75,6 +75,7 @@ PURPOSES: frozenset[str] = frozenset(
         "procedure_coverage",  # does a stored procedure already teach this new lesson (ProcedureLearner)
         "strategy_card",
         "sleep_reflection",
+        "share_candidates",
         "sleep_contradiction",
         "sleep_merge",
         "job_fix",

@@ -96,6 +96,11 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class SharingChange(_Body):
+    name: str | None = None
+    withdraw: str | None = None
+
+
 class LimitChange(_Body):
     """``PUT /autonomy/limits/{key}``: the new value. Its type and range are the store's to judge (the sentence
     names the range)."""
@@ -672,13 +677,26 @@ def build_autonomy_routes(
             return failed("reading the changes", exc)
         return JSONResponse({"enabled": True, "changes": [change_row(change) for change in changes]})
 
+    async def change_sharing(request: Request) -> Response:
+        from nous import sharing
+
+        try:
+            body = await _parse(request, SharingChange)
+            await sharing.change(database, settings, **body.model_dump())
+            return JSONResponse(await sharing.overview(database, settings))
+        except (_BadRequest, sharing.Refused) as exc:
+            return _error(400, str(exc))
+
     async def settings_list(request: Request) -> Response:
         """GET /autonomy/settings"""
+        from nous import sharing
+
+        extra = {"sharing": await sharing.overview(database, settings)} if sharing.enabled(settings) else {}
         current = store_now()
         if current is None:
-            return JSONResponse({"enabled": False})
+            return JSONResponse({"enabled": False, **extra})
         if not current.loaded:
-            return JSONResponse(not_loaded(current))
+            return JSONResponse({**not_loaded(current), **extra})
         try:
             last = await current.last_changes(setting.key for setting in registry.SETTINGS)
         except Exception as exc:
@@ -688,6 +706,7 @@ def build_autonomy_routes(
                 "enabled": True,
                 "loaded": True,
                 "kill_switch": bool(settings.settings_overrides_ignored),
+                **extra,
                 "settings": [setting_row(current, s, last.get(s.key)) for s in registry.SETTINGS],
             }
         )
@@ -886,6 +905,7 @@ def build_autonomy_routes(
         guard.route("/autonomy/tools", tools, methods=["GET"]),
         guard.route("/autonomy/tools/{tool}", put_tool, methods=["PUT"]),
         guard.route("/autonomy/tools/{tool}", delete_tool, methods=["DELETE"]),
+        guard.route("/autonomy/sharing", change_sharing, methods=["POST"]),
         guard.route("/autonomy/settings", settings_list, methods=["GET"]),
         guard.route("/autonomy/settings/{key}", put_setting, methods=["PUT"]),
         guard.route("/autonomy/settings/{key}", delete_setting, methods=["DELETE"]),

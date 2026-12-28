@@ -6,7 +6,8 @@ Use a separate database, login, workspace, Telegram bot and provider accounts. T
 
 1. Back up the cluster and check the [owner database roles](database-roles.md). The owner must use `nous_app`. **Initialization removes PUBLIC CONNECT on every non-template database in this cluster.** Check for clients relying on that grant and grant each its own access first. The script leaves host authentication rules alone. Run it only on a server you administer.
 2. Supply the variables below through a private operator environment outside the checkout. Do not print resolved Compose configuration. Use a separate provider account with a hard monthly cap. Give the bot a private sender and use the same bot for scheduled delivery.
-3. Use Bash on the Docker host. Set `PG_CONTAINER` to the existing PostgreSQL container. Use a dedicated project and the optional Compose file on its own so updates cannot recreate the owner's services.
+3. Before connecting a member, configure the owner's commands to run as `nous-shell`. Follow the workspace preparation for [NOUS_COMMAND_USER](environment-variables.md) first. Recreate the owner API with the updated Compose file. Only this API mounts the transfer volume for writing. With an empty command user the API gets a disconnected volume and sharing stays off.
+4. Use Bash on the Docker host. Set `PG_CONTAINER` to the existing PostgreSQL container. Use a dedicated project and the optional Compose file on its own so updates cannot recreate the owner's services.
 
 | Operator variable | Value |
 |---|---|
@@ -16,6 +17,7 @@ Use a separate database, login, workspace, Telegram bot and provider accounts. T
 | `MEMBER_BOT_TOKEN`, `MEMBER_CHAT_ID` | Separate bot and its one allowed private sender |
 | `MEMBER_MODEL_KEY`, `MEMBER_EMBEDDING_KEY`, `MEMBER_SEARCH_KEY` | Separate Anthropic, OpenAI and Brave credentials |
 | `MEMBER_MODEL`, `MEMBER_BACKGROUND_MODEL` | Available chat model and a cheaper model for summaries and fact extraction |
+| `MEMBER_SHARE_VOLUME` | Exact name of the owner project's `member-shares` volume. Check the project and volume before connecting it. Only the member API mounts it, read only. |
 | `MEMBER_DB_NETWORK` | Optional dedicated bridge name, default `nous-member-db` |
 
 ## Start once
@@ -39,6 +41,14 @@ The API has no published port. Its two bridges connect it to the bot and databas
 
 ## Verify and update
 
-Run `scripts/ops/member_db.sh check "$PG_CONTAINER"` after any change to roles or databases. Remember to remove PUBLIC CONNECT on new databases too. Check that a private test chat can recall a new fact, that the scheduled reply goes to that chat, and that another sender gets no turn. Ten active reminders are allowed, with at least an hour between runs of each recurring schedule. No dashboard, connected home tools or sharing are enabled.
+Run `scripts/ops/member_db.sh check "$PG_CONTAINER"` after any change to roles or databases. Remember to remove PUBLIC CONNECT on new databases too. Check that a private test chat can recall a new fact, that the scheduled reply goes to that chat, and that another sender gets no turn. Ten active reminders are allowed, with at least an hour between runs of each recurring schedule. The member has no dashboard or connected home tools.
 
 Back up `nous_member` and its two volumes separately. For updates set the new matching image, stop just the member bot, run `member_compose up -d --wait member-api`, repeat the check and start the bot. Tool list and member policy changes require restart. Use `member_compose stop` to take this instance offline without removing data.
+
+## Share from the owner's chat
+
+On the owner's Settings page enter the member name. It takes effect immediately. Use the owner's companion chat with approval cards enabled or its private Telegram chat with owner verification. Ask to share a line or to make a first list from memories about the member. Check each suggestion for private details. Only a tap on Yes shares the exact line on that card. A new draft replaces all waiting cards.
+
+Ask what is shared or take an item back in chat or Settings. Take back all items before changing the name. Up to 50 lines of 500 characters each can be shared. The member reads them as information on each turn. Taking back removes the line from future prompts. Earlier messages and memories from those conversations remain.
+
+The owner database holds the list. The API replaces `items.json` in the root-only directory on startup and after each change. If Settings warns of a failed update, stop the member API until the file is current. Check the mount and available space, restart the owner API and refresh Settings before restarting the member. A missing or invalid file leaves the member's chat usable without the shared section.

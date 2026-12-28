@@ -1611,6 +1611,16 @@ def build_goal_routes(
         if tap:
             from nous.goals.chat_drafts import choose
 
+            if share := re.fullmatch(r"f099:share:([a-f0-9]{32}):(yes|no)", body.text):
+                from nous import sharing
+
+                try:
+                    answer = await sharing.choose(
+                        database, settings, *share.groups(), proof="telegram", session=str(body.chat_id)
+                    )
+                except sharing.Refused as exc:
+                    return _error(409, str(exc))
+                return JSONResponse({"message": answer})
             if resume := re.fullmatch(r"f099:resume:([a-f0-9]{32})", body.text):
                 from nous.goals.awaiting import resume_current
 

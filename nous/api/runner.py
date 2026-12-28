@@ -6880,6 +6880,12 @@ Rules:
             "companion": self._COMPANION_FORMAT_INSTRUCTIONS,
         }.get(platform if isinstance(platform, str) else "")  # a caller's body can hold anything
 
+        if getattr(self._settings, "member_mode", False) is True:
+            from nous.sharing import member_section
+
+            if shared := member_section():
+                platform_instructions = "\n\n".join(filter(None, [platform_instructions, shared]))
+
         # F036: 3-tier split path
         if self._settings.cache_split_system_prompt and turn_context.sections_by_tier:
             tiers = dict(turn_context.sections_by_tier)  # copy to avoid mutation

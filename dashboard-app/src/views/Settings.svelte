@@ -5,6 +5,7 @@
   import { usePoll } from '../lib/poll';
   import { currentSub, routeHref } from '../lib/router';
   import SubNav from '../lib/ui/SubNav.svelte';
+  import Sharing from './settings/Sharing.svelte';
   import ReadAloud from './settings/ReadAloud.svelte';
   import SettingsGroup from './settings/SettingsGroup.svelte';
   import {
@@ -224,6 +225,12 @@
       <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading || busy !== null}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
     </div>
   </header>
+  {/if}
+
+  {#if !commitments && !gate && answer?.sharing}
+    {#key answer.sharing}
+      <Sharing initial={answer.sharing} />
+    {/key}
   {/if}
 
   {#if gate === 'forbidden'}

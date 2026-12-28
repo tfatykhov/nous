@@ -355,7 +355,7 @@ async def test_existing_profiles_keep_routes_except_implicit_external_review(app
         if shape == "chat" and job == "chat":
             expected = PLAN
         if shape == "work" and (job == "dag_fix" or job not in small | {"chat", "mcp", "reflection", "critic"}):
-            expected, backup = FIRST, None if job == "outside_judge" else "claude-sonnet-4-6"
+            expected, backup = FIRST, None if job in ("outside_judge", "share_candidates") else "claude-sonnet-4-6"
         assert (d.selected(job), d.fallback(job, expected)) == (expected, backup), job
 
 

@@ -16,7 +16,7 @@ GROUPS = {
     "outside_judge brief_judge outcome_detector",
     "Memory": "admission_utility contradiction fact_dedup actionability profile_card entity_profile episode_summarizer "
     "fact_extractor knowledge_extractor enumerative_extractor correction_extractor procedure_learner "
-    "procedure_coverage strategy_card sleep_reflection sleep_contradiction sleep_merge tool_notes",
+    "procedure_coverage strategy_card sleep_reflection sleep_contradiction sleep_merge tool_notes share_candidates",
     "Reading": "query_expansion date_window email_classify file_analysis pdf_transcription",
 }
 JOBS = {job: group for group, jobs in GROUPS.items() for job in jobs.split()}
@@ -30,10 +30,12 @@ STRUCTURED = set(
     "epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
     "goal_help outside_judge brief_judge query_expansion date_window actionability contradiction fact_dedup "
     "dag_fix job_fix sleep_merge sleep_contradiction strategy_card sleep_reflection "
-    "profile_card entity_profile enumerative_extractor".split()
+    "profile_card entity_profile enumerative_extractor share_candidates".split()
 )
 # These checks can receive private records. Only an explicit job or group backup may see them.
-EXPLICIT_BACKUP = {"promise_gate_classifier", "promise_repeat_check", "promise_backing_check", "outside_judge"}
+EXPLICIT_BACKUP = {
+    "share_candidates", "promise_gate_classifier", "promise_repeat_check", "promise_backing_check", "outside_judge"
+}
 SETTING = {
     "goal_review": "goal_review_model",
     "chat": "model",
@@ -110,6 +112,7 @@ STOPS = {
     "procedure_coverage": "A procedure already covered can be saved again.",
     "strategy_card": "No strategy card is made for this decision.",
     "sleep_reflection": "This sleep run adds no reflection from this call.",
+    "share_candidates": "No suggestions for the member are shown.",
     "tool_notes": "Unresolved patterns are offered again next sleep.",
     "email_classify": "The email gets no model classification.",
     "sleep_contradiction": "Without an answer, both memories stay.",
@@ -124,6 +127,7 @@ STOPS = {
     "dag_fix": "The failed step stays unresolved.",
 }
 LABELS = {
+    "share_candidates": "Sharing suggestions",
     "mcp": "Connected tools",
     "critic": "Conversation review",
     "epistemic_gate": "Evidence check",
