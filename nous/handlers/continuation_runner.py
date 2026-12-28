@@ -28,7 +28,7 @@ from nous import cancel_provenance, worker_options
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext, TurnModel
-from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, tool_class
+from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, google_tool, tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration, permission_resume
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
@@ -404,7 +404,7 @@ def make_propose_action_executor(
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
-        if tool == "read_email":
+        if tool == "read_email" or google_tool(tool):
             return "Error: mailbox reads cannot be proposed for background work.", True
         if tool == "message_nous":  # its own check asks the owner where that is needed
             return "Error: a message to a connected Nous cannot be proposed for background work.", True

@@ -51,6 +51,7 @@ from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_serv
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ValidationError
 
+from nous.mcp_client import google
 from nous.mcp_client.bridge import error_class
 from nous.mcp_client.config import BlockedAddress, token_ok, url_chars_problem, url_problem
 from nous.mcp_client.secrets import OAuthRecord
@@ -436,7 +437,15 @@ async def discover(url: str, http: HttpFactory, allow: frozenset[str], scope: st
                 raise OAuthProblem(502, f"the provider's {what} could not be resolved ({error_class(exc)})") from None
     hint = extract_scope_from_www_auth(answer) if answer is not None else None
     listed = prm_scopes if prm_scopes is not None else metadata.scopes_supported
-    chosen = scope or _scope(hint) or (_scope(" ".join(listed)) if listed else None)
+    if service := google.service(url):
+        if (url != google.SERVICES[service] or issuer.rstrip("/") != google.ISSUER
+                or token_endpoint != google.TOKEN or urlsplit(authorization_endpoint).netloc != "accounts.google.com"):
+            raise OAuthProblem(502, "The Google sign-in addresses did not match.")
+        chosen = scope or google.READ[service]
+        if not google.allowed(service, chosen):
+            raise OAuthProblem(400, "Choose one of the listed Google access levels.")
+    else:
+        chosen = scope or _scope(hint) or (_scope(" ".join(listed)) if listed else None)
     methods = metadata.token_endpoint_auth_methods_supported
     return Discovery(
         issuer=issuer,
@@ -595,6 +604,9 @@ class Flow:
             "code_challenge_method": "S256",
             "resource": self.discovery.resource,
         }
+        if self.discovery.issuer.rstrip("/") == google.ISSUER:
+            params.pop("resource")
+            params.update(access_type="offline", prompt="consent")
         if self.discovery.scope:
             params["scope"] = self.discovery.scope
         endpoint = self.discovery.authorization_endpoint
@@ -805,6 +817,8 @@ async def exchange_code(flow: Flow, params: Mapping[str, Any], http: HttpFactory
         "code_verifier": flow.verifier,
         "resource": discovery.resource,
     }
+    if discovery.issuer.rstrip("/") == google.ISSUER:
+        form.pop("resource")
     token = await _token(
         discovery.token_endpoint,
         client.client_id,
@@ -815,6 +829,11 @@ async def exchange_code(flow: Flow, params: Mapping[str, Any], http: HttpFactory
         http,
         allow,
     )
+    if google.service(flow.url):
+        if not token.refresh_token:
+            raise OAuthProblem(409, "Google did not grant lasting access. Sign in again and allow offline access.")
+        if token.scope and set(token.scope.split()) != set((discovery.scope or "").split()):
+            raise OAuthProblem(409, "Google granted different access. Sign in again and approve the selected access.")
     return OAuthRecord(
         issuer=discovery.issuer,
         token_endpoint=discovery.token_endpoint,
@@ -838,7 +857,9 @@ async def refresh_tokens(record: OAuthRecord, http: HttpFactory, allow: frozense
     if not record.refresh_token:
         raise OAuthProblem(409, "there is no refresh token")
     form = {"grant_type": "refresh_token", "refresh_token": record.refresh_token, "resource": record.resource}
-    if record.scope:
+    if record.issuer.rstrip("/") == google.ISSUER:
+        form.pop("resource")
+    elif record.scope:
         form["scope"] = record.scope
     token = await _token(
         record.token_endpoint,
@@ -850,6 +871,9 @@ async def refresh_tokens(record: OAuthRecord, http: HttpFactory, allow: frozense
         http,
         allow,
     )
+    if (record.issuer.rstrip("/") == google.ISSUER and token.scope
+            and set(token.scope.split()) != set((record.scope or "").split())):
+        raise OAuthProblem(409, "Google changed the granted access. Sign in again.")
     return replace(
         record,
         access_token=token.access_token,
@@ -858,3 +882,19 @@ async def refresh_tokens(record: OAuthRecord, http: HttpFactory, allow: frozense
         lifetime=_lifetime(token),
         scope=token.scope or record.scope,
     )
+
+
+
+async def revoke_google(record: OAuthRecord, http: HttpFactory, allow: frozenset[str]) -> bool:
+    """Use the fixed Google revocation endpoint. Never include credentials in the URL."""
+    if record.issuer.rstrip("/") != google.ISSUER:
+        return False
+    try:
+        async with http() as client:
+            status, _, _ = await _request(
+                client, allow, "POST", "https://oauth2.googleapis.com/revoke", "Google revocation",
+                data={"token": record.refresh_token or record.access_token}, read=False,
+            )
+        return status == 200
+    except OAuthProblem:
+        return False

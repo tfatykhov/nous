@@ -241,7 +241,10 @@ async def test_a_missing_or_wrong_header_is_403_and_the_right_one_is_200(make_en
     probe = await _req(env, "POST", "/integrations/mcp/probe", {"name": "alpha", "url": ALPHA}, secret=WRONG)
     assert probe.status_code == 403 and env.remotes.connects == []
     ok = await _req(env, "GET", "/integrations/mcp/servers")
-    assert ok.status_code == 200 and ok.json() == {
+    listing = ok.json()
+    assert [service["name"] for service in listing.pop("google")] == ["gmail", "google-calendar"]
+    assert ok.status_code == 200 and listing == {
+        "oauth_redirect": None,
         "ceilings": {"pinned_servers": False, "background_servers": False}, "tools_per_server": 60,
         "schema_max_chars": 20_000,
         "secrets_available": False, "oauth_available": False, "servers": [],

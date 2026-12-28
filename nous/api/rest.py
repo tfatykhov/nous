@@ -3139,6 +3139,8 @@ def create_app(
                 data = await get_consolidation_data(
                     session, settings.agent_id, limit=limit,
                 )
+            data.update(audit_enabled=settings.consolidation_audit_enabled, sleep_enabled=settings.sleep_enabled,
+                        sleep_timeout=settings.sleep_timeout)
             return JSONResponse(data)
         except Exception as e:
             logger.error("Dashboard consolidation error: %s", e)

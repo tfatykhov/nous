@@ -41,6 +41,7 @@ from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from nous.api.execution_context import ExecutionContext
+from nous.api.tool_classes import google_tool
 from nous.cognitive.execution_ledger import (
     _B64_BLOB,
     _ERROR_REDACT_PATTERNS,
@@ -753,6 +754,8 @@ class LedgerStore:
         if status not in _TERMINAL:
             raise ValueError(f"cannot close a ledger row as {status!r}")
         # Harness notes (output_of None) are not tool output: never in output_text.
+        if google_tool(output_of):
+            result_summary = ""
         if output_of == "read_email":
             from nous.api.tool_record import mail_preview
 
@@ -949,7 +952,8 @@ class LedgerStore:
             side_effect = classify_side_effect(tool_name, tool_input)
             if side_effect == "none":
                 return None
-            private = tool_name == "read_email" or context.mail.opened or context.mail.allowed is not None
+            private = (google_tool(tool_name) or tool_name == "read_email"
+                       or context.mail.opened or context.mail.allowed is not None)
             tool_input = {} if private else diagnostic_copy(tool_input)
             result_summary = diagnostic_copy(result_summary)
             row = ExecutionLedgerEntry(

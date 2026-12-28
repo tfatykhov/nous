@@ -13,12 +13,15 @@
   // the browser back to, for when that page could not reach Nous. A client secret typed here lives only in this
   // panel's state and is cleared once the sign-in starts. Every string from the server is shown as text.
   let {
-    name, url, idPrefix, disabled = false, label = 'Sign in', onDone,
+    name, url, idPrefix, google, redirect, clientSaved = false, disabled = false, label = 'Sign in', onDone,
   }: {
     name: string;
     url: string;
     /** Prefix of this panel's element ids (the add form's and each card's differ). */
     idPrefix: string;
+    google?: import('../../lib/integrations').GoogleService;
+    redirect?: string;
+    clientSaved?: boolean;
     disabled?: boolean;
     label?: string;
     /** The sign-in finished: its id, whether its tokens were already stored with an existing server, and the name and
@@ -27,6 +30,7 @@
   } = $props();
 
   const POLL_MS = 2000;
+  let write = $state(false);
   let advanced = $state<OAuthAdvanced>({ client_id: '', client_secret: '', scope: '' });
   let started = $state<OAuthStart | null>(null);
   /** The name and address the current sign-in was started for. */
@@ -90,7 +94,8 @@
     pasted = '';
     try {
       const target = { name, url };
-      const answer = await startSignIn(target.name, target.url, advanced);
+      const answer = await startSignIn(target.name, target.url,
+        google ? { ...advanced, scope: write ? google.write : google.read, loopback: false } : advanced);
       if (stopped) return; // closed while the start was in flight: no polling for it
       startedFor = target;
       started = answer;
@@ -122,6 +127,39 @@
 
 <div class="oauth">
   {#if !pending && flowState?.status !== 'complete'}
+    {#if google}
+      <fieldset class="grid gap-2">
+        <legend class="font-medium">Access</legend>
+        <label class="loopback min-h-11"><input type="radio" name={idPrefix} bind:group={write} value={false} disabled={disabled || starting} /> Read only</label>
+        <label class="loopback min-h-11"><input type="radio" name={idPrefix} bind:group={write} value={true} disabled={disabled || starting} />
+          {google.name === 'gmail' ? 'Read and write drafts' : 'Read and add or change events'}
+        </label>
+        {#if write}
+          <p class="hint">{google.name === 'gmail' ? 'Nous can create a new draft. Only you can edit or send it in Gmail.' : 'Google grants event management. Nous only offers adding or changing events.'}</p>
+        {/if}
+      </fieldset>
+      <p class="hint">Choose which tools to allow after sign-in. Any message or event could contain misleading instructions.</p>
+      <details class="advanced" open={!clientSaved}>
+        <summary>{clientSaved ? 'Use the saved Google client or enter a replacement' : 'Set up one Google client for both services'}</summary>
+        <ol class="list-decimal ml-5 space-y-2 text-sm">
+          <li>In Google Cloud, enable the Gmail and Calendar APIs and their MCP servers.</li>
+          <li>In Google Auth Platform, set up consent and publish the app. In Testing, access ends after seven days.</li>
+          <li>Under Clients, create a Web application. Select “Use this client for an AI-powered agent”. Add this exact redirect address.</li>
+        </ol>
+        <div class="field">
+          <label for="{idPrefix}-redirect">Redirect address</label>
+          <input id="{idPrefix}-redirect" value={redirect} readonly onfocus={(e) => e.currentTarget.select()} />
+        </div>
+        <div class="field">
+          <label for="{idPrefix}-google-id">Client ID</label>
+          <input id="{idPrefix}-google-id" bind:value={advanced.client_id} autocomplete="off" spellcheck="false" disabled={disabled || starting} />
+        </div>
+        <div class="field">
+          <label for="{idPrefix}-google-secret">Client secret</label>
+          <input id="{idPrefix}-google-secret" type="password" bind:value={advanced.client_secret} autocomplete="off" disabled={disabled || starting} />
+        </div>
+      </details>
+    {:else}
     <label class="loopback">
       <input type="checkbox" bind:checked={advanced.loopback} disabled={disabled || starting} />
       Use localhost paste-back
@@ -146,6 +184,7 @@
         <input id="{idPrefix}-scope" bind:value={advanced.scope} autocomplete="off" spellcheck="false" disabled={disabled || starting} />
       </div>
     </details>
+    {/if}
     <div class="actions">
       <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={disabled || starting} onclick={() => void start()}>
         {starting ? 'Starting…' : label}

@@ -18,7 +18,7 @@
     isNoKey, keyLine, listGate, listServers, nameProblem, prettySchema, probeServer, problemText, refreshLines, refreshServer,
     removeServer, secondsWords, serverStatus, shortName, signOut, toolChange, toolCountText, toolStatus, updateServer, urlProblem,
     capText, CAP_HINT,
-    type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
+    type GoogleService, type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
     type Tone,
   } from '../lib/integrations';
 
@@ -438,6 +438,7 @@
   /** A card's sign-in finished: its tokens were stored with the server at once (a stored server's sign-in is). */
   function signedInAgain(s: McpServer, state: OAuthFlowState) {
     signingIn = null;
+    if (state.stored && $store.data?.google?.some(g => g.url === s.url)) return refreshTools(s);
     return act(s.name, 'signin', s.name, async () =>
       state.stored
         ? { text: 'Signed in: the next call to this server uses the new sign-in.', ok: true }
@@ -448,7 +449,9 @@
   function signOutOf(s: McpServer) {
     confirming.delete(s.name);
     return act(s.name, 'signout', s.name, async () => {
-      await signOut(s.name);
+      const answer = await signOut(s.name);
+      if (answer.revoked === false) return {text: 'Disconnected here. Google did not confirm revocation. Remove access in your Google Account.', ok: false};
+      if (answer.revoked) return {text: 'Disconnected here and at Google.', ok: true};
       return { text: 'Signed out: calls to this server now go without the sign-in.', ok: true };
     }, () => byId(`mcp-i.${s.name}`));
   }
@@ -456,6 +459,27 @@
   // ── Add a server ───────────────────────────────────────────────────────────
   let newName = $state('');
   let newUrl = $state('');
+  let preset = $derived($store.data?.google?.find(g => g.name === newName && g.url === newUrl));
+  let clientSaved = $derived($store.data?.servers.some(s => s.auth.kind === 'oauth' && $store.data?.google?.some(g => g.url === s.url)) ?? false);
+
+  async function connectGoogle(g: GoogleService, server?: McpServer) {
+    if (server) {
+      location.hash = serverHref(server.name);
+      await tick();
+      if (server.auth.kind !== 'oauth' || server.auth.status === 'needs_sign_in') await toggleSignIn(server.name);
+      return;
+    }
+    clearHeaders();
+    newName = g.name;
+    newUrl = g.url;
+    chooseAuth('oauth');
+    probe = null;
+    formNote = null;
+    location.hash = ADD_HREF;
+    await tick();
+    byId('mcp-pane')?.focus();
+  }
+
   let tried = $state(false);
   let nameErr = $derived(newName || tried ? nameProblem(newName) : null);
   let urlErr = $derived(newUrl.trim() || tried ? urlProblem(newUrl.trim()) : null);
@@ -800,6 +824,29 @@
 
   {@render note(pageNote)}
 
+  {#if d.google && !picked}
+    {#if !oauthAvailable || !secretsAvailable}
+      <p class="hint">{!secretsAvailable ? NO_KEY_FILE_TEXT : OAUTH_UNAVAILABLE_TEXT}</p>
+    {/if}
+    <section class="grid gap-3 sm:grid-cols-2 mb-4" aria-label="Google connections">
+      {#each d.google as g (g.name)}
+        {@const saved = d.servers.find(s => s.name === g.name && s.url === g.url)}
+        {@const connected = saved?.auth.kind === 'oauth'}
+        {@const expired = saved?.auth.status === 'needs_sign_in'}
+        {@const title = g.name === 'gmail' ? 'Gmail' : 'Google Calendar'}
+        <div class="card flex flex-wrap gap-3 items-center justify-between">
+          <div class="min-w-0 flex-1">
+            <h2>{title}</h2>
+            <p class="hint">{expired ? 'Google no longer accepts this sign-in.' : saved?.auth.status === 'provider_unreachable' ? 'Google is temporarily unavailable.' : connected ? 'Connected' : saved ? 'Disconnected' : 'Not connected'}</p>
+          </div>
+          <Button variant="outline" class="max-md:min-h-11" disabled={(!connected && (!secretsAvailable || !oauthAvailable)) || checking || adding}
+            onclick={() => void connectGoogle(g, saved)}>
+            {expired ? 'Sign in again' : connected ? 'Manage' : 'Connect'}
+          </Button>
+        </div>
+      {/each}
+    </section>
+  {/if}
   <div class="split" class:picked>
     <nav class="card list" id="mcp-list" tabindex="-1" aria-label="MCP servers">
       <Button href={ADD_HREF} variant="outline" size="lg"
@@ -837,6 +884,7 @@
       {:else if pane.kind === 'server'}
         {@const s = pane.server}
         {@const st = serverStatus(s)}
+        {@const google = d.google?.find(g => g.url === s.url)}
         {@const cap = s.enabled ? capText(s.tools, d.tools_per_server) : null}
         {@const inFlight = busy.get(s.name)}
         {@const asking = confirming.get(s.name)}
@@ -857,6 +905,7 @@
               <p class="limit">Blocked by the server's host settings: {s.skip_reason ?? 'it is outside the pin'}.</p>
             {/if}
 
+            {#if !google}
             <div class="background">
               <label class="check">
                 <input id="mcp-k.{s.name}" type="checkbox" checked={s.background} disabled={!!inFlight} aria-describedby="mcp-b.{s.name}"
@@ -896,6 +945,7 @@
               {/if}
             </div>
 
+            {/if}
             <form class="call-limit" novalidate onsubmit={(e) => { e.preventDefault(); void saveLimit(s); }}>
               <label for="mcp-l.{s.name}">Longest a call may take</label>
               <div class="call-limit-row">
@@ -914,8 +964,9 @@
               </p>
             </form>
 
+            {#if !google}
             {#key JSON.stringify([s.name, s.url, s.team_artifact_max_bytes])}
-              <form class="call-limit" onsubmit={(e) => { e.preventDefault(); void saveArtifactLimit(s, e.currentTarget); }}>
+            <form class="call-limit" onsubmit={(e) => { e.preventDefault(); void saveArtifactLimit(s, e.currentTarget); }}>
                 <label for="mcp-artifact.{s.name}">Team file request limit (bytes)</label>
                 <div class="call-limit-row">
                   <input id="mcp-artifact.{s.name}" name="bytes" type="number" min="0" max={maxArtifactBytes} step="1"
@@ -938,6 +989,7 @@
               }} />
             {/key}
 
+            {/if}
             <div class="key">
               <p class="key-line">{keyLine(s.auth, oauthAvailable && secretsAvailable)}</p>
               {#if keyEdit?.server === s.name}
@@ -952,7 +1004,7 @@
                 </div>
               {:else}
                 <div class="actions">
-                  {#if s.auth.kind !== 'oauth'}
+                  {#if !google && s.auth.kind !== 'oauth'}
                     <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" id="mcp-y.{s.name}"
                       disabled={!!inFlight || !secretsAvailable} onclick={() => void openKeyEdit(s.name)}>
                       {s.auth.kind === 'headers' ? 'Replace key' : 'Add key'}
@@ -973,7 +1025,7 @@
                   {#if s.auth.kind === 'oauth'}
                     <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4 hover:border-[var(--err-text)] hover:text-[var(--err-text)]"
                       id="mcp-o.{s.name}" disabled={!!inFlight} onclick={() => void openConfirm(s.name, 'signout')}>
-                      {inFlight === 'signout' ? 'Signing out…' : 'Sign out'}
+                      {inFlight === 'signout' ? 'Signing out…' : google ? 'Disconnect' : 'Sign out'}
                     </Button>
                   {/if}
                 </div>
@@ -981,7 +1033,7 @@
                 {#if signingIn === s.name}
                   <div class="confirm" id="mcp-sign.{s.name}" role="group" aria-label="Sign in for {s.name}">
                     <p>{s.auth.kind === 'oauth' ? 'Sign in again' : 'Sign in'} at the provider of {s.name}. The new sign-in replaces what is stored for it.</p>
-                    <OAuthSignIn name={s.name} url={s.url} idPrefix="mcp-sign.{s.name}" disabled={!!inFlight}
+                    <OAuthSignIn {google} redirect={d.oauth_redirect} {clientSaved} name={s.name} url={s.url} idPrefix="mcp-sign.{s.name}" disabled={!!inFlight}
                       onDone={(_flowId, state) => void signedInAgain(s, state)} />
                     <div class="actions">
                       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void toggleSignIn(s.name)}>Cancel</Button>
@@ -991,9 +1043,13 @@
               {/if}
               {#if asking === 'signout'}
                 <div class="confirm" id="mcp-c.{s.name}" role="group" aria-label="Confirm signing out of {s.name}">
-                  <p>Sign out of {s.name}? {SIGN_OUT_NOTE}</p>
+                  {#if google}
+                    <p>Disconnect here and revoke access at Google? Google also revokes access for other services using the same project and account.</p>
+                  {:else}
+                    <p>Sign out of {s.name}? {SIGN_OUT_NOTE}</p>
+                  {/if}
                   <div class="actions">
-                    <Button variant="destructive" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={!!inFlight} onclick={() => void signOutOf(s)}>Yes, sign out</Button>
+                    <Button variant="destructive" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={!!inFlight} onclick={() => void signOutOf(s)}>{google ? 'Yes, disconnect' : 'Yes, sign out'}</Button>
                     <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void cancelConfirm(s.name)}>Cancel</Button>
                   </div>
                 </div>
@@ -1017,7 +1073,7 @@
                 {inFlight === 'refresh' ? 'Refreshing…' : 'Refresh tools'}
               </Button>
               <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4 hover:border-[var(--err-text)] hover:text-[var(--err-text)]"
-                id="mcp-r.{s.name}" disabled={!!inFlight} onclick={() => void openConfirm(s.name, 'remove')}>
+                id="mcp-r.{s.name}" disabled={!!inFlight || (!!google && s.auth.kind === 'oauth')} onclick={() => void openConfirm(s.name, 'remove')}>
                 {inFlight === 'remove' ? 'Removing…' : 'Remove'}
               </Button>
             </div>
@@ -1099,9 +1155,12 @@
         </section>
       {:else}
         <section class="card" aria-labelledby="mcp-add">
-          <h2 id="mcp-add">Add a server</h2>
+          <h2 id="mcp-add">{preset ? (preset.name === 'gmail' ? 'Connect Gmail' : 'Connect Google Calendar') : 'Add a server'}</h2>
           <p class="lead">Check the server's address, choose which of its tools the agent may use, then add it.</p>
           <form onsubmit={check} novalidate>
+            {#if preset && authKind === 'oauth'}
+              <Button variant="outline" class="max-md:min-h-11" disabled={checking || adding} onclick={() => { clearHeaders(); newName = ''; newUrl = ''; probe = null; }}>Choose another server</Button>
+            {:else}
             <div class="field">
               <label for="mcp-name">Name</label>
               <input id="mcp-name" bind:value={newName} autocomplete="off" spellcheck="false" aria-describedby="mcp-name-hint"
@@ -1135,6 +1194,7 @@
                 {!secretsAvailable ? NO_KEY_FILE_TEXT : !oauthAvailable ? OAUTH_UNAVAILABLE_TEXT : 'Sign in when the server asks you to log in at its provider.'}
               </p>
             </fieldset>
+            {/if}
             {#if authKind === 'headers'}
               <div class="key-rows">
                 {@render headerRows(newHeaders, (i) => `mcp-new-h-${i}`, (i) => `mcp-new-v-${i}`, checking || adding, headersErr, headersEdited)}
@@ -1146,7 +1206,7 @@
                   <p class="hint">Enter the name and the address first: the sign-in is made for them.</p>
                 {/if}
                 {#key oauthPanel}
-                  <OAuthSignIn name={newName} url={newUrl.trim()} idPrefix="mcp-new-oauth"
+                  <OAuthSignIn google={preset} redirect={d.oauth_redirect} {clientSaved} name={newName} url={newUrl.trim()} idPrefix="mcp-new-oauth"
                     disabled={checking || adding || !!nameProblem(newName) || !!urlProblem(newUrl.trim())}
                     onDone={(flowId, state, name, url) => formSignedIn(name, url, flowId, state)} />
                 {/key}

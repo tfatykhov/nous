@@ -44,6 +44,7 @@ from nous.api.tool_classes import (
     MCP_TOOL_PREFIX,
     READ_GOAL_FILE,
     SANDBOX_SERVICE_PREFIX,
+    google_tool,
     mcp_tool_background,
 )
 from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner, mail_refusal
@@ -861,6 +862,8 @@ class ToolDispatcher:
             # tool schema declares a "_" property; _schema_type_errors and the
             # missing-argument error already treat these keys as not the model's.
             args = {k: v for k, v in args.items() if not k.startswith("_")}
+            if google_tool(name) and (why := mail_refusal(ctx, name, args, None)):
+                return why, True
             if name == "read_email":
                 if why := mail_refusal(ctx, name, args, None):
                     return why, True
@@ -1100,6 +1103,9 @@ class ToolDispatcher:
             # returns) — absent means success, as before.
             result_text = result["content"][0]["text"]
             is_error = bool(result.get("is_error"))
+            if not is_error and google_tool(name):
+                ctx.mail.opened = ctx.mail.unknown = True
+                ctx.private_reads.add(name)
             if not is_error and name in {"read_file", "read_email", "read_pdf", "analyze_file"}:
                 ctx.private_reads.add(name)
             if not is_error and name == "recall_deep":
@@ -1113,7 +1119,7 @@ class ToolDispatcher:
                         result_text += "\n\n" + notes
                         if isinstance(ctx.outside, OutsideMark):
                             ctx.outside.set()
-            if name == "read_email" and not is_error and isinstance(ctx.outside, OutsideMark):
+            if (name == "read_email" or google_tool(name)) and not is_error and isinstance(ctx.outside, OutsideMark):
                 ctx.outside.set()
             if outcome is not None and not is_error and (name == "read_file" or mcp_tool_background(name) is not None):
                 # The call's text is what this returns, as ever. Image blocks after it go to the runner on the

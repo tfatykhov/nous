@@ -59,13 +59,13 @@ const ACTIVITY = {
 let urls: string[] = [];
 let list: unknown = LIST;
 let failing: string[] = [];
-function install() {
+function install(activity = ACTIVITY) {
   urls = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     urls.push(url);
     if (failing.some((p) => url.startsWith(p))) return { ok: false, status: 400, json: async () => ({}) } as Response;
     const body = url.startsWith('/dashboard/consolidation/') ? DETAIL : url.startsWith('/dashboard/consolidation') ? list
-      : url.startsWith('/dashboard/activity') ? ACTIVITY : null;
+      : url.startsWith('/dashboard/activity') ? activity : null;
     if (!body) return { ok: false, status: 404, json: async () => ({}) } as Response;
     return { ok: true, status: 200, json: async () => body } as Response;
   }));
@@ -424,6 +424,15 @@ describe('the chart of the last sleeps', () => {
 });
 
 describe('the states of the page', () => {
+  it.each([[7200, 'two hours'], [1800, '30 minutes']] as const)('uses the configured wait of %i seconds', async (seconds, text) => {
+    list = { cycles: [], audit_enabled: true, sleep_enabled: true, sleep_timeout: seconds };
+    install({ ...ACTIVITY, sleep_stats: { ...ACTIVITY.sleep_stats, last_sleep: '' } });
+    render(Consolidation);
+    await screen.findByText("Nous hasn't slept yet");
+    expect(screen.getByText('It sleeps after ' + text + ' without a chat.')).toBeTruthy();
+    expect(screen.queryByText('NOUS_CONSOLIDATION_AUDIT_ENABLED')).toBeNull();
+  });
+
   it('with no audited sleep it names the flag, and keeps the last finished sleep\'s counts from the activity', async () => {
     list = { cycles: [] };
     install();

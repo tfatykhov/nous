@@ -59,7 +59,11 @@ export interface McpServer {
   auth: McpAuth;
 }
 
+export interface GoogleService { name: string; url: string; read: string; write: string }
+
 export interface McpServerList {
+  google?: GoogleService[];
+  oauth_redirect?: string;
   ceilings: { pinned_servers: boolean; background_servers: boolean };
   /** The most tools of one server that can be in use (the owner's setting). */
   tools_per_server?: number;
@@ -174,7 +178,7 @@ export const signInState = (flowId: string, signal?: AbortSignal) =>
 export const completeSignIn = (flowId: string, callbackUrl: string) =>
   apiRequest<OAuthFlowState>(`${BASE}/oauth/complete`, 'POST', { flow_id: flowId, callback_url: callbackUrl });
 export const signOut = (name: string) =>
-  apiRequest<{ credentials: string; server: McpServer | null }>(`${serverPath(name)}/sign-out`, 'POST');
+  apiRequest<{ credentials: string; server: McpServer | null; revoked?: boolean }>(`${serverPath(name)}/sign-out`, 'POST');
 
 export const OAUTH_UNAVAILABLE_TEXT = 'Sign-in needs NOUS_A2UI_PUBLIC_BASE_URL set to the https address of this Nous.';
 export const SIGN_OUT_NOTE = 'Nous deletes its tokens; the access you granted at the provider stays until you revoke it there.';

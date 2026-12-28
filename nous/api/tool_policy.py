@@ -26,6 +26,7 @@ from nous.api.tool_classes import (
     BOX_TOOLS,
     MCP_TOOL_PREFIX,
     MEMBER_ONLY_TOOLS,
+    google_tool,
     is_compensable_call,
     mcp_tool_background,
     tool_class,
@@ -510,6 +511,8 @@ def grant_refusal(name: str) -> str | None:
         "ask_with_card",
     ):
         return "harness"
+    if google_tool(name):
+        return "never"
     if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_SPAWN_TOOLS or name == "message_nous":
         return "never"  # message_nous: the owner's setting for each connected person decides, not a goal
     if cls.spawns:
@@ -2624,6 +2627,12 @@ def mail_available(ctx: ExecutionContext) -> bool:
 
 def mail_refusal(ctx, name, args, settings):
     """A hard limit even when the general offered-set policy only warns."""
+    if google_tool(name):
+        if ctx.kind != "interactive" or ctx.suggested_step or ctx.box is not None or ctx.mail.allowed is not None:
+            return "Only your own chat can use this Google connection."
+        if name.rsplit("__", 1)[-1] in {"create_draft", "create_event", "update_event"} and ctx.mail.unknown:
+            return "Ask again in a new message before making changes based on outside text."
+        return None
     if name == "read_email" and not mail_available(ctx):
         return "Only the owner's chat and the mailbox check may read mail."
     if ctx.mail.allowed is not None:

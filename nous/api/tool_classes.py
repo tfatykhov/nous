@@ -186,6 +186,10 @@ _MCP_TOOLS: dict[str, bool] = {}
 _MCP_IDENTITIES: dict[str, McpIdentity] = {}
 
 
+def google_tool(name: object) -> bool:
+    return isinstance(name, str) and name.startswith(("mcp__gmail__", "mcp__google-calendar__"))
+
+
 def tool_class(name: str) -> ToolClass | None:
     """The declared class, or None for a tool nobody classified. Any ``mcp__`` name is external with outside
     ingress."""

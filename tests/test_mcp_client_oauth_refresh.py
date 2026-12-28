@@ -1048,3 +1048,45 @@ async def test_a_result_that_repeats_the_rotated_tokens_after_a_refresh_is_scrub
         assert NEW not in text and ROTATED not in text and OLD not in text
         assert text.endswith("\n[withheld] [withheld] [withheld]")
         await manager.close()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "429", "503", "400", None])
+async def test_google_long_break_restart_and_simultaneous_calls(tmp_path, failure):
+    from dataclasses import replace
+
+    from nous.mcp_client import google
+
+    original = replace(
+        _record(expires_in=-90 * 86400), issuer=google.ISSUER, token_endpoint=google.TOKEN,
+        client_secret="synthetic-app-secret", token_auth_method="client_secret_post", scope=google.READ["gmail"],
+    )
+    rows, provider = Rows(original), Provider()
+    first = await _manager(tmp_path, rows, provider)
+    await first.close()
+    if failure:
+        provider.script.append(failure)
+    send = provider.handle
+
+    async def without_rotation(request):
+        response = await send(request)
+        if response.status_code != 200:
+            return response
+        return httpx.Response(200, json={"access_token": NEW, "token_type": "Bearer", "expires_in": 3600})
+
+    provider.handle = without_rotation
+    manager = await _manager(tmp_path, rows, provider)
+    secret_id = rows.secrets["alpha"].id
+    try:
+        results = await asyncio.gather(
+            *(manager._refresh("alpha", ALPHA, secret_id, None) for _ in range(2)), return_exceptions=True
+        )
+        assert provider.refreshes == 1
+        assert set(provider.forms[0]) == {"refresh_token", "grant_type", "client_id", "client_secret"}
+        assert manager.needs_sign_in("alpha", secret_id) == (failure == "400")
+        if not failure:
+            assert all(r.access_token == NEW and r.refresh_token == REFRESH for r in results)
+            assert _opened(rows.secrets["alpha"]).refresh_token == REFRESH
+        elif failure != "400":
+            assert manager.provider_unreachable("alpha", secret_id)
+    finally:
+        await manager.close()

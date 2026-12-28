@@ -72,7 +72,7 @@ from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
 from nous.api.strict_schema import report_format
-from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, SANDBOX_SERVICE_PREFIX, refuse_denylist
+from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, SANDBOX_SERVICE_PREFIX, google_tool, refuse_denylist
 from nous.api.tool_data import as_tool_data
 from nous.api.tool_record import recorded
 from nous.autonomy import tool_guard
@@ -838,7 +838,7 @@ class AgentRunner:
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
         recording must not change a turn. The caller checks ``self._tool_call_recorder`` first."""
         try:
-            if name == "read_email" or ctx.mail.opened or ctx.mail.allowed is not None:
+            if name == "read_email" or google_tool(name) or ctx.mail.opened or ctx.mail.allowed is not None:
                 reason = None
                 if name != "read_email":
                     tool_input, result_text = {}, ""
@@ -977,6 +977,8 @@ class AgentRunner:
         its goal lifts the two sends for it and no other tool (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id, **({"owner_chat": True} if ctx.chat_delivery else {}))
+        if ctx.kind != "interactive" or not tool_policy.mail_available(ctx):
+            tools = [t for t in tools if not google_tool(t["name"])]
         if not tool_policy.mail_available(ctx):
             tools = [t for t in tools if t["name"] != "read_email"]
         if ctx.mail.allowed is not None:
@@ -3463,7 +3465,7 @@ class AgentRunner:
         # F035.4: Log context metadata (entry_id stored locally, NOT in payload). A failed estimate is not tried again
         # here: the call gets no ring entry, as when the entry itself failed.
         private_mail = (isinstance(call_context, CallContext) and call_context.private_mail) or any(
-            block.get("type") == "tool_use" and block.get("name") == "read_email"
+            block.get("type") == "tool_use" and (block.get("name") == "read_email" or google_tool(block.get("name")))
             for msg in messages if isinstance(msg.get("content"), list)
             for block in msg["content"] if isinstance(block, dict)
         )
@@ -5425,7 +5427,8 @@ class AgentRunner:
                 await self._ledger_close(
                     entry_id,
                     _status2,
-                    "" if ctx.mail.allowed is not None and tool_name != "read_email" else diagnostic_copy(result_text),
+                    "" if (ctx.mail.allowed is not None or ctx.mail.opened) and tool_name != "read_email"
+                    else diagnostic_copy(result_text),
                     output_of=tool_name,
                     external_ref=outcome.external_ref,
                     keyed=keyed,
@@ -6578,7 +6581,7 @@ class AgentRunner:
                     # lines it is served, and a page compressed loses some of them.
                     compress_result = (
                         None
-                        if ctx.review or tool_name == "read_email"
+                        if ctx.review or tool_name == "read_email" or google_tool(tool_name)
                         else await smart_compress(
                             tool_name,
                             tool_input,
@@ -7740,7 +7743,7 @@ Rules:
         result.response_text = result.full_reply = MAIL_REPLY
         result.thinking_blocks = []
         for tool in result.tool_results:
-            if tool.tool_name == "read_email":
+            if tool.tool_name == "read_email" or google_tool(tool.tool_name):
                 tool.arguments, tool.result = recorded(tool.tool_name, tool.arguments, tool.result)
         if ctx.kind != "interactive" or not answer or result.error:
             return  # the mailbox check owns its own atomic checkpoint

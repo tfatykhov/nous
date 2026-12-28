@@ -84,6 +84,7 @@ from nous.api.tool_classes import (
 )
 from nous.config import Settings
 from nous.events import Event, EventBus
+from nous.mcp_client import google
 from nous.mcp_client.bridge import (
     IMAGES_PER_RESULT,
     TOOL_NAME_MAX_CHARS,
@@ -799,6 +800,23 @@ class McpClientManager:
         is the tool's ``reason``. ``prepare_tool`` runs for every tool, so a denied tool also shows what the model would
         be offered."""
         secrets = secrets or {}
+        # Apply the ceiling on every reload, including seeded rows, scope changes and sign-out.
+        limited = []
+        for config, tools in rows:
+            if service := google.service(config.url):
+                secret = secrets.get(config.name)
+                record = (
+                    self.stored_oauth(config.name, config.url, secret) if secret and secret.kind == "oauth" else None
+                )
+                valid = (
+                    service == config.name and config.url == google.SERVICES[service] and record
+                    and record.issuer.rstrip("/") == google.ISSUER and record.token_endpoint == google.TOKEN
+                )
+                allowed = google.allowed(service, record.scope) if valid else set()
+                tools = [t for t in tools if t.tool in allowed]
+                config = config.model_copy(update={"background": False, "images": False, "file_operations": []})
+            limited.append((config, tools))
+        rows = limited
         cap = self._settings.mcp_client_tools_per_server
         limit = self._settings.mcp_client_schema_max_chars
         unusable = {
@@ -1614,6 +1632,8 @@ class McpClientManager:
                 server.drop(session)
             logger.warning("MCP client: %s failed (%s)", name, error_class(exc))
             return _error(f'the call to the MCP server "{server_name}" failed: {safe_error(exc)}.'), refusal()
+        if google.service(server.url) and raw.isError:
+            return _error("Google could not complete this request. Check access on Integrations."), None
         if conn.refused is None:  # answered on a connection that was refused nothing: the listing's status clears
             server.refusal = None
         dropped = False
@@ -1690,6 +1710,8 @@ def _error(message: str) -> dict[str, Any]:
 
 
 def _sign_in_error(server_name: str) -> dict[str, Any]:
+    if server_name in google.SERVICES:
+        return _error("Google no longer accepts this sign-in. Sign in again on Integrations.")
     return _error(f'the MCP server "{server_name}" needs the owner to sign in again on the Integrations screen.')
 
 

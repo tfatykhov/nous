@@ -11,6 +11,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from nous.api.tool_classes import google_tool
+
 _KEPT = {"member": 30, "type": 30, "task": 0, "continues": 0, "tools": 60, "persona": 80, "model": 80}
 _TOOLS_KEPT = 20
 _LENGTHS = ("title", "brief", "done_when", "justify")
@@ -29,6 +31,8 @@ def _cut(value: Any, limit: int) -> Any:
 
 def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, str | None]:
     """``(input, result)`` of a call as its record keeps them: unchanged for any other tool."""
+    if google_tool(name):
+        return {}, ""
     if name == "read_email":
         return {}, mail_preview(result_text)
     if name != "task_assign":
