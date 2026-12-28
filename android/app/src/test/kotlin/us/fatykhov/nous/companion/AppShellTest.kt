@@ -219,8 +219,29 @@ class AppShellTest {
         turn(SIDEWAYS); rule.waitForIdle()
         message().run { assertTrue("$this", bottom <= low(FIELD).top && right <= heading("Cards").left) }
         // A window above this one has its own.
-        rule.runOnIdle { graph.view(us.fatykhov.nous.companion.data.Viewing(us.fatykhov.nous.companion.data.Saveable(us.fatykhov.nous.companion.data.FileSource.preview("k"), "a.jpg", "image/jpeg", null), "A")) }
+        rule.runOnIdle { graph.view(us.fatykhov.nous.companion.data.Viewing(us.fatykhov.nous.companion.data.Saveable(us.fatykhov.nous.companion.data.FileSource.preview("k"), "a.jpg", "image/jpeg"), "A")) }
         rule.waitForIdle(); message()
+    }
+
+    /** A file is read beside the chat where two panes fit, else over it, and what it covered is there again afterwards. */
+    @Test fun a_file_is_read_beside_the_chat_and_goes_with_its_screen() {
+        window = SIDEWAYS; route = Route.Chat
+        show(); awaitTalk(); assertTrue(nodes(hasText("Cards") and isHeading).isNotEmpty())
+        val file = us.fatykhov.nous.companion.data.Saveable(us.fatykhov.nous.companion.data.FileSource.preview("notes"), "notes.md", "")
+        java.io.File(us.fatykhov.nous.companion.data.FileCopies.folder(graph.appContext).apply { mkdirs() }, "notes").writeText("Green tea")
+        rule.runOnIdle { graph.open(file) }
+        rule.waitUntil(5_000) { nodes(hasText("Green tea")).isNotEmpty() }
+        assertTrue("the chat stays", nodes(hasText("message 40")).isNotEmpty()); assertTrue(nodes(hasText("Cards") and isHeading).isEmpty())
+        assertTrue(box("Green tea").left > box("message 40").right)
+        press(); rule.waitForIdle()
+        assertEquals(null, graph.reading); assertEquals(Route.Chat, at()); assertTrue(nodes(hasText("Cards") and isHeading).isNotEmpty())
+        rule.runOnIdle { graph.open(file) }; rule.waitUntil(5_000) { nodes(hasText("Green tea")).isNotEmpty() }
+        button("Hide").performClick(); rule.waitForIdle(); assertEquals(null, graph.reading)
+        rule.runOnIdle { graph.open(file) }; rule.waitForIdle()
+        turn(ON_A_PHONE); rule.waitUntil(5_000) { nodes(hasText("Green tea")).isNotEmpty() }
+        assertEquals("over the chat", 1, shown("Close"))
+        go(Route.Inbox); rule.waitForIdle()
+        assertEquals("it does not cover another screen", null, graph.reading)
     }
 
     private fun turn(size: DpSize) = rule.runOnIdle { window = size }

@@ -50,13 +50,6 @@ class ChatFileTest {
         assertEquals(false, of("image", """{"id":"$id","name":"a.png","size":5,"width":2,"height":2,"preview":true}""")!!.preview)
     }
 
-    @Test fun only_known_kinds_are_opened_in_another_app() {
-        fun opened(name: String, type: String = "application/octet-stream") = ChatFile(ChatFile.Kind.FILE, id, name, type, 1, null, null, null).openAs
-        assertEquals("application/pdf", opened("report", "application/pdf")); assertEquals("image/png", opened("page.html", "image/png"), "the server has looked into it")
-        assertEquals("text/csv", opened("Plan.CSV")); assertEquals(true, opened("a.docx")?.endsWith("wordprocessingml.document"))
-        for (name in listOf("app.apk", "page.html", "drawing.svg", "x.zip", "noending", "", "report.pdf")) assertNull(opened(name), name)
-    }
-
     @Test fun a_sound_is_known_by_its_type_or_as_an_old_file_by_its_ending() {
         fun sound(name: String, type: String = "application/octet-stream", kind: ChatFile.Kind = ChatFile.Kind.FILE) = ChatFile(kind, id, name, type, 1, null, null, null).isSound
         for (type in listOf("mpeg", "mp4", "wav", "ogg", "flac")) assertEquals(true, sound("noending", "audio/$type"), type)

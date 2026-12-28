@@ -1,0 +1,69 @@
+package us.fatykhov.nous.companion.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class FileViewTest {
+    private fun view(name: String, type: String = "application/octet-stream") = FileView.of(name, type)
+
+    @Test fun the_ending_says_what_the_server_does_not() {
+        val wanted = mapOf(
+            FileView.MARKDOWN to "notes.md NOTES.MD", FileView.PAGE to "page.html a.htm sign.svg", FileView.TEXT to "a.txt b.log c.xml d.yaml e.yml f.py g.kt Dockerfile .gitignore",
+            FileView.JSON to "a.json", FileView.TABLE to "a.csv b.tsv", FileView.PDF to "a.pdf", FileView.PICTURE to "a.PNG", FileView.VIDEO to "a.mov", FileView.SOUND to "a.mp3",
+            FileView.OUTSIDE to "a.docx b.xlsx c.zip d.apk noending md.zip",
+        )
+        for ((view, names) in wanted) for (name in names.split(' ')) { assertEquals(view, view(name), name); assertEquals(view, view(name, ""), name) }
+        assertEquals(FileView.OUTSIDE, view(""))
+    }
+
+    @Test fun what_the_server_knows_counts_and_plain_text_is_looked_at_again() {
+        assertEquals(FileView.MARKDOWN, view("notes.md", "text/plain")); assertEquals(FileView.TABLE, view("a.csv", "text/plain; charset=utf-8"))
+        assertEquals(FileView.TEXT, view("a.docx", "text/plain"), "plain text is no document"); assertEquals(FileView.TEXT, view("noending", "text/plain"))
+        assertEquals(FileView.PDF, view("report", "application/pdf")); assertEquals(FileView.PICTURE, view("page.html", "image/png"))
+        assertEquals(FileView.TEXT, view("a", "text/x-python")); assertEquals(FileView.JSON, view("a", "application/ld+json")); assertEquals(FileView.VIDEO, view("a", "video/quicktime"))
+        assertEquals(FileView.OUTSIDE, view("a.md", "application/zip"))
+    }
+
+    private fun read(vararg bytes: Int, cut: Boolean = false) = FileText.read(ByteArray(bytes.size) { bytes[it].toByte() }, cut)
+
+    @Test fun words_in_any_writing_are_read() {
+        assertEquals("Grüße, 日本", FileText.read("Grüße, 日本".toByteArray(), false))
+        assertEquals("ü", read(0xEF, 0xBB, 0xBF, 0xC3, 0xBC), "with a mark"); assertEquals("hi", read(0xFF, 0xFE, 0x68, 0, 0x69, 0)); assertEquals("hi", read(0xFE, 0xFF, 0, 0x68, 0, 0x69))
+        assertEquals("aü€", read(0x61, 0xFC, 0x80), "as Windows writes it")
+        assertEquals("a\nb\nc", FileText.read("a\r\nb\rc".toByteArray(), false))
+        assertEquals("a", read(0x61, 0xC3, cut = true), "cut in the middle of a letter"); assertEquals("aÃ", read(0x61, 0xC3))
+        assertEquals("", read())
+        val any = java.util.Random(1)
+        repeat(500) { n -> for (cut in listOf(true, false)) FileText.read(ByteArray(n).also(any::nextBytes), cut) }
+        assertTrue(FileText.isUtf8("ü".toByteArray(), false)); assertFalse(FileText.isUtf8(byteArrayOf(0xFC.toByte(), 0x61), true))
+    }
+
+    @Test fun parts_hold_every_letter_and_none_is_too_long() {
+        val lines = (1..500).joinToString("\n") { "line $it" }
+        assertEquals(lines, FileText.parts(lines, 100).joinToString("\n")); assertTrue(FileText.parts(lines, 100).all { it.length <= 100 })
+        val long = "😀".repeat(200)
+        val broken = FileText.parts("a$long", 100)
+        assertEquals("a$long", broken.joinToString("")); assertTrue(broken.all { it.length <= 100 && !it.last().isHighSurrogate() })
+        assertEquals(listOf("\n\na"), FileText.parts("\n\na")); assertEquals(emptyList(), FileText.parts(""))
+        assertEquals("x\n\n\ny", FileText.parts("x\n\n\ny", 2).joinToString("\n"), "empty lines stay")
+    }
+
+    @Test fun json_gets_its_lines_and_keeps_every_figure() {
+        assertEquals("{\n  \"a\": [\n    1.50,\n    -2e+3\n  ],\n  \"b\": {},\n  \"c\": \"x, {y}: \\\"z\\\"\"\n}", FileText.indented("""{"a":[1.50,-2e+3],"b":{ },"c":"x, {y}: \"z\""}"""))
+        val whole = FileText.indented("""{"a":[1,2]}"""); assertEquals(whole, FileText.indented(whole), "once more changes nothing")
+        assertEquals("{\n  \"a\": 1\n}\n{\n  \"a\": 2\n}", FileText.indented("{\"a\":1}\n{\"a\":2}"))
+        assertEquals("{\n  \"a\": [\n    tru", FileText.indented("""{"a":[tru"""), "cut off")
+        for (other in listOf("{\n  // why\n  \"a\": 1\n}", "{'a': 1}", "<html>")) assertEquals(other, FileText.indented(other))
+        assertTrue(FileText.indented("[".repeat(100_000)).length < 10_000_000)
+    }
+
+    @Test fun a_table_is_read_with_its_quotes_and_any_mark_between_the_cells() {
+        assertEquals(listOf(listOf("Name", "Note"), listOf("Tea, green", "say \"hi\"\ntwice"), listOf("Rye", "")), FileText.rows("Name,Note\n\"Tea, green\",\"say \"\"hi\"\"\ntwice\"\nRye,\n\n", "a.csv"))
+        assertEquals(listOf(listOf("a", "b"), listOf("1,5", "2")), FileText.rows("a;b\n1,5;2", "a.csv"))
+        assertEquals(listOf(listOf("a,b", "c")), FileText.rows("a,b\tc", "a.tsv")); assertEquals(listOf(listOf("one")), FileText.rows("one", "a.csv"))
+        assertEquals(emptyList(), FileText.rows("", "a.csv")); assertEquals(listOf(listOf("a", "b\nc,d")), FileText.rows("a,\"b\nc,d", "a.csv"), "a quote that never ends")
+        assertEquals(listOf(listOf("5\" pipe", "x")), FileText.rows("5\" pipe,x", "a.csv"))
+    }
+}

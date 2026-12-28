@@ -42,7 +42,7 @@ import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.NousType
 
 /** The web's `td`/`th` horizontal cell padding (`0.5rem`), which a Compose `Row` has no equivalent of. */
-private val CELL_PAD = 6.dp
+internal val CELL_PAD = 6.dp
 /** A prose column wraps past this; a figure/date/id column wraps only past [CELL_MAX]. */
 private val PROSE_MAX = 220.dp
 /** What a prose column keeps when the table would get wider than [TABLE_MAX_PX]. */

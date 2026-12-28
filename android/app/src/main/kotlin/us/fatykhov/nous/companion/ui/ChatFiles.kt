@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -55,7 +58,7 @@ import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
 
-internal fun ChatFile.saveable() = Saveable(FileSource.of(this), name, openAs ?: mediaType.ifEmpty { "application/octet-stream" }, openAs)
+internal fun ChatFile.saveable() = Saveable(FileSource.of(this), name, mediaType)
 
 /** What Nous attached to a reply, or, when it is [mine], the owner to a message: then a picture stands at the right. [below]: it follows the row of another file, whose line is enough for both. */
 @Composable
@@ -71,7 +74,7 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, b
                 // Without its picture it is a row like any other file.
                 val shown = look != null && look.trouble == null
                 if (shown) VideoStill(file, look.picture, mine, play)
-                FileRow(saveable, file.info, graph, mine, below || shown) { if (!shown) PlayButton("Play video: ${file.description}", play) }
+                FileRow(saveable, file.info, graph, mine, below || shown, open = play, first = if (shown) null else ({ PlayButton("Play video: ${file.description}", play) }))
             }
             ChatFile.Kind.FILE -> if (file.isSound) SoundRow(file, saveable, graph, mine, below) else FileRow(saveable, file.info, graph, mine, below)
         }
@@ -118,10 +121,16 @@ internal fun PlayStill(modifier: Modifier, picture: Drawable?, spoken: String, c
 
 /** At the width of the reply, at most 320 high and never larger than the picture is. The room is there before it comes. */
 @Composable
-private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
+private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean) {
+    val look = rememberLook(graph, saveable.source, stillRoom())
+    PictureInReply(file, saveable, look, graph, mine)
+    if (look.trouble != Trouble.GONE && !graph.downloads.gone(saveable.source)) FileButtons(saveable, graph, Modifier.offset(x = if (mine) 12.dp else (-12).dp))
+}
+
+@Composable
+private fun PictureInReply(file: ChatFile, saveable: Saveable, look: Look, graph: AppGraph, mine: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
     val t = LocalNousTheme.current
     val (width, height) = roomOf(file)
-    val look = rememberLook(graph, saveable.source, stillRoom())
     val shape = RoundedCornerShape(Dimens.tile)
     val picture = look.picture
     val trouble = look.trouble
@@ -156,12 +165,13 @@ private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: 
         loading -> if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded"
         else -> file.info
     }
-    FileRow(saveable, info, graph, mine, below, gone, under = {
+    val press = { if (stops) graph.sounds.pause(sound) else graph.sounds.play(sound) }
+    FileRow(saveable, info, graph, mine, below, gone, open = if (broken) ({ graph.open(saveable) }) else press, under = {
         if (broken || sound.trouble != null) Text(
             if (broken) "This audio cannot be played here." else if (sound.trouble == Trouble.NO_ROOM) NO_ROOM else "This audio could not be loaded.",
             Modifier.padding(bottom = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.text,
         ) else if (player.length > 0) PositionLine(player, "Position in ${file.description}")
-    }) { if (!broken) PlayButton("${if (stops) "Pause" else "Play"} audio: ${file.description}", { if (stops) graph.sounds.pause(sound) else graph.sounds.play(sound) }, stops) }
+    }, first = if (broken) null else ({ PlayButton("${if (stops) "Pause" else "Play"} audio: ${file.description}", press, stops) }))
     if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
 }
 
@@ -169,32 +179,43 @@ private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: 
 @Composable
 internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true || graph.sounds.reading != null) Box(Modifier.keepScreenOn()) }
 
-/** The name with its end always in view, what it is, and the ways to save it and to open the saved copy. Neither changes its height. */
+/** The name with its end always in view, what it is, and the ways to save it and to open it elsewhere. A tap on the name does what [open] says. */
 @Composable
-private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, lost: Boolean = false, under: @Composable () -> Unit = {}, first: @Composable () -> Unit = {}) {
+private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, lost: Boolean = false, open: () -> Unit = { graph.open(file) }, under: @Composable () -> Unit = {}, first: (@Composable () -> Unit)? = null) {
     val t = LocalNousTheme.current
     val gone = lost || graph.downloads.gone(file.source)
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
         if (!below) Hairline()
-        BoxWithConstraints { Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).heightIn(min = Dimens.touch), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!gone) first()
-            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                if (mine) Box(Modifier.size(1.dp).semantics { contentDescription = "You:" })
-                Text(file.name, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                Text(if (gone) "No longer kept" else info, style = NousType.small, color = t.muted)
+        BoxWithConstraints {
+            // With less room the name would be cut to nothing: then the two stand below it.
+            val beside = maxWidth >= (if (first == null) 134.dp else 194.dp) + 156.dp * LocalDensity.current.fontScale
+            Column(Modifier.padding(vertical = 6.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!gone) first?.invoke()
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(Dimens.tile)).then(if (gone) Modifier else Modifier.clickable(onClickLabel = "Open", role = Role.Button, onClick = open)).heightIn(min = Dimens.touch).semantics(mergeDescendants = true) {},
+                        Arrangement.Center,
+                    ) {
+                        if (mine) Box(Modifier.size(1.dp).semantics { contentDescription = "You:" })
+                        Text(file.name, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Text(if (gone) "No longer kept" else info, style = NousType.small, color = t.muted)
+                    }
+                    if (!gone && beside) FileButtons(file, graph)
+                }
+                if (!beside) if (gone) Spacer(Modifier.height(Dimens.touch)) else FileButtons(file, graph, Modifier.offset(x = (-12).dp))
             }
-            // With less room the name would be cut to nothing, and the line below it would take two. The message has "Open" too.
-            if (!gone && graph.downloads.opens(file.source) && this@BoxWithConstraints.maxWidth >= 140.dp + 172.dp * LocalDensity.current.fontScale) TextButton("Open", spoken = "Open ${file.name}") { graph.downloads.open(file) }
-            if (!gone) SaveButton(file, graph)
-        } }
+        }
         if (!gone) under()
         Hairline()
     }
 }
 
-/** Always the same word, whatever becomes of it: that is told by the [SaveMessage]. */
+/** What every file offers without being opened first. The words stay the same, whatever becomes of it: that is told by the [SaveMessage]. */
 @Composable
-internal fun SaveButton(file: Saveable, graph: AppGraph) = TextButton("Save", spoken = "Save ${file.name}") { graph.downloads.ask(file) }
+internal fun FileButtons(file: Saveable, graph: AppGraph, modifier: Modifier = Modifier) = Row(modifier) {
+    TextButton("Open with", spoken = "Open with another app: ${file.name}") { graph.downloads.openWith(file) }
+    TextButton("Save", spoken = "Save ${file.name}") { graph.downloads.ask(file) }
+}
 
 internal const val NO_ROOM = "No room on this device."
 

@@ -3,11 +3,14 @@ package us.fatykhov.nous.companion.data
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.OsConstants
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,21 +26,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import us.fatykhov.nous.companion.MainActivity
+import us.fatykhov.nous.companion.core.FileView
 import java.io.File
 import java.io.IOException
 
-/** Something to save: [type] is what Android is told about it, [openAs] only what may be handed to another app. */
-class Saveable(val source: FileSource, val name: String, val type: String, val openAs: String?)
+/** A file that can be opened, saved and handed on. [said] is what its server says it is, which can be nothing. */
+class Saveable(val source: FileSource, val name: String, said: String, val view: FileView = FileView.of(name, said)) {
+    /** For Android's page, which puts another ending behind a name that does not go with the type. */
+    val type: String = said.takeUnless { FileView.vague(it) || it == "text/plain" } ?: FileView.typeOf(name)
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: UNKNOWN
+    /** For another app. */
+    val openAs: String get() = if (type != UNKNOWN) type else if (view.isText) "text/plain" else if (view == FileView.PICTURE) "image/*" else type
 
-/** What became of a file that is saved, or of opening its copy. */
-enum class Saving { RUNNING, SAVED, NOT_LOADED, GONE, NOT_HERE, NO_ROOM, NOT_WRITTEN, INTERRUPTED, NO_APP, MOVED }
+    private companion object { const val UNKNOWN = "application/octet-stream" }
+}
 
-/** For the message at the lower edge. [name] is the one the copy got on Android's page. [file] is null when the app was ended in between. */
-class SaveNote(val file: Saveable?, val name: String, val what: Saving)
+/** What became of a file that is saved, or handed to another app. */
+enum class Saving { RUNNING, SAVED, NOT_LOADED, GONE, NOT_HERE, NO_ROOM, NOT_WRITTEN, INTERRUPTED, NO_APP }
+
+/** For the message at the lower edge. [name] is the one the copy got on Android's page. [file] is null when the app was ended in between. [again]: it was not to be saved but handed on, and this tries that once more. */
+class SaveNote(val file: Saveable?, val name: String, val what: Saving, val again: (() -> Unit)? = null)
 
 /** Saves copies where the person says, on [scope], so that it goes on when the row is scrolled away. What was saved stays when the pairing ends. */
 class Downloads(private val context: Context, private val copies: FileCopies, private val scope: CoroutineScope) {
-    private val saved = mutableStateMapOf<String, Pair<Uri, String>>()
     private val lost = mutableStateMapOf<String, Boolean>()
     private val running = HashMap<String, Job>()
     private val writing = HashMap<Uri, Job>()
@@ -60,8 +72,6 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         }
     }
 
-    /** Whether its copy may be handed to another app. */
-    fun opens(source: FileSource) = source.key in saved
     /** Nous no longer has it. */
     fun gone(source: FileSource) = source.key in lost
 
@@ -96,18 +106,13 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
                 before?.join()   // of two for one place the later one stays
                 withContext(Dispatchers.IO) { unfinished.begin(place) }
                 name = withContext(Dispatchers.IO) { nameOf(place) } ?: name
-                copies.use(file.source) { copy ->
-                    saved.filterValues { it.first == place }.keys.forEach(saved::remove)   // the copy that stood there
-                    withContext(Dispatchers.IO) { write(copy, place) { begun = true; unfinished.writes(place, copy.length()) } }
-                }
-                if (file.openAs != null) saved[file.source.key] = place to name
+                copies.use(file.source) { copy -> withContext(Dispatchers.IO) { write(copy, place) { begun = true; unfinished.writes(place, copy.length()) } } }
                 Saving.SAVED
             } catch (e: Exception) {
                 discard(place, begun)
                 if (e is CancellationException) throw e   // the pairing has ended
                 when {
-                    (e as? FileTrouble)?.trouble == Trouble.GONE -> { lost[file.source.key] = true; Saving.GONE }
-                    e is FileTrouble -> when (e.trouble) { Trouble.NO_ROOM -> Saving.NO_ROOM; Trouble.NOT_HERE -> Saving.NOT_HERE; else -> Saving.NOT_LOADED }
+                    e is FileTrouble -> notCome(file, e)
                     (e.cause as? ErrnoException)?.errno == OsConstants.ENOSPC -> Saving.NO_ROOM
                     else -> Saving.NOT_WRITTEN
                 }
@@ -116,6 +121,11 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         }
         writing[place] = job
         if (file != null) running[file.source.key] = job
+    }
+
+    private fun notCome(file: Saveable, e: FileTrouble) = when (e.trouble) {
+        Trouble.GONE -> { lost[file.source.key] = true; Saving.GONE }
+        Trouble.NO_ROOM -> Saving.NO_ROOM; Trouble.NOT_HERE -> Saving.NOT_HERE; Trouble.LOST -> Saving.NOT_LOADED
     }
 
     private suspend fun write(copy: File, place: Uri, begins: () -> Unit) {
@@ -149,17 +159,30 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         context.contentResolver.query(place, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     } catch (_: Exception) { null }
 
-    /** Hands the saved copy, and nothing else, to the app that shows this kind of file. */
-    fun open(file: Saveable) {
-        val (copy, name) = saved[file.source.key] ?: return
-        note = null
+    /** Android's list of the apps that can open it, each time anew: none is ever taken silently. */
+    fun openWith(file: Saveable): Unit = hand(file, { openWith(file) }) { copy ->
+        listOfNotNull(file.openAs, "text/plain".takeIf { file.view.isText }).map { Intent(Intent.ACTION_VIEW).setDataAndType(copy(it), it).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            .firstOrNull { context.packageManager.queryIntentActivities(it, PackageManager.MATCH_DEFAULT_ONLY).isNotEmpty() }
+            ?.let { Intent.createChooser(it, "Open with").putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false) }
+    }
+
+    fun share(file: Saveable): Unit = hand(file, { share(file) }) { copy ->
+        Intent.createChooser(Intent(Intent.ACTION_SEND).setType(file.openAs).putExtra(Intent.EXTRA_STREAM, copy(file.openAs)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
+            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))   // from Nous to Nous
+    }
+
+    /** Hands over the app's own copy, fetched first when there is none. [page] says how, or null when no app can take it. */
+    private fun hand(file: Saveable, again: () -> Unit, page: (copy: (String) -> Uri) -> Intent?) {
         opening?.cancel()
         opening = scope.launch {
-            if (withContext(Dispatchers.IO) { nameOf(copy) } == null) { saved.remove(file.source.key); note = SaveNote(file, name, Saving.MOVED); return@launch }
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(copy, file.openAs).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (_: ActivityNotFoundException) { note = SaveNote(file, name, Saving.NO_APP)
-            } catch (_: SecurityException) { note = SaveNote(file, name, Saving.NO_APP) }
+            val slow = launch { delay(500); note = SaveNote(file, file.name, Saving.RUNNING, again) }
+            val end = try {
+                copies.use(file.source) { copy ->
+                    val asked = withContext(Dispatchers.IO) { page { SharedFiles.uriOf(context, copy, file.name, it) } }
+                    if (asked == null) Saving.NO_APP else { context.startActivity(asked.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); null }
+                }
+            } catch (e: FileTrouble) { notCome(file, e) } catch (_: ActivityNotFoundException) { Saving.NO_APP } finally { slow.cancel() }
+            if (end != null) note = SaveNote(file, file.name, end, again) else if (note?.again != null) note = null   // not that of a save that goes on
         }
     }
 
@@ -168,7 +191,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
 
     fun clear() {
         (running.values + writing.values).forEach { it.cancel() }; opening?.cancel()
-        running.clear(); writing.clear(); saved.clear(); lost.clear()
+        running.clear(); writing.clear(); lost.clear()
         note = null; asked = null
     }
 }

@@ -160,17 +160,78 @@ class FilesLookTest {
             wait { said("Saving report.pdf") }
             go.countDown()
             wait { said("Saved: report.pdf") }
-            rule.onNodeWithContentDescription("Open report.pdf").assertExists()
             assertEquals("$heights", 1, heights.distinct().size)
         }
     }
 
-    @Test @Config(fontScale = 2f) fun with_very_large_text_open_stands_only_in_the_message() {
-        show(pdf()); val before = rule.onNodeWithContentDescription("Save report.pdf").getUnclippedBoundsInRoot()
-        save()
-        wait { said("Saved: report.pdf") }
-        rule.onNodeWithText("Open").assertHasClickAction(); rule.onNodeWithContentDescription("Open report.pdf").assertDoesNotExist()
-        assertEquals(before, rule.onNodeWithContentDescription("Save report.pdf").getUnclippedBoundsInRoot())
+    private val apps get() = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+    /** What was handed to Android's list of apps. */
+    private fun list(): Pair<Intent, Intent> { var page: Intent? = null; wait { page = generateSequence { apps.nextStartedActivity }.firstOrNull { it.action == Intent.ACTION_CHOOSER }; page != null }; return page!! to page!!.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!! }
+    /** An app that says it opens this [type]. */
+    private fun app(type: String) = shadowOf(graph.appContext.packageManager).run {
+        val name = android.content.ComponentName("com.example.reader", "com.example.reader.Main$type")
+        addActivityIfNotPresent(name); addIntentFilterForActivity(name, android.content.IntentFilter(Intent.ACTION_VIEW).apply { addCategory(Intent.CATEGORY_DEFAULT); addDataScheme("content"); addDataType(type) })
+    }
+    private fun words(uri: Uri) = graph.appContext.contentResolver.openInputStream(uri)!!.readBytes().decodeToString()   // Robolectric cannot close it
+
+    @Test fun open_with_shows_the_list_of_android_each_time_and_hands_over_one_copy_to_read() {
+        show(pdf()); app("application/pdf")
+        repeat(2) {
+            rule.onNodeWithText("Open with").performClick()
+            val (page, open) = list()
+            assertEquals("also when only one app can", false, page.getBooleanExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, true))
+            assertEquals(listOf(Intent.ACTION_VIEW, "application/pdf"), listOf(open.action, open.type))
+            assertTrue((page.flags or open.flags) and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0); assertEquals(0, (page.flags or open.flags) and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            assertEquals("%PDF-words", words(open.data!!)); assertEquals("application/pdf", graph.appContext.contentResolver.getType(open.data!!))
+            graph.appContext.contentResolver.query(open.data!!, null, null, null, null)!!.use { it.moveToFirst(); assertEquals("report.pdf", it.getString(it.getColumnIndexOrThrow("_display_name"))) }
+        }
+        assertEquals("nothing is saved for it", 0, saved.size()); assertNull(graph.downloads.note)
+    }
+
+    @Test fun no_app_for_a_file_is_said_and_save_is_offered() {
+        val parts = file(ChatFile.Kind.FILE, "parts.stl", "application/octet-stream")
+        show(parts); rule.onNodeWithText("parts.stl").performClick()   // this app cannot show it either
+        wait { said("No app on this device can open it.") }
+        rule.onAllNodesWithText("Save")[1].performClick()
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, page().action)
+    }
+
+    @Test fun a_text_goes_to_an_app_for_plain_text_when_there_is_none_for_its_kind() {
+        show(file(ChatFile.Kind.FILE, "notes.md", "text/plain", bytes = "# Tea".toByteArray())); app("text/plain")
+        rule.onNodeWithText("Open with").performClick()
+        assertEquals("text/plain", list().second.type)
+    }
+
+    @Test fun share_hands_over_the_copy_and_leaves_nous_out() {
+        rule.runOnUiThread { graph.downloads.share(pdf().saveable()) }
+        val (page, send) = list()
+        assertEquals(listOf(Intent.ACTION_SEND, "application/pdf"), listOf(send.action, send.type))
+        assertEquals("%PDF-words", words(send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!))
+        assertEquals(MainActivity::class.java.name, (page.getParcelableArrayExtra(Intent.EXTRA_EXCLUDE_COMPONENTS)!!.single() as android.content.ComponentName).className)
+    }
+
+    @Test fun a_file_that_does_not_come_is_not_opened_and_tried_again() {
+        server(CountDownLatch(0), code = 500).use {
+            show(notYetHere(pdf())); rule.onNodeWithText("Open with").performClick()
+            wait { said("Not opened: report.pdf") && said("The file could not be loaded.") }
+            app("application/pdf"); pdf()
+            rule.onNodeWithText("Try again").performClick()
+            assertEquals(Intent.ACTION_VIEW, list().second.action)
+        }
+    }
+
+    @Test @Config(fontScale = 2f) fun with_very_large_text_both_words_stand_below_the_name() {
+        show(pdf())
+        val name = rule.onNodeWithText("report.pdf").getUnclippedBoundsInRoot()
+        for (word in listOf("Open with", "Save")) rule.onNodeWithText(word).getUnclippedBoundsInRoot().run { assertTrue(word, top >= name.bottom && right <= 358.dp) }
+    }
+
+    @Test fun every_kind_of_file_offers_both_without_being_opened() {
+        for (one in listOf(file(ChatFile.Kind.IMAGE, "chart.png", "image/png", 800, 400, bytes = png(800, 400)), file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4"), sound(), file(ChatFile.Kind.FILE, "plan.docx", "application/octet-stream"), file(ChatFile.Kind.FILE, "tool.apk", ""))) {
+            show(one)
+            rule.onNodeWithContentDescription("Open with another app: ${one.name}").assertHasClickAction(); rule.onNodeWithContentDescription("Save ${one.name}").assertHasClickAction()
+            rule.runOnIdle { shown = null }; rule.waitForIdle()
+        }
     }
 
     @Test fun the_page_of_android_asks_for_the_name_and_the_place_and_can_be_left() {
@@ -189,40 +250,20 @@ class FilesLookTest {
         assertNull("only a document", graph.downloads.note)
     }
 
-    @Test fun a_document_is_saved_whole_and_then_opened_alone() {
+    @Test fun a_document_is_saved_whole() {
         show(pdf())
         FakeFiles.name = "My report.pdf"   // the person has changed it there
         rule.onNodeWithText("PDF, 10 bytes").assertExists()
         save()
         wait { said("Saved: My report.pdf") }
         assertEquals("%PDF-words", saved.toString())
-        val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
-        assertEquals("of the save, and the newest comes first: left there it would be taken for the answer to a slower Open", Intent.ACTION_CREATE_DOCUMENT, app.nextStartedActivity.action)
-        for (open in listOf({ rule.onAllNodesWithText("Open")[1].performClick(); Unit }, { rule.onNodeWithContentDescription("Open report.pdf").performClick(); Unit })) {
-            open(); var intent: Intent? = null
-            wait { intent = app.nextStartedActivity; intent != null }
-            assertEquals(Intent.ACTION_VIEW, intent!!.action); assertEquals("application/pdf", intent!!.type); assertEquals(place, intent!!.data)
-            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK, intent!!.flags)
-            assertNull("the message has done its work", graph.downloads.note)
-        }
         rule.onNodeWithContentDescription("Save report.pdf").assertHasClickAction()
-        FakeFiles.there = false
-        rule.onNodeWithContentDescription("Open report.pdf").performClick()
-        wait { said("This copy is no longer where it was saved.") }
-        rule.onNodeWithText("Open").assertDoesNotExist()
     }
 
     @Test fun the_message_goes_after_a_while() {
         show(pdf()); save(); wait { said("Saved: report.pdf") }
         rule.mainClock.advanceTimeBy(5_000); rule.waitForIdle(); assertTrue(said("Saved: report.pdf"))
         rule.mainClock.advanceTimeBy(1_500); rule.waitForIdle(); assertFalse(said("Saved: report.pdf"))
-    }
-
-    @Test fun a_program_is_saved_and_not_opened() {
-        FakeFiles.name = "tool.apk"
-        show(file(ChatFile.Kind.FILE, "tool.apk", "application/octet-stream")); save("tool.apk")
-        wait { said("Saved: tool.apk") }
-        rule.onNodeWithText("Open").assertDoesNotExist()
     }
 
     @Test fun a_save_that_fails_leaves_nothing_behind_and_can_be_tried_again() {
@@ -253,25 +294,15 @@ class FilesLookTest {
         assertEquals("mine", saved.toString()); assertEquals(0, FakeFiles.deleted)
     }
 
-    @Test fun open_never_shows_another_file_that_was_saved_in_the_same_place() {
-        val first = pdf(); show(first); save(); wait { said("Saved: report.pdf") }
-        val second = file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4")
-        rule.runOnUiThread { graph.downloads.ask(second.saveable()); graph.downloads.chosen(place) }
-        wait { graph.downloads.opens(second.saveable().source) }
-        assertEquals(false, graph.downloads.opens(first.saveable().source))
-    }
-
-    @Test fun nothing_opens_and_nothing_stays_when_the_pairing_ends_while_the_place_is_asked_for_its_name() {
-        show(pdf()); save(); wait { said("Saved: report.pdf") }
-        for (press in listOf<() -> Unit>({ graph.downloads.open(pdf().saveable()) }, { graph.downloads.ask(pdf().saveable()); graph.downloads.chosen(place) })) {
-            val name = CountDownLatch(1) to CountDownLatch(1); FakeFiles.asked = name; saved.reset()
-            rule.runOnUiThread { press() }; wait { name.first.count == 0L }
-            rule.runOnUiThread { graph.downloads.clear() }; name.second.countDown()
+    @Test fun nothing_opens_when_the_pairing_ends_while_the_file_is_on_its_way() {
+        val go = CountDownLatch(1); app("application/pdf")
+        server(go).use {
+            show(notYetHere(pdf())); rule.onNodeWithText("Open with").performClick()
+            wait { said("Loading report.pdf") }
+            rule.runOnUiThread { graph.downloads.clear() }; go.countDown()
             Thread.sleep(100); rule.waitForIdle()
-            assertNull(graph.downloads.note)
+            assertNull(graph.downloads.note); assertTrue(generateSequence { apps.nextStartedActivity }.none { it.action == Intent.ACTION_CHOOSER })
         }
-        shadowOf(ApplicationProvider.getApplicationContext<Application>()).let { app -> assertTrue(generateSequence { app.nextStartedActivity }.none { it.action == Intent.ACTION_VIEW }) }
-        wait { FakeFiles.deleted == 1 }
     }
 
     @Test fun one_that_nous_no_longer_keeps_says_so_in_its_row_too() {

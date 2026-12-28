@@ -100,26 +100,25 @@ internal fun SaveMessage(graph: AppGraph) {
     val file = note.file
     val coming = file?.let { graph.copies.coming[it.source.key] } ?: 0
     val first = when (note.what) {
-        Saving.RUNNING -> "Saving ${note.name}"
+        Saving.RUNNING -> if (note.again == null) "Saving ${note.name}" else "Loading ${note.name}"
         Saving.SAVED -> "Saved: ${note.name}"
-        Saving.NO_APP, Saving.MOVED -> note.name
-        else -> "Not saved: ${note.name}"
+        Saving.NO_APP -> note.name
+        else -> if (note.again == null) "Not saved: ${note.name}" else "Not opened: ${note.name}"
     }
     val second = when (note.what) {
         Saving.RUNNING -> if (coming == 0L) null else ChatFile.size(coming) + (file?.source?.size?.let { " of ${ChatFile.size(it)}" } ?: " loaded")
         Saving.SAVED -> null
         Saving.NOT_LOADED -> "The file could not be loaded."
         Saving.GONE -> "Nous no longer keeps it."
-        Saving.NOT_HERE -> "It cannot be saved on this device."
+        Saving.NOT_HERE -> if (note.again == null) "It cannot be saved on this device." else "It cannot be loaded here."
         Saving.NO_ROOM -> NO_ROOM
         Saving.NOT_WRITTEN -> "It could not be written to that place."
         Saving.INTERRUPTED -> "The app was closed in between. Press Save once more."
-        Saving.NO_APP -> "No app on this device opens it."
-        Saving.MOVED -> "This copy is no longer where it was saved."
+        Saving.NO_APP -> "No app on this device can open it."
     }
     val action: Pair<String, () -> Unit>? = if (file == null) null else when (note.what) {
-        Saving.SAVED -> if (downloads.opens(file.source)) "Open" to { downloads.open(file) } else null
-        Saving.NOT_LOADED, Saving.NO_ROOM, Saving.NOT_WRITTEN -> "Try again" to { downloads.told(note); downloads.ask(file) }
+        Saving.NO_APP -> "Save" to { downloads.told(note); downloads.ask(file) }
+        Saving.NOT_LOADED, Saving.NO_ROOM, Saving.NOT_WRITTEN -> "Try again" to { downloads.told(note); note.again?.invoke() ?: downloads.ask(file) }
         else -> null
     }
     val edge = LocalLowerEdge.current
