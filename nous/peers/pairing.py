@@ -47,8 +47,7 @@ class Pairing(Ledger):
     def enabled(self):
         try:
             return bool(
-                not self.settings.member_mode
-                and self.settings.a2ui_enabled
+                self.settings.a2ui_enabled
                 and self.settings.companion_proof_required
                 and self.guard.configured
                 and self.keys.box()

@@ -11,7 +11,7 @@ from nous.peers import decisions, privacy
 from nous.peers.ledger import enqueue, events, limits, now, require, target_of
 from nous.peers.protocol import Packet, key
 from nous.peers.transport import Refused
-from nous.storage.models import MemberSharing, Peer, PeerEvent
+from nous.storage.models import Peer, PeerEvent, PeerSettings
 
 TOOL = "message_nous"
 PURPOSES = ["Arrange a time", "Coordinate a plan", "Ask a question", "Pass on a note"]
@@ -77,7 +77,7 @@ class Turns:
 
     async def refresh(self):
         async with self.net.db.session() as s:
-            root = await s.get(MemberSharing, self.net.agent)
+            root = await s.get(PeerSettings, self.net.agent)
             people = await s.scalars(self.net.peers().where(Peer.state == "connected", Peer.mode != "off"))
             names = [] if root and root.paused else [peer.name for peer in people]
         if names == self.names:

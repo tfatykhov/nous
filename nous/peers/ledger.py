@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from nous.peers.protocol import ORDER, Packet, wire
 from nous.peers.transport import Refused
-from nous.storage.models import MemberSharing, Peer, PeerEvent
+from nous.storage.models import Peer, PeerEvent, PeerSettings
 
 
 def now():
@@ -131,8 +131,8 @@ class Ledger:
     @asynccontextmanager
     async def locked(self, connection=None):
         async with self.db.session() as s, s.begin():
-            await s.execute(insert(MemberSharing).values(agent_id=self.agent).on_conflict_do_nothing())
-            root = await s.get(MemberSharing, self.agent, with_for_update=True)
+            await s.execute(insert(PeerSettings).values(agent_id=self.agent).on_conflict_do_nothing())
+            root = await s.get(PeerSettings, self.agent, with_for_update=True)
             peer = None
             if connection:
                 peer = await s.get(Peer, (self.agent, connection))

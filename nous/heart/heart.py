@@ -150,7 +150,7 @@ class Heart:
         self.result_inbox = ResultInboxStore(database, settings.agent_id)  # F098
         self.intentions = IntentionStore(database, settings.agent_id)  # F099
         self.result_memory = ResultMemoryWriter(self)  # F098 Phase C
-        self.schedules = ScheduleManager(database, settings.agent_id, member_mode=settings.member_mode is True)
+        self.schedules = ScheduleManager(database, settings.agent_id)
         self.job_runs = JobRunReader(database, settings.agent_id)
 
         # F022 Phase 2: Optional EventBus for fact_learned emission.
