@@ -1152,7 +1152,7 @@ class NousTelegramBot:
             return
         data = query.get("data")
         if isinstance(data, str) and re.fullmatch(
-            r"f099:(?:g:[a-f0-9]{32}:(?:start|allow|change|later)|share:[a-f0-9]{32}:(?:yes|no)|resume:[a-f0-9]{32})",
+            r"f099:(?:g:[a-f0-9]{32}:(?:start|allow|change|later)|resume:[a-f0-9]{32})",
             data,
         ):
             headers = self._owner_headers()
@@ -1170,12 +1170,7 @@ class NousTelegramBot:
                 headers,
             )
             text = result.get("message") if status == 200 else None
-            if data.startswith("f099:share:"):
-                if status == 409:
-                    text = result.get("error")
-                await self._send_owner(chat_id, text or "Could not confirm that choice. Check sharing in Settings.")
-            else:
-                await self._send_owner(chat_id, text or "Could not confirm that choice. Check Goals.")
+            await self._send_owner(chat_id, text or "Could not confirm that choice. Check Goals.")
             return
         if isinstance(data, str) and re.fullmatch(r"f099:allow:[a-f0-9]{32}", data):
             if user_id != chat_id or query["from"].get("is_bot"):

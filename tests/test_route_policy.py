@@ -41,9 +41,10 @@ PROXY_SECRET = "proxy secret"  # the route's own check of the proxy's secret
 COMPANION_PROOF = "companion proof"
 PAIRING_CODE = "a pairing code, valid once, under the redeem limiter"  # nous/api/companion_devices.py
 DEVICE_TOKEN = "the calling device's own token"  # nous/api/companion_devices.py
-RULES = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, COMPANION_PROOF, PAIRING_CODE, DEVICE_TOKEN}
+PEER = "peer credential or one-use invitation"
+RULES = {PEER, OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, COMPANION_PROOF, PAIRING_CODE, DEVICE_TOKEN}
 # The rules the behavioural test checks by sending a call that carries neither secret and expecting 403.
-RULES_CHECKED_BY_A_403 = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN, COMPANION_PROOF}
+RULES_CHECKED_BY_A_403 = {PEER, OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN, COMPANION_PROOF}
 
 # Every route not listed in READS, by (method, path), mapped to the name of the check it applies.
 ROUTE_RULE: dict[tuple[str, str], str] = {
@@ -210,6 +211,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("PUT", "/autonomy/tools/{tool}"): OWNER,
     ("DELETE", "/autonomy/tools/{tool}"): OWNER,
     # Settings to UI: the settings the owner changes live (reads included)
+    ("POST", "/peer/v1"): PEER,
     ("POST", "/autonomy/sharing"): OWNER,
     ("GET", "/autonomy/settings"): OWNER,
     ("PUT", "/autonomy/settings/{key}"): OWNER,

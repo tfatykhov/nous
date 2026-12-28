@@ -406,6 +406,8 @@ def make_propose_action_executor(
             return f"Error: {why}.", True
         if tool == "read_email":
             return "Error: mailbox reads cannot be proposed for background work.", True
+        if tool == "message_nous":  # its own check asks the owner where that is needed
+            return "Error: a message to a connected Nous cannot be proposed for background work.", True
         if tool in BOX_TOOLS:  # F125: no approved call has the box
             return f"Error: {tool} cannot be proposed: only a task that was given the sandbox may call it.", True
         if tool in MEMBER_ONLY_TOOLS:  # F124: no approved call is a team task's run

@@ -353,6 +353,9 @@ class BrowserSetup:
                 return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
             except HTTPException as exc:
                 return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
+        # The peer protocol checks its own proof and must never inherit a browser session.
+        if self.real and request.method == "POST" and path == "/peer/v1":
+            return await self.real(scope, receive, send)
         # The pairing handoff and public Firebase client configuration carry no owner data.
         if self.real and read and path in ("/connect", "/a2ui/push/config"):
             return await self.real(scope, receive, send)

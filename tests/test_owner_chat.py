@@ -1899,3 +1899,15 @@ async def test_background_question_does_not_change_the_next_chat(env, place, bot
         await settled(env)
     assert len(await sessions(env)) == 2
     assert [r for r in await rows(env) if r.role == "user"][-1].session_id != old
+
+
+async def test_between_list_uses_existing_phone_chat_without_a_model(env):
+    async def phone(text):
+        assert text == "/between"
+        return "Between the Nouses"
+
+    env.chat.peers = SimpleNamespace(phone=phone)
+    reply = await env.chat.send("/between", None, origin="phone", device_id=uuid4())
+    await settled(env)
+    assert not env.runner.calls
+    assert (await row(env, reply)).parts == [{"type": "text", "text": "Between the Nouses"}]

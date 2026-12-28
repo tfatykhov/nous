@@ -4458,7 +4458,12 @@ def create_app(
         app.state.owner_chat = owner_chat
         return app
 
+    from nous.sharing import Connections
+
+    peers = Connections(database, settings, owner_guard)
+    owner_chat.peers = peers
     routes = [
+        Route("/peer/v1", peers.endpoint, methods=["POST"]),
         entry_gate.route("/chat", chat, methods=["POST"]),
         entry_gate.route("/chat/stream", chat_stream, methods=["POST"]),
         entry_gate.route("/chat/{session_id}", end_chat, methods=["DELETE"]),
@@ -4704,7 +4709,7 @@ def create_app(
     # NOUS_AUTONOMY_SETTINGS_ENABLED off there is no store, and the routes give their fixed "off" answers.
     routes.extend(
         build_autonomy_routes(
-            database=database, settings=settings, store=autonomy, dispatcher=dispatcher, guard=owner_guard
+            database=database, settings=settings, store=autonomy, dispatcher=dispatcher, guard=owner_guard, peers=peers
         )
     )
     # F118 PR 3: the second judge's settings, for the Autonomy screen's card. Always mounted: with

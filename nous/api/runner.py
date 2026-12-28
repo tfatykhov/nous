@@ -2730,6 +2730,7 @@ class AgentRunner:
             # defined on every path — including when the feature is off.
             valid_attachments: list[Attachment] = []
             if attachments and self._settings.attachments_enabled:
+                _ctx.private_reads.add("attachment")
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:
@@ -3934,6 +3935,7 @@ class AgentRunner:
             # every path — it's read in the compaction finally + success branch.
             valid_attachments: list[Attachment] = []
             if attachments and self._settings.attachments_enabled:
+                _ctx.private_reads.add("attachment")
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:
@@ -6879,12 +6881,6 @@ Rules:
             "telegram": self._TELEGRAM_FORMAT_INSTRUCTIONS,
             "companion": self._COMPANION_FORMAT_INSTRUCTIONS,
         }.get(platform if isinstance(platform, str) else "")  # a caller's body can hold anything
-
-        if getattr(self._settings, "member_mode", False) is True:
-            from nous.sharing import member_section
-
-            if shared := member_section():
-                platform_instructions = "\n\n".join(filter(None, [platform_instructions, shared]))
 
         # F036: 3-tier split path
         if self._settings.cache_split_system_prompt and turn_context.sections_by_tier:

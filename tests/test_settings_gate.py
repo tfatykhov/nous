@@ -196,6 +196,7 @@ def test_the_scan_reports_known_reads(found):
         "nous/mcp_client/seed.py::main",
         "nous/observability/action_check_report.py::main",
         "nous/observability/task_score_job.py::_run",
+        "nous/peers/evaluate.py::run",  # separate operator CLI, never an application startup
         "nous/telegram_bot.py::main",
     }
     assert "nous/telegram_bot.py::main" in found.fresh["attachments_enabled"]

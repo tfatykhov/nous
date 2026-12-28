@@ -40,7 +40,6 @@ services:
     volumes:
       - member-workspace:/tmp/nous-workspace
       - member-chat-files:/var/lib/nous/chat-files
-      - member-shares:/var/lib/nous/sharing:ro
 
   member-telegram:
     <<: *member
@@ -65,8 +64,5 @@ networks:
     name: ${MEMBER_DB_NETWORK:-nous-member-db}
 
 volumes:
-  member-shares:
-    external: true
-    name: ${MEMBER_SHARE_VOLUME:?set the owner sharing volume}
   member-workspace:
   member-chat-files:

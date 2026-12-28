@@ -1029,9 +1029,6 @@ async def create_components(settings: Settings) -> dict:
             await database.disconnect()
             raise
     await run_migrations(database.engine)  # Apply pending SQL migrations
-    from nous import sharing
-
-    await sharing.start(database, settings)
     await _rollback_continuation(settings, database)
 
     # Load runtime config overrides from DB (must be after migrations)
@@ -2974,6 +2971,19 @@ def build_app(settings: Settings) -> Starlette:
         if dispatcher := components.get("dispatcher"):
             dispatcher.background_files = background_files.keep
         background_files.start()
+        peers = app.state.owner_chat.peers
+        peer_worker = peer_turns = None
+        if peers and peers.enabled():
+            from nous.peers import receive
+            from nous.peers.turns import Turns
+
+            peers.turns = Turns(peers, components["api_client"], components["dispatcher"],
+                                components["owner_updates"], components.get("surface_service"))
+            if router := components.get("action_router"):
+                router.peer_turns = peers.turns
+            await peers.turns.refresh()
+            peer_worker = asyncio.create_task(peers.run(), name="peer-delivery")
+            peer_turns = asyncio.create_task(receive.run(peers.turns), name="peer-turns")
 
         # Store on app.state for access in tests
         app.state.components = components
@@ -2996,6 +3006,8 @@ def build_app(settings: Settings) -> Starlette:
         finally:
             # Also on an exception thrown in at `yield`: the timer is
             # process-global and must not outlive the app it guards.
+            await _stop_task(peer_turns)
+            await _stop_task(peer_worker)
             await stop_event_loop_watchdog(watchdog)
             await _stop_task(app.state.entry_notice_task)
             await _stop_task(app.state.chat_retention_task)  # before the database closes

@@ -51,13 +51,40 @@ export interface SettingRow {
 export interface SettingParent { key: string; env?: string; label: string; on: boolean; own: boolean }
 
 /** `kill_switch`: the server ignores every saved value (NOUS_SETTINGS_OVERRIDES_IGNORED). */
-export interface SharingState {
+export interface Peer {
+  id: string;
   name: string;
-  items: { id: string; text: string; date: string }[];
-  warning?: string;
+  mode: 'auto' | 'ask' | 'off';
+  invited: boolean;
+  date: string;
+  version: number;
+  state: 'connected' | 'paused' | 'disconnected';
+  notice: string;
+  page?: number;
+  older?: boolean;
+  items?: { id: string; time: string; text: string; outgoing: boolean; topic: string;
+    reason: string; kind: string; status: string; tokens: number }[];
 }
 
-export const changeSharing = (change: { name: string } | { withdraw: string }) =>
+export interface SharingState {
+  people: Peer[];
+  paused: boolean;
+  pending: { id: string; name: string; address: string; stage: string } | null;
+  code?: string;
+}
+
+export interface SharingAction {
+  action: string;
+  name?: string;
+  address?: string;
+  setup?: string;
+  mode?: string;
+  connection?: string;
+  code?: string;
+  page?: number;
+}
+
+export const changeSharing = (change: SharingAction) =>
   timed((signal) => apiRequest<SharingState>('/autonomy/sharing', 'POST', change, signal));
 
 export interface SettingsAnswer {

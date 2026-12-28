@@ -252,9 +252,10 @@ class TestClassifySideEffectSets:
     """Verify that EXTERNAL_TOOLS and IRREVERSIBLE_TOOLS sets are respected."""
 
     def test_external_tools_set(self):
-        # send_file (Telegram), send_email (SMTP) and browser_task (F100, live websites) are external;
+        # send_file (Telegram), send_email (SMTP) and browser_task (F100, live websites) are external,
+        # and message_nous (another person's Nous);
         # IRREVERSIBLE is still empty
-        assert EXTERNAL_TOOLS == {"send_file", "send_email", "browser_task"}
+        assert EXTERNAL_TOOLS == {"send_file", "send_email", "browser_task", "message_nous"}
         assert len(IRREVERSIBLE_TOOLS) == 0
 
     def test_monkey_patch_external_tool(self, monkeypatch):

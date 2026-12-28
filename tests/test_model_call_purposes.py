@@ -374,6 +374,14 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "not a model client: a plain httpx client posting to Nous's own REST endpoint /chat/stream",
     ),
+    ("nous/peers/transport.py", "post", "client.stream"): (
+        1,
+        "HTTPX sends a bounded exchange to a pinned private HTTPS address",
+    ),
+    ("nous/peers/protocol.py", "read", "request.stream"): (
+        1,
+        "Starlette reads the bounded body of an authenticated peer request",
+    ),
     ("nous/mcp_client/oauth.py", "_request", "client.stream"): (
         1,
         "not a model client: the MCP client's guarded httpx client sending one OAuth request to an external MCP "

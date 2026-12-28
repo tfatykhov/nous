@@ -93,6 +93,7 @@ SINCE = frozenset(
         "show_chart",  # only an owner chat stream offers charts
         "show_web_media",
         "ask_with_card",
+        "message_nous",  # only with a connected person
     }
 )
 TOOLS: tuple[str, ...] = (*sorted(set(TOOL_CLASSES) - SINCE), UNKNOWN, MCP_ON, MCP_OFF, MCP_GONE)

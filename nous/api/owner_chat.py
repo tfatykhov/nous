@@ -186,6 +186,7 @@ class OwnerChat:
     ) -> None:
         self._db = database
         self._settings = settings
+        self.peers = None
         self.files = chat_files.ChatFiles(database, settings.agent_id)
         self.previews = MediaPreviews(self.files)
         self._runner = runner
@@ -528,6 +529,12 @@ class OwnerChat:
             await self.finish(turn, "interrupted")
             return
         try:
+            if (
+                self.peers and turn.origin == "phone" and not turn.suggested and not turn.attachments
+                and text.split(maxsplit=1)[:1] in (["/between"], ["/answer"])
+            ):
+                await self.finish(turn, "done", await self.peers.phone(text))
+                return
             stream = self._runner.stream_chat(
                 turn.session_id,
                 text or self._settings.attachments_default_prompt,
@@ -633,17 +640,6 @@ class OwnerChat:
             return (chat_media.lines(media) if telegram else "Shown."), False
 
         extra = {}
-        if self.enabled and not turn.suggested and turn.origin in {"companion", "phone", "telegram"}:
-            from nous import sharing
-
-            if sharing.enabled(self._settings) and (
-                self._surfaces if not telegram else self._owner_id and self._settings.telegram_bot_token
-            ):
-                from nous.api import share_drafts
-
-                extra["member_sharing"] = share_drafts.tool(
-                    self._db, self._settings, self._runner, self._surfaces, turn
-                )
         if self.enabled and not turn.suggested and getattr(self._settings, "subtask_hardening_enabled", False):
             from nous.api.helper_messages import message_tool
 

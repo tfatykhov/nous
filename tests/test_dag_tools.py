@@ -657,3 +657,13 @@ class TestCallbackDocumented:
                 "sentence mentions 'tools' without 'check' appearing in "
                 f"it or the following sentence: {sentence.strip()!r}"
             )
+
+
+def test_an_allowlist_without_dag_create_does_not_stop_the_start(monkeypatch):
+    """The second registration, for goals, reads the first one's schema."""
+    monkeypatch.setattr("nous.brain.intentions.enabled", lambda _settings: True)
+    dispatcher = ToolDispatcher(allowlist=frozenset({"dag_manage"}))
+
+    register_dag_tools(dispatcher, None, None)
+
+    assert [tool["name"] for tool in dispatcher.tool_definitions()] == ["dag_manage"]

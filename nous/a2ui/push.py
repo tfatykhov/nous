@@ -712,12 +712,12 @@ class PushService:
             detail = _fcm_error_detail(response)
             if _token_is_dead(response, detail):
                 await self._clear_token(installation_id, detail)
-                logger.info("F097: cleared dead FCM token for %s (%s)", installation_id, detail)
+                logger.info("F097: cleared dead FCM token for %s (%s)", installation_id[:8], detail)
             else:
                 logger.warning("F097: FCM send failed (%s): %s", response.status_code, detail)
             return False, detail, response.status_code >= 500
         except Exception as exc:
-            logger.warning("F097: FCM send failed for %s", installation_id, exc_info=True)
+            logger.warning("F097: FCM send failed for %s", installation_id[:8], exc_info=True)
             return False, str(exc), True
         finally:
             if self._http is None:

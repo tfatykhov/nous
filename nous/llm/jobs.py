@@ -112,7 +112,7 @@ STOPS = {
     "procedure_coverage": "A procedure already covered can be saved again.",
     "strategy_card": "No strategy card is made for this decision.",
     "sleep_reflection": "This sleep run adds no reflection from this call.",
-    "share_candidates": "No suggestions for the member are shown.",
+    "share_candidates": "Outgoing messages need approval. Incoming messages stay in the list.",
     "tool_notes": "Unresolved patterns are offered again next sleep.",
     "email_classify": "The email gets no model classification.",
     "sleep_contradiction": "Without an answer, both memories stay.",
@@ -127,7 +127,7 @@ STOPS = {
     "dag_fix": "The failed step stays unresolved.",
 }
 LABELS = {
-    "share_candidates": "Sharing suggestions",
+    "share_candidates": "Private exchanges",
     "mcp": "Connected tools",
     "critic": "Conversation review",
     "epistemic_gate": "Evidence check",

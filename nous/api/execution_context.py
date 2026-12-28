@@ -207,6 +207,7 @@ class ExecutionContext:
     # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
     # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
     outside: bool | OutsideMark = False
+    private_reads: set[str] = field(default_factory=set, compare=False, repr=False)
     mail: MailTurn = field(default_factory=MailTurn, compare=False, repr=False)
     turn_model: TurnModel = field(default_factory=TurnModel, repr=False, compare=False)
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it runs no model and has no task stamp.
