@@ -92,6 +92,7 @@ logger = logging.getLogger(__name__)
 # Defined beside the sets and member types checked against it, which import nothing of the goal package.
 TEAM_TOOLS = worker_options.TEAM_TOOLS
 BROWSER_TOOL = "browser_task"
+WEB_TOOLS = {"web_fetch", "web_search"}
 
 
 def _runs(row: GoalSession, goal: Goal) -> None:
@@ -193,6 +194,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "description": (
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
         "Answer a question with continues and your answer in the brief. It receives the prior report on the same side. "
+        "Give web tools only to tasks that must look something up. "
         "Put what the member needs in the brief, "
         "and nothing else. Give the member a type from team_status, or its tools, and a role it lists (persona) when "
         "one fits the work. One task cannot both read private "
@@ -1222,6 +1224,23 @@ class TeamTools:
         async with self._db.session() as s:
             repeated = await self._repeated(s, asked)
             earlier = await self._task(s, asked.retry)  # a task tried again waits on what it waited on before
+            if earlier and earlier.not_started == "found_twice" and (earlier.selection or {}).get("web_choice"):
+                # Only release the original finding for the usual owner request. Never run or re-judge it here.
+                _, goal = await self._locked(s)
+                await s.refresh(earlier)
+                paths = team_task.as_listed(asked.inputs, self._settings.workspace_dir, _attached(goal))
+                digests = [item["digest"] for item in earlier.inputs]
+                if (
+                    earlier.not_started == "found_twice" and earlier.selection.get("web_choice")
+                    and asked.purpose == earlier.purpose and asked.continues == earlier.continues_n
+                    and (asked.token_cap or goal.task_token_cap) == earlier.token_cap
+                    and paths == tuple(item["path"] for item in earlier.inputs)
+                    and self._digest(goal, asked, digests) == earlier.text_hash
+                ):
+                    earlier.selection = {**earlier.selection, "web_choice": False}
+                    await s.commit()
+                    return f"Task {asked.retry} still needs the owner's approval."
+                raise _Refused("give the work out as a new task or repeat the stopped task unchanged")
         if repeated is not None:
             return repeated
         goal, round_n = await self._first_look(asked)
@@ -1735,6 +1754,8 @@ class TeamTools:
             return f"Call again with task={task.n} and difficulty, and a brief without them or with justify, once."
         if task.not_started == DROPPED:
             return DROPPED_WORDS.format(who=_drop_reason(task))
+        if (task.selection or {}).get("web_choice"):
+            return f"Waiting for the lead's choice on task {task.n}."
         return (
             "It will not be started unless the owner says so. Giving its member another task drops it and withdraws "
             "the request."
@@ -2230,6 +2251,17 @@ class TeamTools:
             if asked.retry is None:
                 s.add(task)
             n, left = task.n, self._next_round(task)
+            web = WEB_TOOLS.intersection(asked.tools)
+            remaining = tuple(name for name in asked.tools if name not in web)
+            if (task.not_started == "found_twice" and web and not asked.help_id
+                    and server_work.provider_name(asked.model) in (goal.memory_companies or ())
+                    and side_of(remaining) != "out"):
+                task.selection = {**task.selection, "web_choice": True}
+                left = (
+                    f"This can start now without web access. Give it out again without {', '.join(sorted(web))} "
+                    f"as a new task for the same member (tools: {', '.join(remaining)}), "
+                    f"or repeat it unchanged with task={n} to ask the owner."
+                )
             await s.commit()
         if asked.retry is None:
             self._position += 1
@@ -3125,7 +3157,11 @@ class TeamTools:
             )
             .order_by(TeamTask.n)
         )
-        return [(task, *await self._why(s, task)) for task in tasks.scalars()]
+        return [
+            (task, *await self._why(s, task))
+            for task in tasks.scalars()
+            if not (task.selection or {}).get("web_choice")
+        ]
 
     async def _why(self, s: AsyncSession, task: TeamTask) -> tuple[str, int]:
         """What the check found in ``task`` as it stands, from its line of the log, cut to what a request holds; and how
