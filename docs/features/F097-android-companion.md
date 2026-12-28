@@ -380,9 +380,10 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
   - Of a file above 500 KB (Markdown 200 KB) the beginning is shown, and a line says so. Only what is in view is laid out. What is not UTF-8 is read as Windows writes it; no content can make the reading fail (`FileText`).
   - Any other kind, such as a Word document or a ZIP, goes straight to Android's list.
 - **A web page out of a file is foreign**, because it can come from a mail or the web (`ui/WebPage.kt`).
-  - Its scripts run, so that charts work, in a web view of its own without cookies, storage, files or a bridge into the app. It stands at an address that exists nowhere (`file.invalid`), and the header `Content-Security-Policy: sandbox` gives it an origin that is nobody's. It has no web sockets.
-  - Nothing comes from the internet before a press. What the page asks for is refused, and a line above it names the addresses, with "Load them". The press holds for this file until the app starts anew.
-  - After it the app fetches the parts itself, with the client that never has the device token: over https only, never from Nous's own address, also not when another address leads there. A web view would tell each address the app's id.
+  - It has a web view of its own without cookies, storage, files or a bridge into the app. It stands at an address that exists nowhere (`file.invalid`), and the header `Content-Security-Policy: sandbox` gives it an origin that is nobody's. It has no web sockets and no frames.
+  - Nothing reaches the internet before a press. The app refuses what the page asks for. But a web view opens some connections without asking: early ones (`<link rel=preconnect>`) and those of WebRTC, and it has no switch for either (measured on web view 149). So until the press the page is a `StillPage` (`:core`): its scripts are off, and links to styles, early connections and frames are taken out. A chart that a script draws needs the press too.
+  - A line above the page says why and names the addresses it asks for, with "Allow", or with "Load them" when it has no scripts. The press holds for this file until the app starts anew.
+  - After it the scripts run and the app fetches the parts itself, with the client that never has the device token: over https only, never from Nous's own address, also not when another address leads there. A web view would tell each address the app's id. Only an early connection and WebRTC still pass the app by; neither carries the app's id or the token.
   - A link opens in the browser after a press. Nothing else leads the page away.
 - When Nous no longer has a file, "No longer kept" stands in its place. After a lost connection or without room on the device, the app says so and offers "Try again".
 

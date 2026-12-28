@@ -76,6 +76,7 @@ import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.core.FileText
 import us.fatykhov.nous.companion.core.FileView
 import us.fatykhov.nous.companion.core.Markdown
+import us.fatykhov.nous.companion.core.StillPage
 import us.fatykhov.nous.companion.core.copied
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.FileTrouble
@@ -97,6 +98,8 @@ import kotlin.math.sqrt
 /** As much of a file as is shown. More would take long to lay out, and nobody reads it on this screen. */
 private const val MOST = 500_000
 private const val MOST_MARKDOWN = 200_000
+/** Charts bring their own program, which has a few megabytes. The whole page is read once it is allowed. */
+private const val MOST_PAGE = 10_000_000
 /** The clipboard of Android takes about twice this. */
 private const val MOST_COPIED = 200_000
 /** In letters. */
@@ -107,7 +110,7 @@ internal sealed interface Content {
     class Words(val parts: List<String>, val copy: String?, val part: String?, val prose: Boolean) : Content
     class Text(val blocks: List<Block>, val copy: String?, val part: String?) : Content
     class Table(val rows: List<List<String>>, val columns: Int, val part: String?) : Content
-    class Page(val file: File, val utf8: Boolean) : Content
+    class Page(val file: File, val utf8: Boolean, val still: StillPage) : Content
     class Pages(val pdf: Pdf) : Content
     class Unreadable(val why: String) : Content
 }
@@ -115,10 +118,10 @@ internal sealed interface Content {
 /** Reads the [copy] of a file. Takes its time, so never on the main thread. */
 internal fun contentOf(copy: File, name: String, view: FileView): Content {
     if (view == FileView.PDF) return try { Content.Pages(Pdf(copy)) } catch (_: SecurityException) { Content.Unreadable("This PDF is locked with a password.") } catch (_: Exception) { Content.Unreadable("This PDF cannot be shown here.") }
-    val most = if (view == FileView.MARKDOWN) MOST_MARKDOWN else MOST
+    val most = when (view) { FileView.MARKDOWN -> MOST_MARKDOWN; FileView.PAGE -> MOST_PAGE; else -> MOST }
     val size = copy.length(); val cut = size > most
     val bytes = copy.inputStream().use { from -> ByteArray(min(size, most.toLong()).toInt()).also { all -> var at = 0; while (at < all.size) { val n = from.read(all, at, all.size - at); if (n < 0) break; at += n } } }
-    if (view == FileView.PAGE) return Content.Page(copy, FileText.isUtf8(bytes, cut))
+    if (view == FileView.PAGE) return Content.Page(copy, FileText.isUtf8(bytes, cut), StillPage.of(bytes, cut))
     val read = FileText.read(bytes, cut)
     val part = if (cut) "The first ${ChatFile.size(most.toLong())} of ${ChatFile.size(size)}. Another app can show the rest." else null
     if (read.isBlank()) return Content.Unreadable("This file is empty.")

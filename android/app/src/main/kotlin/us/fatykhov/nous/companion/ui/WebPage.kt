@@ -39,13 +39,17 @@ import okhttp3.Request
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Saveable
 import us.fatykhov.nous.companion.data.UrlOpener
-import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 /** The address a page of a file stands at. Names that end like this lead nowhere, on any network. */
 private const val HOME = "file.invalid"
 
-/** Its scripts run, but in an origin of its own that shares nothing with anybody. Without a word of `wss:` no way out passes by [WebViewClient.shouldInterceptRequest]. */
+/**
+ * Its scripts run in an origin of its own that shares nothing with anybody, and what it loads comes by [WebViewClient.shouldInterceptRequest].
+ * Early connections and WebRTC do not come by there, and nothing in a web view switches them off (measured on web view 149). So before the
+ * press there are no scripts at all, and the page is a [us.fatykhov.nous.companion.core.StillPage].
+ */
 private val RULES = mapOf(
     "Content-Security-Policy" to "sandbox allow-scripts allow-popups; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; base-uri 'none'; object-src 'none'",
     "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off",
@@ -66,9 +70,14 @@ internal fun ColumnScope.WebPage(graph: AppGraph, file: Saveable, page: Content.
     val allowed = once in graph.allowed
     key(allowed) {
         val look = remember { PageLook() }
-        if (!allowed && look.wanted.isNotEmpty()) Row(Modifier.fillMaxWidth().background(t.surfaceHover).padding(start = Dimens.edge, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
-            Text("Parts of this page are on the internet: ${named(look.wanted.sorted())}", Modifier.weight(1f).padding(vertical = 10.dp), style = NousType.small, color = t.text)
-            TextButton("Load them") { graph.allowed += once }
+        val hosts = (page.still.hosts + look.wanted).sorted()
+        if (!allowed && (page.still.scripts || hosts.isNotEmpty())) Row(Modifier.fillMaxWidth().background(t.surfaceHover).padding(start = Dimens.edge, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (!page.still.scripts) "Parts of this page are on the internet: ${named(hosts)}"
+                else "The scripts of this page are off, because they can reach the internet." + if (hosts.isEmpty()) "" else " It asks for ${named(hosts)}.",
+                Modifier.weight(1f).padding(vertical = 10.dp), style = NousType.small, color = t.text,
+            )
+            TextButton(if (page.still.scripts) "Allow" else "Load them") { graph.allowed += once }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
             if (look.broken) Text("This page cannot be shown here.", Modifier.padding(Dimens.edge), style = NousType.body, color = t.text, textAlign = TextAlign.Center)
@@ -93,7 +102,7 @@ private fun hostOf(address: String) = address.toHttpUrlOrNull()?.host?.trimEnd('
 private fun pageOf(context: Context, page: Content.Page, look: PageLook, client: OkHttpClient, never: Set<String>?, leave: (String) -> Unit): WebView {
     val web = WebView(context)
     web.closed()
-    web.settings.run { useWideViewPort = true; loadWithOverviewMode = true; builtInZoomControls = true; displayZoomControls = false }
+    web.settings.run { useWideViewPort = true; loadWithOverviewMode = true; builtInZoomControls = true; displayZoomControls = false; javaScriptEnabled = never != null }
     web.webViewClient = object : WebViewClient() {
         /** Nothing but the file itself is ever the page here. A link leaves the app after a press. */
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -105,7 +114,7 @@ private fun pageOf(context: Context, page: Content.Page, look: PageLook, client:
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url; val host = url.host?.lowercase()
             if (url.scheme == "data") return null
-            if (host == HOME) return if (request.isForMainFrame && url.path == "/") try { answer(200, "text/html", if (page.utf8) "utf-8" else null, page.file) } catch (_: IOException) { nothing() } else nothing()
+            if (host == HOME) return if (request.isForMainFrame && url.path == "/") try { if (never == null) answer("utf-8", page.still.text.byteInputStream()) else answer(if (page.utf8) "utf-8" else null, page.file.inputStream()) } catch (_: IOException) { nothing() } else nothing()
             if (never == null && host != null) view.post { look.wanted += host }
             return if (never != null && request.method == "GET") fetched(client, url.toString(), never) else nothing()
         }
@@ -117,7 +126,7 @@ private fun pageOf(context: Context, page: Content.Page, look: PageLook, client:
     return web
 }
 
-private fun answer(code: Int, type: String, letters: String?, file: File) = WebResourceResponse(type, letters, code, "OK", RULES, file.inputStream())
+private fun answer(letters: String?, page: InputStream) = WebResourceResponse("text/html", letters, 200, "OK", RULES, page)
 
 /**
  * What a page asks for, once it may. The app fetches it itself, with the client that never has the token: a web view would tell every

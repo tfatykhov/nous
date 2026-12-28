@@ -64,18 +64,42 @@ enum class FileView {
     }
 }
 
+/**
+ * A web page as it can be shown before the person allows it more: with its scripts off, and without what opens a connection that no
+ * web view asks the app about. Those are early connections (`<link rel=preconnect>`) and frames, which can hold such a link in letters
+ * that are read only later. Both become a `<meta>` that says nothing: that too has no end tag and may stand in the head.
+ * The [text] is always UTF-8, because there are ways of writing in which "<link" can be hidden.
+ */
+class StillPage private constructor(val text: String, /** Whether it has any. */ val scripts: Boolean, /** From where its scripts and styles come. */ val hosts: Set<String>) {
+    companion object {
+        private val REACHING = Regex("<(?:link|iframe|frame)(?=[\\s/>])", RegexOption.IGNORE_CASE)
+        private val SCRIPT = Regex("<script[\\s/>]|<[^<>]*[\\s/\"']on[a-z]{3,30}\\s{0,9}=", RegexOption.IGNORE_CASE)
+        private val FROM = Regex("<(?:script|link)[\\s/][^<>]{0,500}?(?:src|href)\\s{0,9}=\\s{0,9}[\"']?(?:https?:)?//([a-z0-9.-]{1,255})", RegexOption.IGNORE_CASE)
+        private val LETTERS = Regex("charset\\s{0,9}=\\s{0,9}[\"']?([\\w-]{1,40})", RegexOption.IGNORE_CASE)
+
+        fun of(bytes: ByteArray, cut: Boolean): StillPage {
+            val named = LETTERS.find(String(bytes, 0, minOf(bytes.size, 2_048), Charsets.ISO_8859_1))?.groupValues?.get(1)?.takeIf { !it.startsWith("utf", ignoreCase = true) }
+            val text = FileText.read(bytes, cut, named?.let { try { Charset.forName(it) } catch (_: IllegalArgumentException) { null } } ?: FileText.WINDOWS)
+            return StillPage(REACHING.replace(text, "<meta"), SCRIPT.containsMatchIn(text), FROM.findAll(text).map { it.groupValues[1].lowercase() }.toSet())
+        }
+    }
+}
+
 /** Reads what is in a file of words. Nothing in here can fail, whatever the file holds. */
 object FileText {
+    internal val WINDOWS: Charset = Charset.forName("windows-1252")
+
+
     /** Whether [bytes] are UTF-8. With [cut] they are only the beginning, which can end in the middle of a letter. */
     fun isUtf8(bytes: ByteArray, cut: Boolean): Boolean = decoded(bytes, Charsets.UTF_8, cut) != null
 
-    /** The words, with one kind of line end. What is not UTF-8 is read as Windows writes it, where every byte is some letter. */
-    fun read(bytes: ByteArray, cut: Boolean): String {
+    /** The words, with one kind of line end. What is not UTF-8 is read as [other] says, or as Windows writes it, where every byte is some letter. */
+    fun read(bytes: ByteArray, cut: Boolean, other: Charset = WINDOWS): String {
         fun starts(vararg mark: Int) = bytes.size >= mark.size && mark.indices.all { bytes[it] == mark[it].toByte() }
         val words = when {
             starts(0xEF, 0xBB, 0xBF) -> String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
             starts(0xFF, 0xFE) || starts(0xFE, 0xFF) -> String(bytes, Charsets.UTF_16)
-            else -> decoded(bytes, Charsets.UTF_8, cut) ?: String(bytes, Charset.forName("windows-1252"))
+            else -> decoded(bytes, Charsets.UTF_8, cut) ?: String(bytes, other)
         }
         return words.replace("\r\n", "\n").replace('\r', '\n').replace('\u0000', ' ')
     }

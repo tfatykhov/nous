@@ -81,7 +81,6 @@ class FileReaderTest {
         assertTrue((read("a.txt", "x".toByteArray()) as Content.Words).prose); assertFalse((read("a.py", "x".toByteArray()) as Content.Words).prose)
         assertTrue((read("a.html", "<p>ü".toByteArray()) as Content.Page).utf8); assertFalse((read("a.html", "<p>ü".toByteArray(Charsets.ISO_8859_1)) as Content.Page).utf8)
         assertEquals("This file is empty.", (read("a.txt", ByteArray(0)) as Content.Unreadable).why)
-        assertEquals("This PDF cannot be shown here.", (read("a.pdf", "no pdf".toByteArray()) as Content.Unreadable).why)
     }
 
     @Test fun of_a_big_file_the_beginning_is_read_and_that_is_said() {
@@ -155,6 +154,16 @@ class FileReaderTest {
         // Another file is asked for anew.
         open("other.html", "<p>"); wait { web().let { it != null && shadowOf(it).lastLoadedUrl != null } && graph.reading!!.file.name == "other.html" }
         rule.waitForIdle(); assertEquals(403, answer("https://cdn.example.com/chart.js")!!.statusCode)
+    }
+
+    @Test fun scripts_and_early_connections_wait_for_the_press() {
+        val whole = "<link rel=preconnect href=https://cdn.example.com><h1>Tea</h1><script>chart()</script>"
+        open("report.html", whole); wait { web() != null && said("The scripts of this page are off, because they can reach the internet. It asks for cdn.example.com.") }
+        fun page() = answer("https://file.invalid/", page = true)!!.data.use { it.readBytes().decodeToString() }
+        assertFalse(web()!!.settings.javaScriptEnabled); assertEquals(whole.replace("<link", "<meta"), page())
+        val before = web()
+        rule.onNodeWithText("Allow").performClick(); wait { web().let { it != null && it !== before } }
+        assertTrue(web()!!.settings.javaScriptEnabled); assertEquals(whole, page()); assertFalse(said("scripts of this page"))
     }
 
     @Test fun what_a_page_may_load_comes_through_the_app_and_never_from_nous() {

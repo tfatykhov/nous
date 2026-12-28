@@ -6,6 +6,22 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FileViewTest {
+    @Test fun a_page_is_still_until_it_is_allowed_more() {
+        fun still(page: String, letters: java.nio.charset.Charset = Charsets.UTF_8) = StillPage.of(page.toByteArray(letters), cut = false)
+        for (tag in listOf("<link rel=preconnect href=https://a.example>", "<LINK\nrel=x>", "<link/rel=x>", "<iframe srcdoc=\"&lt;link rel=preconnect>\">", "<frame src=x>"))
+            assertTrue(!Regex("<(link|i?frame)\\b", RegexOption.IGNORE_CASE).containsMatchIn(still(tag).text), tag)
+        assertEquals("<linked><p>a < link</p><frameset>", still("<linked><p>a < link</p><frameset>").text)
+        // An escape of this old way of writing vanishes when it is read, and would leave a link behind.
+        assertEquals("<li\u001B(Bnk rel=x>", still("<li\u001B(Bnk rel=x>").text, "always UTF-8, where it is no link")
+        assertTrue("<link" !in still("<meta charset=iso-2022-jp>\u00e9<li\u001B(Bnk rel=x>", Charsets.ISO_8859_1).text)
+        assertEquals("Привет", StillPage.of("<meta charset=\"windows-1251\">Привет".toByteArray(charset("windows-1251")), false).text.substringAfter('>'))
+        assertEquals("für", StillPage.of("<meta charset=nonsense>für".toByteArray(charset("windows-1252")), false).text.substringAfter('>'))
+        assertEquals(setOf("cdn.example.com", "fonts.example.org"), still("<script src=\"https://CDN.example.com/a.js\"></script><link rel=stylesheet href='//fonts.example.org/a'><a href=https://no.example>").hosts)
+        for (page in listOf("<script>a()</script>", "<body onload=\"a()\">", "<svg/onload=a()>")) assertTrue(still(page).scripts, page)
+        for (page in listOf("<p>on time = good</p>", "<h1>Tea</h1>", "<p class=\"a\">")) assertTrue(!still(page).scripts, page)
+        still("<".repeat(200_000)); still("<script ".repeat(50_000)); still("<a ".repeat(100_000))
+    }
+
     private fun view(name: String, type: String = "application/octet-stream") = FileView.of(name, type)
 
     @Test fun the_ending_says_what_the_server_does_not() {
