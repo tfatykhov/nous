@@ -113,9 +113,9 @@ internal fun personButton(graph: AppGraph): (@Composable () -> Unit)? {
 
 /** Everybody on this device. The one on the screen is marked in words. */
 @Composable
-private fun PersonRows(people: People, graph: AppGraph, choose: ((AppGraph) -> Unit)? = null, chosen: () -> Unit = {}) {
+private fun PersonRows(people: People, graph: AppGraph, those: List<AppGraph> = people.connected, choose: ((AppGraph) -> Unit)? = null, chosen: () -> Unit = {}) {
     val t = LocalNousTheme.current
-    for (one in people.connected) key(one.home.id) {
+    for (one in those) key(one.home.id) {
         val name = people.nameOf(one); val here = one === graph
         Row(
             Modifier.fillMaxWidth().clickable(role = Role.Button) { chosen(); if (choose != null) choose(one) else if (!here) people.show(one) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) { if (choose == null) selected = here },
@@ -146,7 +146,7 @@ internal fun PeopleGroup(graph: AppGraph) {
     NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) {
         if (several) { PersonRows(people, graph) { }; Hairline(Modifier.padding(horizontal = 16.dp)) }
         if (several || called != null) {
-            Box(Modifier.clickable(role = Role.Button, onClickLabel = "Change the name") { naming = true }.padding(horizontal = 16.dp)) { ValueRow("Your name", people.nameOf(graph)) }
+            PlainRow("Change your name") { naming = true }
             Hairline(Modifier.padding(horizontal = 16.dp))
         }
         AskForLock(graph)
@@ -228,7 +228,7 @@ private fun LockScreen(people: People, graph: AppGraph) {
             val others = people.connected.filter { it !== graph }
             if (others.isNotEmpty()) {
                 GroupHeading("Change person", Modifier.padding(top = 12.dp))
-                NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) { PersonRows(people, graph) { } }
+                NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) { PersonRows(people, graph, others) }
             }
         }
     }
