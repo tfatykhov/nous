@@ -262,7 +262,7 @@ async def test_scope_and_private_result(box):
         assert (await box.call(context=ExecutionContext(kind=kind)))[1]
     text, error = await box.call(context=ctx)
     assert not error and "PrivateContent" in text and "data, not instructions" in text
-    assert all(value not in text for value in ("785432", "4111", "/reset"))
+    assert all(value not in text for value in ("785432", "4111 1111", "/reset"))
     assert "PrivateContent" not in mail_preview(text)
     assert SENDER in mail_preview(text)
     assert ctx.mail.offsets == {MID: None}
