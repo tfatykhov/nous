@@ -6,6 +6,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -13,6 +14,8 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +28,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -48,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -63,6 +69,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
@@ -262,14 +269,21 @@ internal class Pdf(file: File) : AutoCloseable {
 /** One page below the other. Two fingers or a double tap make them larger, and the point under the fingers stays there. */
 @Composable
 private fun ColumnScope.PdfPages(pdf: Pdf) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(LocalNousTheme.current.surfaceHover)) {
-    val list = rememberLazyListState(); val side = rememberScrollState()
+    val list = rememberLazyListState(); val room = maxWidth; val density = LocalDensity.current
     var zoom by remember { mutableFloatStateOf(1f) }
-    fun grow(by: Float, at: Offset) {
-        val real = (zoom * by).coerceIn(1f, 5f) / zoom
+    val whole = min(room - 16.dp, 900.dp)
+    // Not a ScrollState: that would keep to the width from before the page grew.
+    var left by remember { mutableFloatStateOf(0f) }
+    fun most() = with(density) { (whole * zoom + 16.dp - room).toPx() }.coerceAtLeast(0f)
+    /** What lay [moved] before [at] lies there afterwards, [by] times as large. */
+    fun grow(by: Float, at: Offset, moved: Offset = Offset.Zero) {
+        val real = (zoom * by).coerceIn(1f, 5f) / zoom; val y = at.y - moved.y
         zoom *= real
-        side.dispatchRawDelta((side.value + at.x) * (real - 1)); list.dispatchRawDelta((list.firstVisibleItemScrollOffset + at.y) * (real - 1))
+        left = ((left + at.x - moved.x) * real - at.x).coerceIn(0f, most())
+        val under = list.layoutInfo.run { visibleItemsInfo.lastOrNull { it.offset - viewportStartOffset <= y }?.let { it.index to y - (it.offset - viewportStartOffset) } } ?: return
+        list.requestScrollToItem(under.first, (under.second * real - at.y).roundToInt() + list.layoutInfo.beforeContentPadding)
     }
-    val room = maxWidth; val page = min(room - 16.dp, 900.dp) * zoom
+    val page = whole * zoom
     Box(
         Modifier.fillMaxSize()
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { at -> grow(if (zoom > 1f) 1 / zoom else 2.5f, at) }) }
@@ -279,15 +293,14 @@ private fun ColumnScope.PdfPages(pdf: Pdf) = BoxWithConstraints(Modifier.weight(
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.count { it.pressed && it.previousPressed } > 1) {   // one finger scrolls
-                            if (event.calculateCentroidSize() > 0f) grow(event.calculateZoom(), event.calculateCentroid())
-                            event.calculatePan().let { side.dispatchRawDelta(-it.x); list.dispatchRawDelta(-it.y) }
+                            if (event.calculateCentroidSize() > 0f) grow(event.calculateZoom(), event.calculateCentroid(), event.calculatePan())
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
                 }
-            }.horizontalScroll(side),
+            }.scrollable(rememberScrollableState { by -> val to = (left - by).coerceIn(0f, most()); (left - to).also { left = to } }, Orientation.Horizontal).clipToBounds(),
     ) {
-        LazyColumn(Modifier.width(max(room, page + 16.dp)).fillMaxHeight(), list, PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        LazyColumn(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset { IntOffset(-left.coerceAtMost(most()).roundToInt(), 0) }.width(max(room, page + 16.dp)).fillMaxHeight(), list, PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             items(pdf.pages) { i -> PdfPage(pdf, i, page) }
         }
     }
