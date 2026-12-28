@@ -225,6 +225,9 @@ def test_the_migration_has_nothing_the_splitter_or_text_would_mangle():
 def test_the_columns_match_the_orm_model():
     (statement,) = _split_sql_statements(_sql())
     columns = set(re.findall(r"^\s{4}([a-z_]+)\s+(?:UUID|TEXT|BYTEA|TIMESTAMPTZ)", statement, re.M))
+    (extension,) = _split_sql_statements(MIGRATION.with_name("178_gmail_check.sql").read_text())
+    assert extension.startswith("ALTER TABLE nous_system.mcp_server_secrets ADD COLUMN IF NOT EXISTS ")
+    columns.update(re.findall(r"EXISTS ([a-z_]+) jsonb", extension))
     assert columns == {c.name for c in McpServerSecret.__table__.columns}
     assert McpServerSecret.__table__.fullname == "nous_system.mcp_server_secrets"
 

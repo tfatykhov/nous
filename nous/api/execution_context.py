@@ -130,6 +130,10 @@ class TurnModel:
     plan: Any = field(default=None, repr=False, compare=False)  # Private transport state for this turn only.
 
 
+def gmail_update(about) -> bool:
+    return about is not None and getattr(about, "source_key", "").startswith("gmail:")
+
+
 @dataclass
 class MailTurn:
     """Per-turn. A heartbeat can open only the messages the check selected."""
@@ -278,6 +282,13 @@ class ExecutionContext:
                                                        or self.outside or self.intention_id)):
             return self.chat_delivery.owner_turn
         return None
+
+    def read_google(self, service: str, name: str) -> None:
+        self.mail.opened = self.mail.unknown = True
+        self.mail.google.add(service)
+        self.private_reads.add(name)
+        if isinstance(self.outside, OutsideMark):
+            self.outside.set()
 
     @property
     def is_background(self) -> bool:

@@ -31,6 +31,21 @@
 
   const POLL_MS = 2000;
   let write = $state(false);
+  let redirectInput = $state<HTMLInputElement>();
+  let copyStatus = $state('');
+
+  async function copyRedirect() {
+    const input = redirectInput;
+    if (!input) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      copyStatus = 'Copied';
+    } catch {
+      input.focus();
+      input.select();
+      copyStatus = 'Address selected. Copy it with the keyboard or menu.';
+    }
+  }
   let advanced = $state<OAuthAdvanced>({ client_id: '', client_secret: '', scope: '' });
   let started = $state<OAuthStart | null>(null);
   /** The name and address the current sign-in was started for. */
@@ -141,15 +156,40 @@
       <p class="hint">Choose which tools to allow after sign-in. Any message or event could contain misleading instructions.</p>
       <details class="advanced" open={!clientSaved}>
         <summary>{clientSaved ? 'Use the saved Google client or enter a replacement' : 'Set up one Google client for both services'}</summary>
+        <p class="my-2">
+          <a class="underline" target="_blank" rel="noopener noreferrer"
+            href="https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true">Open Google's quick setup</a> for your own account.
+        </p>
         <ol class="list-decimal ml-5 space-y-2 text-sm">
-          <li>In Google Cloud, enable the Gmail and Calendar APIs and their MCP servers.</li>
-          <li>In Google Auth Platform, set up consent and publish the app. In Testing, access ends after seven days.</li>
-          <li>Under Clients, create a Web application. Select “Use this client for an AI-powered agent”. Add this exact redirect address.</li>
+          <li>Choose or create a project and name the client.</li>
+          <li>Choose “+ Add URI” and paste this address.
+            <div class="field">
+              <label for="{idPrefix}-redirect">Redirect address</label>
+              <div class="flex gap-2">
+                <input class="flex-1" id="{idPrefix}-redirect" bind:this={redirectInput} value={redirect} readonly
+                  onfocus={(e) => e.currentTarget.select()} />
+                <Button type="button" variant="outline" disabled={!redirect} onclick={copyRedirect}>Copy</Button>
+              </div>
+              <span role="status" class="hint">{copyStatus}</span>
+            </div>
+          </li>
+          <li>Check that “Use this client for an AI-powered agent” is on.</li>
+          <li>Copy the client ID and secret into the fields below.</li>
         </ol>
-        <div class="field">
-          <label for="{idPrefix}-redirect">Redirect address</label>
-          <input id="{idPrefix}-redirect" value={redirect} readonly onfocus={(e) => e.currentTarget.select()} />
-        </div>
+        <details class="mt-2">
+          <summary>Set it up by hand instead</summary>
+          <p class="mb-2">For Google Workspace or more than one person.</p>
+          <ol class="list-decimal ml-5 space-y-2 text-sm">
+            <li>In Google Cloud, enable the
+              <a class="underline" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/apis/library/gmail.googleapis.com">Gmail API</a>,
+              <a class="underline" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com">Calendar API</a>,
+              <a class="underline" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/apis/library/gmailmcp.googleapis.com">Gmail MCP server</a> and
+              <a class="underline" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/apis/library/calendarmcp.googleapis.com">Calendar MCP server</a>.
+            </li>
+            <li>In Google Auth Platform, set up consent and publish the app. In Testing, access ends after seven days.</li>
+            <li>Under Clients, create a Web application. Select the AI agent option and add the redirect address above.</li>
+          </ol>
+        </details>
         <div class="field">
           <label for="{idPrefix}-google-id">Client ID</label>
           <input id="{idPrefix}-google-id" bind:value={advanced.client_id} autocomplete="off" spellcheck="false" disabled={disabled || starting} />

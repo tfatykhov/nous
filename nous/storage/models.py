@@ -3523,6 +3523,7 @@ class McpServerSecret(Base):
     """
 
     __tablename__ = "mcp_server_secrets"
+    gmail_check: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     __table_args__ = (
         UniqueConstraint("server_id", name="mcp_server_secrets_server_id_key"),
         CheckConstraint("kind IN ('headers', 'oauth')", name="mcp_server_secrets_kind_check"),

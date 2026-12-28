@@ -55,6 +55,7 @@ from nous.api.execution_context import (
     MailTurn,
     OutsideMark,
     TurnModel,
+    gmail_update,
     is_background_session,
     resolve_context,
 )
@@ -2400,7 +2401,7 @@ class AgentRunner:
             trace_id=trace_id,
             cache_ttl="1h" if ctx.box is not None else None,
             turn_model=ctx.turn_model if purpose != "compaction" else None,
-            private_mail=ctx.mail.allowed is not None,
+            private_mail=ctx.mail.opened or ctx.mail.allowed is not None,
             review=ctx.review,
             required_tools=ctx.worker_tools or frozenset(),
             plan_origin="chat" if ctx.chat_delivery else "team" if ctx.one_folder else ctx.kind,
@@ -2613,6 +2614,8 @@ class AgentRunner:
             model_override = override(self._settings, purpose_for_context(_ctx.kind, self._is_fork), None)
         if _ctx.kind == "interactive":
             _ctx = dataclasses.replace(_ctx, outside=OutsideMark(bool(_ctx.outside)), mail=MailTurn())
+            if gmail_update(about):
+                _ctx.read_google("gmail", "Gmail update")
         is_background = _ctx.is_background
 
         # Refresh session activity synchronously BEFORE any long-running
@@ -3871,6 +3874,8 @@ class AgentRunner:
             outside=OutsideMark(),
             suggested_step=suggested_step,
         )
+        if gmail_update(about):
+            _ctx.read_google("gmail", "Gmail update")
         self._pin_effort(_ctx, _ctx.turn_model)
         asked = pressed_step(user_message) if suggested_step else user_message  # for the model
         gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
@@ -7120,7 +7125,7 @@ Rules:
         turn row's), so an error reply never replaces an earlier offer. Never raises: the referent must not change
         a turn."""
         channel = self._referent_channel(ctx)
-        if channel is None or error is not None:
+        if channel is None or error is not None or ctx.mail.google:
             return
         try:
             # Strip, then redact, the WHOLE reply before the store cuts it: a secret straddling the cut would

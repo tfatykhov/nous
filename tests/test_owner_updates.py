@@ -565,3 +565,19 @@ async def test_without_telegram_reports_reminders_and_questions_have_one_alert_e
     card.assert_awaited_once()
     assert w.updates.push.notify_update.await_count == 2
     w.http.post.assert_not_called()
+
+
+async def test_gmail_update_marks_text_only_chat_steps_for_replay(feed):
+    from nous.storage.models import ChatMessage
+
+    w = feed
+    await w.updates.record("gmail:fixture", "Gmail", "New mail", "Untrusted summary")
+    (row,) = await rows(w)
+    await api(w, "/conversation/messages", {"text": "Why?", "update": row.id}, 202)
+    await w.settled()
+    await w.say("And later?")
+    await w.settled()
+    async with w.updates.db.session() as s:
+        steps = list(await s.scalars(select(ChatMessage.steps).where(
+            ChatMessage.agent_id == w.settings.agent_id, ChatMessage.role == "assistant")))
+    assert len(steps) == 2 and all(step and step.get("mail") for step in steps)

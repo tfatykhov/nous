@@ -299,7 +299,7 @@ class Steps:
     def snapshot(self) -> dict[str, Any] | None:
         """Return a detached copy for a read or a save."""
         if not self.items or self.start is None:
-            return None
+            return {"seconds": 0, "items": [], "mail": True} if self.mail else None
         now = self.end if self.end is not None else time.monotonic()
         return {
             "seconds": round(now - self.start, 1),

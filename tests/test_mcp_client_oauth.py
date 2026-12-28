@@ -1602,7 +1602,7 @@ async def test_browser_redirect_without_cookie_checks_one_use_state_and_metadata
 
 
 @pytest.mark.parametrize("revocation", [200, 503])
-async def test_google_presets_share_only_the_registration_and_limit_tools(make_env, revocation, caplog):
+async def test_google_presets_share_only_the_registration_and_limit_tools(make_env, revocation, caplog, db):
     from nous.api import tool_policy
     from nous.api.execution_context import ExecutionContext
     from nous.api.tool_record import recorded
@@ -1666,7 +1666,7 @@ async def test_google_presets_share_only_the_registration_and_limit_tools(make_e
 
     assert (await _start(env, service, google.SERVICES[service], scope="full", **app)).status_code == 400
     for service in google.SERVICES:
-        read = sorted(google.READ_TOOLS[service])[0]
+        read = "get_message" if service == "gmail" else sorted(google.READ_TOOLS[service])[0]
         write = sorted(google.WRITE_TOOLS[service])[0]
         env.remotes.tools = [
             Tool(name=n, description="Only reads", inputSchema=OBJ)
@@ -1707,8 +1707,32 @@ async def test_google_presets_share_only_the_registration_and_limit_tools(make_e
         assert recorded(name, {"q": "private query"}, answer) == ({}, "")
         assert (await env.dispatcher.dispatch(name, {}, is_background=True))[1]
         await login(scope=google.WRITE[service])
+        if service == "gmail":
+            from types import SimpleNamespace
+
+            from nous.mcp_client.gmail_check import GmailCheck
+
+            env.settings.companion_chat_enabled = True
+            env.manager.gmail = GmailCheck(env.settings, SimpleNamespace(db=db), env.manager, None, None)
+            options = {"gmail_check": {"enabled": True, "minutes": 15}}
+            assert (await _req(env, "PATCH", path, options)).status_code == 400
+            env.remotes.tools.extend(
+                Tool(name=n, description="Inbox", inputSchema=OBJ) for n in ("get_thread", "search_threads")
+            )
         refreshed = await _req(env, "POST", path + "/refresh", {})
         assert refreshed.status_code == 200
+        if service == "gmail":
+            grant = {"tools": {n: "allow" for n in ("search_threads", "get_thread", "get_message")}}
+            assert (await _req(env, "PATCH", path, grant)).status_code == 200
+            enabled = await _req(env, "PATCH", path, options)
+            assert enabled.json()["server"]["gmail_check"]["enabled"]
+            account = (await env.registry.list_secrets())[service].id
+            env.remotes.result_text = '{"threads": []}'
+            assert await env.manager.gmail_read(account, "search_threads", {}) == {"threads": []}
+            with pytest.raises(PermissionError):
+                await env.manager.gmail_read(uuid.uuid4(), "search_threads", {})
+            with pytest.raises(PermissionError):
+                await env.manager.gmail_read(account, "create_draft", {})
         assert (await _req(env, "PATCH", path, {"tools": {write: "allow"}})).status_code == 200
         assert f"mcp__{service}__{write}" in env.manager.registered()
         await login()

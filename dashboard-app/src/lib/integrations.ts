@@ -38,7 +38,19 @@ export interface FileOperation {
   arguments: Record<string, unknown>;
 }
 
+export interface GmailCheck {
+  enabled: boolean;
+  minutes: number;
+  every: boolean;
+  remember: boolean;
+  zone: string;
+  last?: string;
+  count?: number;
+  error?: string;
+}
+
 export interface McpServer {
+  gmail_check?: GmailCheck;
   name: string;
   url: string;
   enabled: boolean;
@@ -108,6 +120,7 @@ export interface RefreshResult {
 }
 
 export interface ServerChange {
+  gmail_check?: GmailCheck;
   enabled?: boolean;
   background?: boolean;
   images?: boolean;

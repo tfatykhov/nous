@@ -94,6 +94,7 @@ from nous.mcp_client.bridge import (
     error_class,
     flatten_result,
     holds_credential,
+    inbox_result,
     preferred_sources,
     prepare_tool,
     result_chars,
@@ -711,6 +712,7 @@ class McpClientManager:
         self._sources: dict[str, str] = {}  # tool name -> the server's own name of the tool its handler calls
         self._screenshots: dict[str, str] = {}  # server name -> the tool name its Screenshot tool registered as
         self._closed = False
+        self.gmail = None
         self._lock = asyncio.Lock()  # one start or reload at a time
         self._cap_reloads: set[asyncio.Task[None]] = set()  # reloads the tool cap's hook started, held until done
         self._decoding = asyncio.Semaphore(DECODES_AT_ONCE)  # results whose images are being decoded
@@ -748,6 +750,25 @@ class McpClientManager:
     def closed(self) -> bool:
         """True once ``close`` ran: a ``reload`` does nothing from then on."""
         return self._closed
+
+    async def gmail_read(self, account, tool, arguments):
+        """Only the installation's opt-in inbox check. Use the existing connection and approval."""
+        server = self._servers.get("gmail")
+        name = f"mcp__gmail__{tool}"
+        if (
+            not server or server.url != google.SERVICES["gmail"] or server.secret_id != account
+            or tool not in {"search_threads", "get_thread", "get_message"}
+            or self.registered_source(name) != ("gmail", tool)
+        ):
+            raise PermissionError
+        server.begin_call()
+        try:
+            result, _ = await self._send(server, tool, name, arguments, inbox=True)
+            if "inbox" not in result:
+                raise ValueError
+            return result["inbox"]
+        finally:
+            server.end_call()
 
     def registered_source(self, name: str) -> tuple[str, str] | None:
         """``(server, tool)``: the server, and its own name of the tool, whose handler this manager registered as
@@ -1361,6 +1382,8 @@ class McpClientManager:
         """Unregister every tool this manager registered and close every connection (bounded wait, then cancel). A
         handler called after this answers with an error and opens no connection; a later ``reload`` does nothing."""
         self._closed = True
+        if self.gmail:
+            await self.gmail.close()
         for name in self._registered:
             self._registrar.unregister(name)
             forget_mcp_tool(name)
@@ -1509,7 +1532,8 @@ class McpClientManager:
         return result
 
     async def _send(
-        self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any], file_tool: ToolVerdict | None = None
+        self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any],
+        file_tool: ToolVerdict | None = None, *, inbox: bool = False,
     ) -> tuple[dict[str, Any], int | None]:
         """One call, as the dispatcher's result, and the 401 or 403 its connection was refused with when the call
         failed with an exception (None for a result the server returned, or a call never sent). Never raises but
@@ -1664,6 +1688,8 @@ class McpClientManager:
                 return _error("Google refused access. Check the connection and permissions in Integrations."), None
             return _error(wrap_result(server_name, text)), None
         outcome = current_outcome()
+        if inbox:
+            return {"inbox": await asyncio.to_thread(inbox_result, raw, withheld)}, None
         links = not uploaded and outcome is not None and outcome.resource_link_tool == name
         # The owner's switch on this server's row.
         take = IMAGES_PER_RESULT if server.config.images and not uploaded else 0

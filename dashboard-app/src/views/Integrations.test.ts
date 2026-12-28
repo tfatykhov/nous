@@ -3188,7 +3188,33 @@ describe('Personal Google services', () => {
     render(Integrations);
     await fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
     await waitFor(() => expect(screen.getByLabelText('Read only')).toHaveProperty('checked', true));
-    expect(screen.getByLabelText('Redirect address')).toHaveProperty('value', 'https://example.com/return');
+    const quick = screen.getByRole('link', { name: "Open Google's quick setup" });
+    expect(quick.getAttribute('href')).toBe('https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true');
+    expect(quick.getAttribute('target')).toBe('_blank');
+    expect(quick.getAttribute('rel')).toBe('noopener noreferrer');
+    const manual = screen.getByText('Set it up by hand instead').closest('details')!;
+    expect(manual.open).toBe(false);
+    expect(Array.from(manual.querySelectorAll('a'), a => a.href.split('/').at(-1))).toEqual([
+      'gmail.googleapis.com', 'calendar-json.googleapis.com', 'gmailmcp.googleapis.com', 'calendarmcp.googleapis.com',
+    ]);
+    const address = screen.getByLabelText('Redirect address') as HTMLInputElement;
+    expect(address.value).toBe('https://example.com/return');
+    if (name === 'gmail') {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      try {
+        await fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        expect(writeText).toHaveBeenCalledWith(address.value);
+        await screen.findByText('Copied');
+      } finally {
+        if (original) Object.defineProperty(navigator, 'clipboard', original);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    } else {
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(address.selectionEnd).toBe(address.value.length));
+    }
     expect(screen.queryByText('Use localhost paste-back')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(calls.find(c => c.url.endsWith('/oauth/start'))?.body)
@@ -3200,4 +3226,30 @@ describe('Personal Google services', () => {
     await waitFor(() => expect(calls.filter(c => c.url.endsWith('/oauth/start')).at(-1)?.body)
       .toMatchObject({ name, scope: 'write' }));
   });
+});
+
+it('offers an automatic Gmail check separately from background and keeps memory off by default', async () => {
+  const service = { name: 'gmail', url: 'https://provider.example.com/mcp', read: 'read', write: 'draft' };
+  const gmail = {
+    ...state.servers[0], name: service.name, url: service.url, auth: { ...NO_AUTH(), kind: 'oauth' },
+    gmail_check: { enabled: false, remember: false, minutes: 60, every: false, zone: 'UTC',
+      last: '2026-11-10T09:31:00Z', count: 2 },
+  };
+  listAnswer = () => [200, { ...state, servers: [gmail], google: [service], oauth_available: true }];
+  handlers['PATCH /integrations/mcp/servers/gmail'] = (body) => {
+    Object.assign(gmail, body);
+    return [200, { server: gmail }];
+  };
+  render(Integrations);
+  const check = await screen.findByLabelText('Check my mail automatically');
+  expect(check).toHaveProperty('checked', false);
+  expect(screen.getByText('Last check Nov 10 09:31 UTC · 2 new')).toBeTruthy();
+  expect(screen.queryByText('Allow in background work')).toBeNull();
+  await fireEvent.click(check);
+  const remember = await screen.findByLabelText('Remember important things from my mail');
+  expect(remember).toHaveProperty('checked', false);
+  expect(screen.getByLabelText('How often')).toHaveProperty('value', '60');
+  expect(screen.getByLabelText('Tell me about')).toHaveProperty('value', 'important');
+  await fireEvent.click(remember);
+  await waitFor(() => expect(gmail.gmail_check.remember).toBe(true));
 });
