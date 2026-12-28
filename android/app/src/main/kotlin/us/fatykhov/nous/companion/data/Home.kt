@@ -31,7 +31,10 @@ class Home(context: Context, val id: String = "") {
         else -> tag.takeIf { !OTHERS.containsMatchIn(it) }
     }
 
-    /** What a notification of theirs opens. No other app can send it: only "connect" is offered to the outside, see the manifest. */
+    /**
+     * What a notification of theirs opens. The browser is offered only "connect", see the manifest, but on an older Android another app
+     * can send this too. It only changes what is on the screen, and the screen lock comes before it.
+     */
     fun address(path: String): Uri = Uri.parse("nouscompanion://$path").buildUpon().apply { if (id.isNotEmpty()) appendQueryParameter(PERSON, id) }.build()
 
     /** All that is left once the pairing has ended. The files last: while they are there, the next start of the app does this again. */

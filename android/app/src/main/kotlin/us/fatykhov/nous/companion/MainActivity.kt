@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
 
     /** A link of any page. It only leads to a question. */
     private fun connect(link: Uri) {
-        val address = Endpoints.address(link.getQueryParameter("a").orEmpty())
+        val address = link.getQueryParameter("a").orEmpty().let { if (Endpoints.namesSomebody(it)) "" else Endpoints.address(it) }
         val asked = PairingLink.of(address, Endpoints.of(address), link.getQueryParameter("c"), link.getQueryParameter("n"), people.shown.debuggable)
         if (asked != null) people.asked(asked) else Toast.makeText(this, "This link is not complete. Show a new one in the dashboard.", Toast.LENGTH_LONG).show()
     }
@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
     private fun routeFor(intent: Intent?, behind: Route): Route {
         if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
-        if (data.scheme != "nouscompanion") return route
+        if (data.scheme != "nouscompanion" || data.isOpaque) return route   // an opaque one has no parts to ask for
         if (data.host == "connect") {
             // From the list of recent apps the old one comes again.
             if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) connect(data)
