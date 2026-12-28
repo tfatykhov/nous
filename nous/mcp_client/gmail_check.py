@@ -19,6 +19,7 @@ from nous.storage.models import MailReceipt, McpServer, McpServerSecret
 
 log = logging.getLogger(__name__)
 DEFAULT = dict(enabled=False, minutes=60, every=False, remember=False, zone="UTC")
+FAILED = "Could not finish the check. Will retry."
 PERMISSION = "Allow search_threads, get_thread and get_message in Gmail before checking automatically."
 BUDGET = "The daily background token budget is used up. Mail will be checked after it resets."
 ENDED = "Access ended. Sign in again to check Gmail."
@@ -191,7 +192,7 @@ class GmailCheck:
                         decisions.update(await self.review(account, batch[offset : offset + 20], revision))
                     await self.save(account, prefs, start, batch, decisions, skipped)
             except Exception as exc:
-                reason = PERMISSION if isinstance(exc, PermissionError) else "Could not finish the check. Will retry."
+                reason = PERMISSION if isinstance(exc, PermissionError) else FAILED
                 if self.manager.needs_sign_in("gmail", account):
                     reason = ENDED
                 await self.save(account, prefs, start, error=reason)
@@ -224,7 +225,7 @@ class GmailCheck:
         # SearchThreads documents day precision. Allow for the provider's midnight, then filter exactly below.
         day = (since - timedelta(days=1)).date()
         query = f"in:inbox -in:spam -category:promotions after:{day:%Y/%m/%d}"
-        args = {"query": query, "pageSize": 50, "view": "THREAD_VIEW_MINIMAL"}
+        args = {"query": query, "pageSize": 20, "view": "THREAD_VIEW_MINIMAL"}  # Gmail's default: 50 failed after 20 s
         found = {}
         pages = set()
         while True:
@@ -344,12 +345,14 @@ class GmailCheck:
                 not 7 <= current.hour < 22 or not self.approved() or not self.settings.companion_chat_enabled
             ):
                 return
+            # One early retry after a failure. If that fails too, the chosen interval applies again.
+            minutes = 5 if error == FAILED and prefs.get("error") != FAILED else prefs["minutes"]
             status = {
                 **prefs,
                 "last": start.isoformat(),
                 "count": None,
                 "error": error,
-                "next": (start + timedelta(minutes=prefs["minutes"])).isoformat(),
+                "next": (start + timedelta(minutes=minutes)).isoformat(),
             }
             row.gmail_check = status
             if error:
