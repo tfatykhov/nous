@@ -35,6 +35,12 @@ def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, 
         return {}, ""
     if name == "read_email":
         return {}, mail_preview(result_text)
+    if name in {"bash", "run_python"} and isinstance(tool_input, Mapping) and "keys" in tool_input:
+        from nous.integrations.command_keys import NAME
+
+        keys = tool_input["keys"]
+        names = [k for k in keys if isinstance(k, str) and NAME.fullmatch(k)] if isinstance(keys, list) else []
+        return {"keys": names}, result_text
     if name != "task_assign":
         return tool_input, result_text
     given = tool_input if isinstance(tool_input, Mapping) else {}

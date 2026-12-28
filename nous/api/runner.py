@@ -1021,6 +1021,10 @@ class AgentRunner:
             ]
         if tool_filter is not None:
             tools = [t for t in tools if t["name"] in tool_filter]
+        from nous.integrations.command_keys import CommandKeys
+
+        if isinstance(keys := getattr(self._dispatcher, "command_keys", None), CommandKeys):
+            tools = keys.describe(tools, ctx)
         if refuse_active and tools:
             # F078 (R6): a `refuse`-tier censor matched. The LLM still runs, but its
             # state-modifying tools are stripped so it can only decline gracefully

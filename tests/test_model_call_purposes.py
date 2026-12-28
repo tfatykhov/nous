@@ -387,7 +387,7 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not a model client: the MCP client's guarded httpx client sending one OAuth request to an external MCP "
         "server or its sign-in provider (F112 PR 2d)",
     ),
-    ("nous/api/service_credential_routes.py", "build_service_credential_routes.change", "request.stream"): (
+    ("nous/api/service_credential_routes.py", "build_service_credential_routes.read_body", "request.stream"): (
         1,
         "Starlette reads the incoming service configuration or key update, capped at 64 KiB before JSON parsing",
     ),

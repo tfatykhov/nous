@@ -227,6 +227,12 @@ def durable_key_args(tool_name: str, args: dict[str, Any]) -> dict[str, str]:
         sha, _ = _digest(",".join(names))
         return {"arg_count": str(len(names)), "arg_names_sha256": sha}
     out: dict[str, str] = {}
+    if tool_name in {"bash", "run_python"} and isinstance(args.get("keys"), list):
+        from nous.integrations.command_keys import NAME
+
+        names = [key for key in args["keys"] if isinstance(key, str) and NAME.fullmatch(key)]
+        if names:
+            out["keys"] = ",".join(names)
     for name, kind in policy.items():
         value = args.get(name)
         if value is None:

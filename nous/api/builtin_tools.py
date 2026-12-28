@@ -34,6 +34,7 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.cancel_provenance import describe_job_cancellation, parse_runner_call, write_job_cancelled_by
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
+from nous.integrations.command_keys import PARAMETER, scrub
 from nous.observability.model_calls import CallContext, context_kwargs
 from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
 from nous.utils import agent_command_env, command_start, command_user, kill_process_group
@@ -209,6 +210,7 @@ async def bash_tool(
     _lineage_runner: bool = True,
     _goal_commands: bool = False,
     _server_access: dict | None = None,
+    _key_values: dict | None = None,
 ) -> dict[str, Any]:
     """Execute a shell command in the workspace directory.
 
@@ -266,13 +268,15 @@ async def bash_tool(
             env = {**_lineage_env(True), **extra}
         else:
             env = _lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env()
+        if _key_values:
+            env.update(_key_values)
         proc = await asyncio.create_subprocess_shell(
             command,
             stdin=asyncio.subprocess.DEVNULL
             if (_lineage and (_lineage_build or _goal_commands)) or command_user() is not None
             else None,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT if _key_values else asyncio.subprocess.PIPE,
             cwd=str(workspace),
             **command_start(env),
             # Own process group, so a timeout or a cancelled turn can stop the
@@ -301,8 +305,8 @@ async def bash_tool(
             raise
 
         # Decode and truncate
-        stdout_text = stdout.decode("utf-8", errors="replace")
-        stderr_text = stderr.decode("utf-8", errors="replace")
+        stdout_text = scrub(stdout.decode("utf-8", errors="replace"), _key_values)
+        stderr_text = (stderr or b"").decode("utf-8", errors="replace")
 
         secrets = {v for k, v in extra.items() if not k.startswith("PG") or k == "PGPASSWORD"}
         for value in sorted(secrets, key=len, reverse=True):
@@ -336,6 +340,8 @@ async def bash_tool(
     except Exception as e:
         if _server_access is not None:
             return _tool_error("The server command could not run. Check its account and chosen keys.")
+        if _key_values:
+            return _tool_error("The command could not run with the selected keys.")
         logger.exception("bash_tool error")
         return _tool_error(f"Error executing command: {e}")
 
@@ -1276,6 +1282,7 @@ _BASH_SCHEMA: dict[str, Any] = {
         "names a cache_retrieve key for the rest."
     ),
     "properties": {
+        "keys": PARAMETER,
         "command": {"type": "string", "description": "Shell command to execute"},
         "timeout": {
             "type": "integer",
@@ -1373,6 +1380,7 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
         _lineage_runner: bool = True,
         _goal_commands: bool = False,
         _server_access: dict | None = None,
+        _key_values: dict | None = None,
     ) -> dict[str, Any]:
         return await bash_tool(
             command,
@@ -1386,6 +1394,7 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
             _lineage_runner=_lineage_runner,
             _goal_commands=_goal_commands,
             _server_access=_server_access,
+            _key_values=_key_values,
         )
 
     async def _read_file(

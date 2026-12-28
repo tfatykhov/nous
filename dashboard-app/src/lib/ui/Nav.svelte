@@ -106,6 +106,10 @@
       label: 'Integrations',
     },
     {
+      id: 'keys',
+      label: 'Keys',
+    },
+    {
       id: 'settings',
       label: 'Settings',
     },
@@ -125,7 +129,7 @@
     group('Execution', ['work', 'model-calls', 'dag', 'subtasks', 'heartbeat']),
     group('Decisions', ['decisions', 'rubric']),
     group('Autonomy', ['autonomy', 'goals', 'teams', 'intentions', 'harness', 'limits']),
-    group('System', ['observability', 'identity', 'integrations', 'settings', 'about']),
+    group('System', ['observability', 'identity', 'integrations', 'keys', 'settings', 'about']),
   ];
   // The sidebar and the mobile drawer each render a Nav: heading ids must differ between them.
   const uid = $props.id();

@@ -12,14 +12,14 @@ describe('router', () => {
   it('defaults to overview when hash empty', () => { initRouter(); expect(get(currentRoute)).toBe('overview'); });
   it('reads the hash route', () => { location.hash = '#/model-calls'; initRouter(); expect(get(currentRoute)).toBe('model-calls'); });
   it('falls back to overview on unknown route', () => { location.hash = '#/nope'; initRouter(); expect(get(currentRoute)).toBe('overview'); });
-  it('lists the 24 routes in navigation order', () => {
-    expect(ROUTES.length).toBe(24);
+  it('lists the 25 routes in navigation order', () => {
+    expect(ROUTES.length).toBe(25);
     expect([...ROUTES]).toEqual([
       'overview', 'graph', 'browser', 'health', 'retrieval', 'consolidation',
       'work', 'model-calls', 'dag', 'subtasks', 'heartbeat',
       'decisions', 'rubric',
       'autonomy', 'goals', 'teams', 'intentions', 'harness', 'limits',
-      'observability', 'identity', 'integrations', 'settings', 'about',
+      'observability', 'identity', 'integrations', 'keys', 'settings', 'about',
     ]);
   });
   it('includes the work route', () => { expect(ROUTES).toContain('work'); });

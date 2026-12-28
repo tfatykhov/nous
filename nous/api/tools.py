@@ -75,6 +75,7 @@ from nous.heart.schemas import (
 )
 from nous.heart.subtasks import INLINE_WORKER_ID
 from nous.heart.temporal import as_date, format_said, format_span, sort_dated
+from nous.integrations.command_keys import PARAMETER, KeyProblem, scrub
 from nous.observability.retrieval_logger import get_active as get_active_retrieval_logger
 from nous.observability.retrieval_trace import RETURNED_TO_SCRIPT, SLICED_OFF
 from nous.runtime_config import RuntimeConfig
@@ -518,6 +519,7 @@ class ToolDispatcher:
         self.action_watch = None
         self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
+        self.command_keys = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
         self._tool_schema_cache_enabled = tool_schema_cache_enabled  # F036
@@ -1090,6 +1092,17 @@ class ToolDispatcher:
                 if watch:
                     outcome = outcome or CallOutcome()
                     outcome.watch = watch
+            if name in {"bash", "run_python"} and "keys" in args:
+                names = args.pop("keys")
+                if names != []:
+                    if not self.command_keys:
+                        return "Command keys are unavailable.", True
+                    try:
+                        keys = await self.command_keys.take(names, ctx)
+                    except KeyProblem as exc:
+                        return str(exc), True
+                    # The action checks above retain only the public arguments.
+                    args = {**args, "_key_values": keys}
             token = _outcome_var.set(outcome)
             result = None
             try:
@@ -1159,6 +1172,8 @@ class ToolDispatcher:
                 )
             return result_text, is_error
         except Exception as e:
+            if "_key_values" in args:
+                return "The command could not run with the selected keys.", True
             logger.exception("Tool dispatch error for %s", name)
             return f"Tool error: {e}", True
 
@@ -5553,6 +5568,7 @@ def create_programmatic_tools(
         _session_id: str | None = None,
         _turn_number: int | None = None,
         *,
+        _key_values: dict | None = None,
         _structured: bool = False,
         _allow_writes: bool = True,
         _timeout_override: float | None = None,
@@ -6069,7 +6085,7 @@ def create_programmatic_tools(
             len(code),
             run_python_active_runs(),
             max_concurrent,
-            code,
+            "[command using saved keys]" if _key_values else code,
         )
         _active_runs += 1
         proc: asyncio.subprocess.Process | None = None
@@ -6088,8 +6104,11 @@ def create_programmatic_tools(
                     stderr=asyncio.subprocess.DEVNULL,
                     # Own process group, so that the time limit stops what the script started too.
                     start_new_session=True,
-                    **command_start(agent_command_env()),
+                    **command_start({**agent_command_env(), **(_key_values or {})}),
                 )
+                if _key_values:
+                    # A keyed program cannot pass its environment to a memory or publishing callback.
+                    functions.clear()
                 job = pickle.dumps({"code": code, "structured": _structured, "functions": tuple(functions)})
                 proc.stdin.write(HEADER.pack(len(job)) + job)
                 while (message := await _script_message(proc)) is not None and "call" in message:
@@ -6101,6 +6120,8 @@ def create_programmatic_tools(
             logger.warning("run_python: a script timed out after %ss and was stopped", timeout)
             return _fail(f"Error: execution timed out ({timeout}s)")
         except Exception as e:
+            if _key_values:
+                return _fail("Could not finish the script with the selected keys.")
             return _fail(f"Error: {type(e).__name__}: {e}")
         finally:
             # What it had asked of memory does not land after the answer. A cancel is a request: a write under way
@@ -6116,6 +6137,8 @@ def create_programmatic_tools(
             finally:
                 _active_runs -= 1
 
+        if _key_values:
+            done = {k: scrub(v, _key_values) if isinstance(v, str) else v for k, v in done.items()}
         if error := done.get("error"):
             if _PROGRAM_ONLY.search(code):
                 error += (
@@ -6188,6 +6211,7 @@ _RUN_PYTHON_SCHEMA: dict[str, Any] = {
         f"{Settings.model_fields['programmatic_tools_timeout'].default} s by default: use bash for long work."
     ),
     "properties": {
+        "keys": PARAMETER,
         "code": {
             "type": "string",
             "description": "Python code to execute",

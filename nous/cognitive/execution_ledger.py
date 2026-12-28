@@ -494,6 +494,8 @@ def summarize_args(tool_name: str, args: dict[str, Any]) -> dict[str, str]:
     which never stores bodies or code.
     """
     key_names = _KEY_ARGS.get(tool_name, [])
+    if tool_name in {"bash", "run_python"} and "keys" in args:
+        key_names = [*key_names, "keys"]
     result: dict[str, str] = {}
 
     if key_names:
@@ -517,7 +519,9 @@ def classify_side_effect(tool_name: str, tool_input: dict[str, Any] | None = Non
     """
     tool_input = tool_input or {}
     if tool_name == "bash":
-        return _classify_bash_command(_extract_bash_command(tool_input))
+        effect = _classify_bash_command(_extract_bash_command(tool_input))
+        # Taking a key writes its last-used time, including for an otherwise read-only command.
+        return "write" if effect == "none" and tool_input.get("keys") else effect
     if tool_name == "run_python" and code_reaches_network(str(tool_input.get("code") or "")):
         return "external"
     if tool_name == "message_nous" and tool_input.get("action") in {"read", "recall"}:
