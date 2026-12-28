@@ -386,6 +386,7 @@ class PeopleTest {
 
     @Test fun ofTwoGoogleProjectsOnlyTheRunningOneHasAlerts() {
         before()
+        FirebaseApp.getApps(ctx).forEach { it.delete() }   // another test of this process can have left one
         val options = mapOf("project_id" to "one", "application_id" to "1:1:android:a", "api_key" to "A" + "b".repeat(38), "sender_id" to "1")
         val people = people(); val first = people.shown
         first.settings.firebaseOptions = options; first.settings.registration = "DONE"

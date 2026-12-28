@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import com.google.firebase.FirebaseApp
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -115,7 +116,7 @@ class ConnectScreensTest {
     private var route by mutableStateOf<Route>(Route.Inbox)
     private lateinit var graph: AppGraph
 
-    @After fun close() { graph.engine.stop(); server.close(); graph.push.tokens.lastError = null; lastCrash(Home(ctx)).delete() }
+    @After fun close() { graph.engine.stop(); server.close(); graph.push.tokens.lastError = null; lastCrash(Home(ctx)).delete(); FirebaseApp.getApps(ctx).forEach { it.delete() } }   // one for all tests of the process
 
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
     private val notPaired = """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}"""
