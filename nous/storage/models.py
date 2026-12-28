@@ -42,6 +42,16 @@ class Base(DeclarativeBase):
 # =============================================================================
 
 
+class MemberSharing(Base):
+    __tablename__ = "member_sharing"
+    __table_args__ = {"schema": "nous_system"}
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    member_name: Mapped[str] = mapped_column(Text, default="")
+    items: Mapped[list] = mapped_column(JSONB, default=list)
+    pending: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
 class Agent(Base):
     __tablename__ = "agents"
     __table_args__ = {"schema": "nous_system"}

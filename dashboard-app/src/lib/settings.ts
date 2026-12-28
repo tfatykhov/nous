@@ -51,7 +51,17 @@ export interface SettingRow {
 export interface SettingParent { key: string; env?: string; label: string; on: boolean; own: boolean }
 
 /** `kill_switch`: the server ignores every saved value (NOUS_SETTINGS_OVERRIDES_IGNORED). */
+export interface SharingState {
+  name: string;
+  items: { id: string; text: string; date: string }[];
+  warning?: string;
+}
+
+export const changeSharing = (change: { name: string } | { withdraw: string }) =>
+  timed((signal) => apiRequest<SharingState>('/autonomy/sharing', 'POST', change, signal));
+
 export interface SettingsAnswer {
+  sharing?: SharingState;
   enabled: boolean;
   loaded?: boolean;
   message?: string;

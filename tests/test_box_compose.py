@@ -26,6 +26,7 @@ def mounts(name):
     """{target: (source, mode)}; the source may hold a variable with a default."""
     out = {}
     for line in SERVICES[name]["volumes"]:
+        line = line.replace("${NOUS_COMMAND_USER:+member-shares:}", "member-shares:")
         source, target, mode = re.fullmatch(r"(\$\{[^}]*\}|[^:]+):([^:]+)(?::(ro(?:,nocopy)?))?", line).groups()
         out[target] = (source, mode or "rw")
     return out
@@ -256,6 +257,7 @@ def test_the_application_gains_eight_mounts_and_nothing_else_of_the_boxes():
         "/tmp/nous-workspace": ("nous-workspace", "rw"),
         "/var/lib/nous/chat-files": ("nous-chat-files", "rw"),
         "/var/lib/nous/owner": ("nous-owner", "rw"),
+        "/var/lib/nous/sharing": ("member-shares", "rw"),
         "/run/nous-boxes/1": ("nous-box1-sock", READ),
         "/run/nous-boxes/2": ("nous-box2-sock", READ),
         "/run/nous-boxes-conf": ("nous-box-conf", "rw"),
@@ -279,6 +281,7 @@ def test_no_service_has_the_docker_socket_and_only_the_boxes_and_the_keeper_have
         return
     sources = [s for s, _ in mounts(name).values()]
     assert not [s for s in sources if "docker.sock" in s]
+    assert ("member-shares" in sources) == (name == "nous")
     assert ("nous-owner" in sources) == (name == "nous")
     assert any("BOX_WORK_DIR" in s for s in sources) == (name in (*BOXES, "nous-keeper"))
     assert any("BOX_STORE_DIR" in s for s in sources) == (name == "nous-keeper")

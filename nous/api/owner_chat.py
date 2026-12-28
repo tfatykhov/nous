@@ -632,6 +632,17 @@ class OwnerChat:
             return (chat_media.lines(media) if telegram else "Shown."), False
 
         extra = {}
+        if self.enabled and not turn.suggested and turn.origin in {"companion", "phone", "telegram"}:
+            from nous import sharing
+
+            if sharing.enabled(self._settings) and (
+                self._surfaces if not telegram else self._owner_id and self._settings.telegram_bot_token
+            ):
+                from nous.api import share_drafts
+
+                extra["member_sharing"] = share_drafts.tool(
+                    self._db, self._settings, self._runner, self._surfaces, turn
+                )
         if self.enabled and not turn.suggested and getattr(self._settings, "subtask_hardening_enabled", False):
             from nous.api.helper_messages import message_tool
 

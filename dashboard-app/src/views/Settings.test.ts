@@ -67,6 +67,30 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe('Sharing', () => {
+  it('stays hidden without the sharing volume', async () => {
+    await shown();
+    expect(screen.queryByLabelText('Member name')).toBeNull();
+  });
+
+  it('saves a name and takes back a dated item without an approval action', async () => {
+    const item = { id: 'one', date: '2026-01-02', text: 'The gate opens at noon.' };
+    serve({ sharing: { name: '', items: [] } });
+    handlers['POST /autonomy/sharing'] = () => [200, { name: 'Member', items: [item] }];
+    render(Settings);
+    await fireEvent.input(await screen.findByLabelText('Member name'), { target: { value: 'Member' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    expect(await screen.findByText(item.text)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Sharing with Member' })).toBeTruthy();
+    expect(screen.getByText(item.date)).toBeTruthy();
+    handlers['POST /autonomy/sharing'] = () => [200, { name: 'Member', items: [], warning: 'Check the file.' }];
+    await fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
+    expect(await screen.findByText('Check the file.')).toBeTruthy();
+    expect(screen.queryByText(item.text)).toBeNull();
+    expect(sent('POST').map(c => c.body)).toEqual([{ name: 'Member' }, { withdraw: 'one' }]);
+  });
+});
+
 describe('Settings: the list', () => {
   it('shows each row with its help, range and where its value comes from, in words', async () => {
     await shown();
