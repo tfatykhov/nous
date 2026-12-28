@@ -36,6 +36,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
@@ -159,7 +160,7 @@ class ReplyAlertsTest {
     @Test fun a_later_try_of_a_push_says_nothing_again() {
         val minutes = { m: Long -> shadowOf(Looper.getMainLooper()).idleFor(m, TimeUnit.MINUTES) }
         push(162); assertTrue(shown() != null)
-        ReplyAlerts.forget(app); minutes(10); push(162)
+        ReplyAlerts.forget(Home(app)); minutes(10); push(162)
         assertNull("read in the app", shown())
         process.currentState = Lifecycle.State.RESUMED; push(164)
         process.currentState = Lifecycle.State.CREATED; minutes(10); push(164); push(162)

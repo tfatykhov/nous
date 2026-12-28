@@ -13,16 +13,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import us.fatykhov.nous.companion.NousApp
 import us.fatykhov.nous.companion.core.Refusal
+import us.fatykhov.nous.companion.data.Home
 
 /** Spec §6.6: registers the FCM token with `PUT /a2ui/push/tokens`; a no-op without valid options. */
 class TokenWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val graph = (applicationContext as NousApp).graph
+        val graph = (applicationContext as NousApp).people.find(inputData.getString(Home.PERSON)) ?: return Result.success()   // removed since
         // Disconnected since it was enqueued: there is no address to register with.
         if (graph.settings.firebaseOptions == null || !graph.settings.configured) return Result.success()
         val token = try { FirebaseMessaging.getInstance().token.await() } catch (e: Exception) {
             if (e is CancellationException) throw e   // a newer registration takes its place
-            TokenState.lastError = "token: ${e.message}"; graph.push.noToken(); return Result.retry()
+            graph.push.tokens.lastError = "token: ${e.message}"; graph.push.noToken(); return Result.retry()
         }
         val body = buildJsonObject {
             put("installation_id", graph.settings.installationId)
@@ -36,7 +37,7 @@ class TokenWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         // treat as "server has no push" — so registration would have failed
         // silently, forever, while reporting success.
         val res = try { graph.http.putJson("/a2ui/push/tokens", body.toString()) } catch (e: Exception) {
-            TokenState.lastError = "register: ${e.message}"; return Result.retry()
+            graph.push.tokens.lastError = "register: ${e.message}"; return Result.retry()
         }
         return when (graph.push.answered(res.status, res.body)) {
             Registration.DONE -> Result.success()
@@ -67,7 +68,7 @@ fun registrationOutcome(status: Int, body: String): Pair<Registration, String?> 
 }
 
 /** Diagnostics for Settings (spec §7.2). */
-object TokenState {
+class TokenState {
     var registeredAt by mutableStateOf<Long?>(null)
     var lastError by mutableStateOf<String?>(null)
 }

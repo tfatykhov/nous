@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import kotlinx.serialization.json.Json
@@ -19,17 +20,22 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Refusal
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.data.Settings
 
-/** Why approvals do not alert: Android blocks or silences them, Nous does not know this phone, or nothing is sent to it. */
-enum class NoAlerts { BLOCKED, NOT_PAIRED, NOT_SENT }
+/** Why approvals do not alert: Android blocks or silences them, Nous does not know this phone, nothing is sent to it, or somebody else's Nous on this device uses another Google project. */
+enum class NoAlerts { BLOCKED, NOT_PAIRED, NOT_SENT, OTHER_PROJECT }
 
 /**
  * Push plumbing (spec §6.2, §6.6). Everything here is a no-op until the
  * server serves valid Firebase options AND the user allowed notifications;
  * the app works foreground-only without push.
  */
-class PushManager(private val context: Context, private val settings: Settings, private val http: Http) {
+/** [another]: whether somebody else on this device has the Google project that runs. */
+class PushManager(private val home: Home, private val settings: Settings, private val http: Http, private val another: () -> Boolean = { false }) {
+    private val context = home.context
+    val tokens = TokenState()
+    private val work get() = if (home.id.isEmpty()) "push-token" else "push-token-${home.id}"
     companion object {
         const val CHANNEL_APPROVALS = "approvals_v1"
         const val CHANNEL_UPDATES = "updates_v1"
@@ -38,6 +44,7 @@ class PushManager(private val context: Context, private val settings: Settings, 
         const val CHANNEL_RESULTS = "results_v1"
         const val CHANNEL_ANSWERS = "answers_v1"
         const val NOTIF_ID = 1
+        private const val ANOTHER_PROJECT = "Another person here uses another Google project"
         fun channelFor(priority: Int) = when { priority >= 2 -> CHANNEL_APPROVALS; priority == 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
 
@@ -46,7 +53,7 @@ class PushManager(private val context: Context, private val settings: Settings, 
     fun initialiseIfConfigured() {
         ensureChannels()
         val o = settings.firebaseOptions ?: run { status = "Not set up yet"; return }
-        if (FirebaseApp.getApps(context).isNotEmpty()) return
+        if (running() != null) { status = if (runs()) "Ready" else otherProject(); return }
         try {
             FirebaseApp.initializeApp(
                 context,
@@ -57,6 +64,14 @@ class PushManager(private val context: Context, private val settings: Settings, 
             status = "Ready"
         } catch (e: Exception) { status = "Could not start: ${e.message}" }
     }
+
+    /** Google's service knows one project for the whole app, from its start to its end. */
+    private fun running(): FirebaseOptions? = FirebaseApp.getApps(context).firstOrNull()?.options
+
+    /** Alerts can come: the project that runs is the one of this person's Nous. */
+    fun runs(): Boolean = running().let { on -> on != null && settings.firebaseOptions?.let { it["project_id"] == on.projectId && it["application_id"] == on.applicationId && it["sender_id"] == on.gcmSenderId } == true }
+
+    private fun otherProject() = if (another()) ANOTHER_PROJECT else "New settings from Nous. Close the app and open it again."
 
     /** Fetch `/a2ui/push/config` (404 == disabled) and cache validated options; then register. */
     suspend fun refreshConfig() {
@@ -72,24 +87,24 @@ class PushManager(private val context: Context, private val settings: Settings, 
         if (enabled != "true") { status = "Switched off in Nous" + (text("reason")?.let { ": $it" } ?: ""); return }
         val opts = listOf("project_id", "application_id", "api_key", "sender_id").associateWith { text(it) ?: "" }
         if (!Settings.validFirebaseOptions(opts)) { status = "Nous sent settings that cannot be used"; return }
-        val changed = settings.firebaseOptions != opts
         settings.firebaseOptions = opts
-        if (changed && FirebaseApp.getApps(context).isNotEmpty()) { status = "New settings from Nous. Close the app and open it again."; return }
+        if (running() != null && !runs()) { status = otherProject(); if (another()) settle(NoAlerts.OTHER_PROJECT); return }
         initialiseIfConfigured()
         registerIfPossible()
     }
 
     fun registerIfPossible() {
         if (settings.firebaseOptions == null || !settings.configured) return
+        if (running() != null && !runs()) return   // an address of that project is of no use to this Nous
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "push-token", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<TokenWorker>().build(),
+            work, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<TokenWorker>().setInputData(workDataOf(Home.PERSON to home.id)).build(),
         )
     }
 
     /** Drop a registration that has not run yet (Disconnect). The same condition as [registerIfPossible] enqueued it under. */
     fun cancelRegistration() {
         if (settings.firebaseOptions == null) return
-        WorkManager.getInstance(context).cancelUniqueWork("push-token")
+        WorkManager.getInstance(context).cancelUniqueWork(work)
     }
 
     /** What Nous is told. One channel that is off does not count: Nous would send nothing at all, and Android blocks that channel itself. */
@@ -112,8 +127,8 @@ class PushManager(private val context: Context, private val settings: Settings, 
     /** Takes Nous's answer to a registration. A try that will be repeated settles nothing, nor does a server without push. */
     fun answered(status: Int, body: String): Registration {
         val (outcome, error) = registrationOutcome(status, body)
-        TokenState.lastError = error
-        if (outcome == Registration.DONE) TokenState.registeredAt = System.currentTimeMillis()
+        tokens.lastError = error
+        if (outcome == Registration.DONE) tokens.registeredAt = System.currentTimeMillis()
         if (outcome == Registration.DONE && status != 404) settle(null)
         if (outcome == Registration.STOP) settle(if (Refusal.of(status, body) == null) NoAlerts.NOT_SENT else NoAlerts.NOT_PAIRED)
         return outcome

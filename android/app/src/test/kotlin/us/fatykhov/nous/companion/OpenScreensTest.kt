@@ -43,7 +43,6 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
-import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
@@ -325,9 +324,9 @@ class OpenScreensTest {
         rule.runOnIdle { route = Route.Settings }
         rule.onNodeWithText("Connection details").performScrollTo().performClick()
         try {
-            rule.runOnIdle { TokenState.lastError = "boom" }
+            rule.runOnIdle { graph.push.tokens.lastError = "boom" }
             rule.onNodeWithText("boom").assertExists()
-        } finally { TokenState.lastError = null }
+        } finally { graph.push.tokens.lastError = null }
     }
 
     @Test fun settings_show_a_lost_connection() {

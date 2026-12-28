@@ -75,7 +75,6 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Endpoints
 import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.PushManager
-import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.noAnswer
 import us.fatykhov.nous.companion.ui.withoutClassName
@@ -115,7 +114,7 @@ class ConnectScreensTest {
     private var route by mutableStateOf<Route>(Route.Inbox)
     private lateinit var graph: AppGraph
 
-    @After fun close() { graph.engine.stop(); server.close(); TokenState.lastError = null; lastCrash(ctx).delete() }
+    @After fun close() { graph.engine.stop(); server.close(); graph.push.tokens.lastError = null; lastCrash(ctx).delete() }
 
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
     private val notPaired = """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}"""

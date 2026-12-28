@@ -33,6 +33,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowNetwork
+import us.fatykhov.nous.companion.data.People
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.DeviceToken
@@ -145,7 +147,7 @@ class ChatWiringTest {
     /** ... that shows a card and its notification, and keeps the record of a crash. */
     private fun AppGraph.withCard() = also {
         store.apply(null, Json.parseToJsonElement(CARD).jsonObject)
-        Notifications.post(ctx, "s1", "May I?", "Two filters", priority = 2, expiresAt = null)
+        Notifications.post(Home(ctx), "s1", "May I?", "Two filters", priority = 2, expiresAt = null)
         lastCrash.writeText("java.lang.IllegalStateException")
         assertCards("before", 1)
     }
@@ -194,10 +196,12 @@ class ChatWiringTest {
 
     @Test fun a_network_change_restarts_the_read() {
         val g = graph()
-        g.lifecycle.install()
+        val people = People(ctx) { _, _ -> g }
+        people.install()
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(people)   // or it would connect in a later test
+        val heard = shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).networkCallbacks.single()
         // Android calls it on a thread of its own.
-        fun networkChanges(by: ConnectivityManager.NetworkCallback.() -> Unit) =
-            thread { shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).networkCallbacks.single().by() }.join()
+        fun networkChanges(by: ConnectivityManager.NetworkCallback.() -> Unit) = thread { heard.by() }.join()
         networkChanges { onAvailable(ShadowNetwork.newInstance(1)) }
         idleMainForLong()
         assertEquals("nothing is read off screen", emptyList<String>(), asked)

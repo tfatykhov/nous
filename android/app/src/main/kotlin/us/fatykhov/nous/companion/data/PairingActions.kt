@@ -11,7 +11,6 @@ import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.RedeemOutcome
 import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
-import us.fatykhov.nous.companion.push.TokenState
 
 /**
  * Pair, Unpair and Disconnect, run on the app's scope rather than a screen's,
@@ -44,13 +43,15 @@ class PairingActions(private val graph: AppGraph) {
     private val oneAtATime = Mutex()
     private var queued = 0   // main thread only
 
-    /** Redeem [code] at the configured address and keep the token; first make sure a token can be kept. */
-    fun pair(code: String) = enqueue(Op.PAIR) {
+    /** Redeem [code] at the configured address and keep the token; first make sure a token can be kept. [name] is what the link called the person, for a server that does not say it. */
+    fun pair(code: String, name: String? = null) = enqueue(Op.PAIR) {
         if (!graph.settings.configured) return@enqueue null
         if (!graph.credential.ready()) return@enqueue State(note = PairingWords.NO_KEY, isError = true)
         val base = graph.settings.baseUrl
         when (val out = Pairing.redeem(graph.http, Endpoints.of(base), code, graph.settings.installationId, graph.settings.deviceName, graph.debuggable)) {
             is RedeemOutcome.Done -> if (graph.credential.save(out.paired, base)) {
+                if (graph.settings.personName == null) graph.settings.personName = out.paired.person ?: name
+                graph.people?.joined(graph)
                 reconnectIfForeground()
                 graph.push.registerIfPossible()
                 State(note = PairingWords.paired(out.paired.name))
@@ -64,7 +65,7 @@ class PairingActions(private val graph: AppGraph) {
         if (!graph.settings.configured || graph.credential.pairedFor(graph.settings.baseUrl) == null) return@enqueue null
         graph.chat.forget()   // first, so that nothing goes out while the server is asked
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired = true, forget = { graph.credential.clear() })
-        TokenState.registeredAt = null
+        graph.push.tokens.registeredAt = null
         graph.settings.registration = null   // the next registration decides
         reconnectIfForeground()
         if (report.revoked) State(note = PairingWords.UNPAIRED) else State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true)
@@ -78,19 +79,20 @@ class PairingActions(private val graph: AppGraph) {
      * is left when Nous did not confirm the revoke is shown by the Connect screen.
      */
     fun disconnect(onDone: () -> Unit) = enqueue(Op.DISCONNECT) {
-        if (!graph.settings.configured) { onDone(); return@enqueue null }   // asked twice: the first one's sentence stays
+        if (!graph.settings.configured) { onDone(); if (graph.people?.adding !== graph) graph.people?.removed(graph); return@enqueue null }   // asked twice: the first one's sentence stays
         graph.chat.forget()   // first, as in [unpair]
         graph.engine.stop()
         graph.store.reset()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
         val paired = graph.credential.pairedFor(graph.settings.baseUrl) != null
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired, forget = { graph.credential.clear() })
-        TokenState.registeredAt = null
-        Notifications.cancelAll(graph.appContext)
+        graph.push.tokens.registeredAt = null
+        Notifications.cancelAll(graph.home)
         graph.credential.clear()
         lastCrash(graph.appContext).delete()
         graph.settings.clear()
         onDone()
+        graph.people?.removed(graph, PairingWords.UNPAIRED_UNCONFIRMED.takeIf { paired && !report.revoked })
         if (paired && !report.revoked) State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true) else State()
     }
 

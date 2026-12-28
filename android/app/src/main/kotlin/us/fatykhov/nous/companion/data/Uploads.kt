@@ -1,6 +1,5 @@
 package us.fatykhov.nous.companion.data
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -47,13 +46,14 @@ class Upload internal constructor(internal val from: Uri, internal val type: Str
  * can end at any time, and its length is often not known. The copy is then the one of the sent file. Used on the main thread.
  */
 class Uploads(
-    private val context: Context,
+    home: Home,
     private val http: OkHttpTransport,
     private val copies: FileCopies,
     private val scope: CoroutineScope,
     private val chat: () -> Chat,
 ) {
-    private val folder = File(context.cacheDir, "chat-uploads")
+    private val context = home.context
+    private val folder = File(home.cache, "chat-uploads")
     private val running = mutableStateMapOf<String, Upload>()
     /** What an app that was ended left behind goes first. */
     private var cleaning: Job = scope.launch(Dispatchers.IO) { folder.deleteRecursively() }
@@ -110,13 +110,27 @@ class Uploads(
         scope.launch(Dispatchers.IO) { ending.joinAll(); left.forEach { it.delete() } }
     }
 
+    private var paused = false
+
+    /** Another person is on the screen. */
+    fun pause() { paused = true; running.values.forEach { it.job?.cancel() } }
+
+    /** What was under way begins anew. */
+    fun goOn() {
+        if (!paused) return
+        paused = false
+        for ((key, upload) in running.toMap()) if (upload.trouble == null) start(key)
+    }
+
     private fun start(key: String) {
         val upload = running[key] ?: return
-        val before = cleaning
+        if (paused) return
+        val before = cleaning; val last = upload.job
         upload.trouble = null
         upload.percent = 0
         upload.job = scope.launch {
             before.join()
+            last?.join()   // one that was ended can still be writing
             val file = File(folder, key)
             if (!upload.copied || !file.exists()) {   // Android may empty the cache at any time
                 val why = copy(upload, file)

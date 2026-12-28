@@ -85,6 +85,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.data.Home
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
@@ -450,7 +451,7 @@ class CardsScreenTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         for (id in listOf("1", "2")) {
             approval(id, "Question $id", "Yes $id", "No $id")
-            Notifications.post(ctx, gate(id), "Question $id", "Nous asks", priority = 2, expiresAt = null)
+            Notifications.post(Home(ctx), gate(id), "Question $id", "Nous asks", priority = 2, expiresAt = null)
         }
         show()
         words("Yes 1").performClick()

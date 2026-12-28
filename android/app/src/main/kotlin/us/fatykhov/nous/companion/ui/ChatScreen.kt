@@ -102,7 +102,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     // While the phone is being removed its token may still work, and what was deleted must not come back.
     val removing = graph.pairing.state.running.let { it == PairingActions.Op.UNPAIR || it == PairingActions.Op.DISCONNECT }
     LifecycleResumeEffect(chat, removing) {
-        if (!removing) { chat().onScreen(true); ReplyAlerts.forget(graph.appContext) }
+        if (!removing) { chat().onScreen(true); ReplyAlerts.forget(graph.home) }
         onPauseOrDispose { chat().onScreen(false) }
     }
     // The tapped alert can stand for an answer that another conversation has followed since, on any device.
@@ -136,6 +136,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                     if (rememberShown(chat) { chat().start != null }) BarButton("Earlier") { openEarlier(null) }
                     BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { graph.sounds.hush(); chat().newChat() }
                 } } else null,
+                person = personButton(graph),
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
             if (state.open) Composer(graph, chat, place = place) { openEarlier(it) } else ChatClosed(chat, openCards, openSettings)

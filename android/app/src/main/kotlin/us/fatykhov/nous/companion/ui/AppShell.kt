@@ -463,7 +463,7 @@ private fun RailItem(place: Place, current: Boolean, onClick: () -> Unit) {
 
 /** What [TopBar] draws in a pane: the title and what belongs under it side by side, on the ground of the page. The state of the connection stands in the rail. */
 @Composable
-internal fun PaneHead(title: String, onBack: (() -> Unit)?, action: (@Composable () -> Unit)?, second: @Composable () -> Unit) {
+internal fun PaneHead(title: String, onBack: (() -> Unit)?, action: (@Composable () -> Unit)?, person: (@Composable () -> Unit)? = null, second: @Composable () -> Unit) {
     val t = LocalNousTheme.current
     val hides = LocalHead.current == Head.BESIDE
     val scroll = rememberScrollState(); val tooLong = scroll.canScrollForward || scroll.canScrollBackward   // what fits is nothing to scroll
@@ -474,10 +474,11 @@ internal fun PaneHead(title: String, onBack: (() -> Unit)?, action: (@Composable
         Row(
             // As wide as the page below it. A button has its own padding at each side of its word.
             Modifier.widthIn(max = LocalLine.current + Dimens.edge * 2).fillMaxWidth().heightIn(min = 56.dp)
-                .padding(start = if (onBack != null && !hides) 4.dp else Dimens.edge, top = 4.dp, end = if ((onBack != null && hides) || action != null) 4.dp else Dimens.edge, bottom = 4.dp),
+                .padding(start = if (onBack != null && !hides || person != null) 4.dp else Dimens.edge, top = 4.dp, end = if ((onBack != null && hides) || action != null) 4.dp else Dimens.edge, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null && !hides) OnPage(t.muted) { BarButton("Back", onClick = onBack) }
+            if (person != null) Box(Modifier.padding(end = 8.dp)) { person() }
             FlowRow(Modifier.weight(1f).heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.4f).verticalScroll(scroll, enabled = tooLong), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(title.replace(LINE_BREAKS, " "), style = NousType.screenTitle, color = t.text, modifier = Modifier.alignByBaseline().semantics { heading() })
                 Box(Modifier.alignByBaseline()) { OnPage(t.text) { CompositionLocalProvider(LocalTextStyle provides NousType.small) { Column { second() } } } }

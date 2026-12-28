@@ -1,16 +1,11 @@
 package us.fatykhov.nous.companion.data
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.push.Notifications
-import us.fatykhov.nous.companion.push.ReconcileFlag
 
 /**
  * Spec §7.3: the SSE stream runs only while the app is in the foreground.
@@ -18,6 +13,7 @@ import us.fatykhov.nous.companion.push.ReconcileFlag
  * current) and connects; ON_STOP disconnects with no extra grace (the
  * cached-apps freezer would race a longer timer). A network switch cancels
  * the stream so R2 reconnects immediately, and the chat reads anew.
+ * One per person; [People] calls that of the one on the screen.
  */
 class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserver {
     private var lastConnection: Connection? = null
@@ -32,17 +28,16 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
     @Volatile var inForeground = false
         internal set
 
+    /** Another network. */
+    fun switched() {
+        graph.http.cancelStream()
+        graph.mainScope.launch { graph.chat.restart() }   // Android calls this on a thread of its own
+    }
+
+    /** Alerts were lost on their way: the next contact looks what still stands. */
+    @Volatile var reconcile = false
+
     fun install() {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-        val cm = graph.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onLost(network: Network) = switched()
-            override fun onAvailable(network: Network) = switched()
-            private fun switched() {
-                graph.http.cancelStream()
-                graph.mainScope.launch { graph.chat.restart() }   // Android calls this on a thread of its own
-            }
-        })
         // Spec §6.6 reconcile runs on EVERY completed hydration, from the store
         // — not from a screen. It used to live in the Inbox composable, so a
         // cold start from a notification (which opens the Surface route) or a
@@ -56,9 +51,9 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
             lastConnection = now
             if (becameLive) graph.withoutPreview.clear()
             if (becameLive && graph.chat.state == ChatState.NOT_CONNECTED) graph.chat.restart()   // Nous is back: the chat need not wait for the end of its pause
-            if (now == Connection.LIVE && (becameLive || ReconcileFlag.pending)) {
-                Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet(), reloadStarted)
-                ReconcileFlag.pending = false
+            if (now == Connection.LIVE && (becameLive || reconcile)) {
+                Notifications.reconcile(graph.home, graph.store.surfaces.keys.toSet(), reloadStarted)
+                reconcile = false
             }
         }
     }
@@ -66,6 +61,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
     override fun onStart(owner: LifecycleOwner) {
         inForeground = true
         graph.copies.expire()
+        graph.uploads.goOn()
         if (!graph.settings.configured) return
         reloadStarted = System.currentTimeMillis()   // left during a retry, the store is RESYNCING already and the listener sees no change
         graph.store.connection = Connection.RESYNCING

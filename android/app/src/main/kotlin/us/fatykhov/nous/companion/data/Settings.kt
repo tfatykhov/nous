@@ -17,14 +17,38 @@ enum class Appearance(val label: String, val dark: Boolean?) { DEVICE("Same as d
  * App state that must survive process death but NEVER a backup or device
  * transfer (spec §7.4): a small properties file in `noBackupFilesDir`,
  * read synchronously (it is needed in Application.onCreate).
+ * One per person. What belongs to the [device] stands in the file of the first.
  */
-class Settings(private val context: Context) {
-    private val file = File(context.noBackupFilesDir, "companion.properties")
+class Settings(private val context: Context, home: Home = Home(context), private val device: Settings? = null) {
+    private val file = File(home.files, "companion.properties")
     private val props = Properties().apply { if (file.isFile) file.inputStream().use { load(it) } }
 
+    private var address by mutableStateOf(props.getProperty("baseUrl", ""))
     var baseUrl: String
-        get() = props.getProperty("baseUrl", "")
-        set(v) { props.setProperty("baseUrl", v.trimEnd('/')); save() }
+        get() = address
+        set(v) { address = v.trimEnd('/'); props.setProperty("baseUrl", address); save() }
+
+    private var called by mutableStateOf(props.getProperty("person"))
+    /** What the person is called on this device: as Nous said, or as they changed it. */
+    var personName: String?
+        get() = called
+        set(v) { called = v; if (v == null) props.remove("person") else props.setProperty("person", v); save() }
+
+    /** The pairing was done once, so this is one of the people. Asked only of those after the first. */
+    var kept: Boolean
+        get() = props.getProperty("kept") == "true"
+        set(v) { props.setProperty("kept", "$v"); save() }
+
+    private var asks by mutableStateOf(props.getProperty("askLock") == "true")
+    /** Whether the app asks for the screen lock before it shows this person. */
+    var askLock: Boolean
+        get() = asks
+        set(v) { asks = v; props.setProperty("askLock", "$v"); save() }
+
+    /** Who was on the screen last. The device's. */
+    var current: String
+        get() = props.getProperty("current", "")
+        set(v) { if (v != current) { props.setProperty("current", v); save() } }
     var deviceName: String
         get() = props.getProperty("deviceName", android.os.Build.MODEL ?: "Android")
         set(v) { props.setProperty("deviceName", v); save() }
@@ -66,9 +90,11 @@ class Settings(private val context: Context) {
         get() = share
         set(v) { share = v; if (v == null) props.remove("chatShare") else props.setProperty("chatShare", "$v"); save() }
 
+    /** The device's. */
     var appearance: Appearance
-        get() = look
+        get() = device?.appearance ?: look
         set(v) {
+            if (device != null) { device.appearance = v; return }
             look = v; props.setProperty("appearance", v.name); save()
             // Android keeps this too, and draws the start screen by it. Before Android 12 that follows the device.
             if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(
@@ -78,10 +104,15 @@ class Settings(private val context: Context) {
 
     val configured: Boolean get() = baseUrl.isNotEmpty()
 
-    /** All that belongs to the pairing. The look is the person's own and stays. */
-    fun clear() { props.clear(); beside = true; aloud = false; share = null; props.setProperty("appearance", look.name); save() }
+    /** All that belongs to the person. What belongs to the device stays. */
+    fun clear() {
+        val who = current
+        props.clear(); address = ""; called = null; asks = false; beside = true; aloud = false; share = null
+        if (device == null) { props.setProperty("appearance", look.name); props.setProperty("current", who) }
+        save()
+    }
 
-    @Synchronized private fun save() { file.outputStream().use { props.store(it, null) } }
+    @Synchronized private fun save() { file.parentFile?.mkdirs(); file.outputStream().use { props.store(it, null) } }
 
     companion object {
         /** The same checks the server runs (spec §6.2): malformed options crash FCM's sync thread. */

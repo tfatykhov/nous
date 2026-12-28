@@ -1,6 +1,5 @@
 package us.fatykhov.nous.companion.data
 
-import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -190,7 +189,6 @@ class FileCopies(
     }
 
     companion object {
-        fun folder(context: Context) = File(context.cacheDir, "chat-files")
         private const val PART = ".part"
         private const val CARD_COPY_MS = 3_600_000L
         private const val SEEN_MS = 7 * 86_400_000L

@@ -28,6 +28,7 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.People
 import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.push.NousMessagingService
 
@@ -46,7 +47,7 @@ class PushAndTapTest {
     private fun shown() = nm.activeNotifications.map { it.tag }
 
     @Before fun configure() {
-        process.removeObserver(app.graph.lifecycle)   // or this app would connect when a test puts the process in front
+        process.removeObserver(app.people)   // or this app would connect when a test puts the process in front
         app.graph.settings.baseUrl = "https://nous.invalid"
     }
 
@@ -88,7 +89,7 @@ class PushAndTapTest {
         val graph = AppGraph(app, FakeBox(), cleartextPermitted = { true })
         graph.settings.baseUrl = "http://localhost:9"   // nobody answers there
         assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), "http://localhost:9"))
-        NousApp::class.java.getDeclaredField("graph").apply { isAccessible = true }.set(app, graph)
+        NousApp::class.java.getDeclaredField("people").apply { isAccessible = true }.set(app, People(app) { _, _ -> graph })
         Robolectric.buildService(NousMessagingService::class.java).get().onMessageReceived(RemoteMessage.Builder("x").setData(mapOf("type" to "reply", "id" to "160", "status" to "done")).build())
         assertEquals("Nous answered", nm.activeNotifications.single().notification.extras.getCharSequence("android.title").toString())
     }

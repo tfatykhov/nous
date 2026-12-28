@@ -3,7 +3,11 @@ package us.fatykhov.nous.companion
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -12,11 +16,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.core.PairingLink
+import us.fatykhov.nous.companion.data.Endpoints
+import us.fatykhov.nous.companion.data.Home
+import us.fatykhov.nous.companion.ui.CompanionRoot
 import us.fatykhov.nous.companion.ui.Route
 
 class MainActivity : ComponentActivity() {
-    private var route by mutableStateOf<Route>(Route.Chat)
+    /** Where the person was, by their id: the next one begins at the chat. */
+    private var at by mutableStateOf<Pair<String, Route>>("" to Route.Chat)
+    private val people get() = (application as NousApp).people
+    private var route: Route
+        get() = at.let { (who, where) -> if (who == people.shown.home.id) where else Route.Chat }
+        set(v) { at = people.shown.home.id to v }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,13 +36,22 @@ class MainActivity : ComponentActivity() {
         drawToTheEdges()
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
         // A video of another site is asked for only after a press, so neither a new screen nor a rebuilt one goes on with it.
-        (application as NousApp).graph.run { watching = null; if (savedInstanceState == null) takeShared(this, intent) }
-        route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
-        val graph = (application as NousApp).graph
+        people.shown.watching = null
+        route = if (savedInstanceState == null) routeFor(intent, Route.Inbox)
+            else if (savedInstanceState.getString("person") != people.shown.home.id) Route.Chat else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
+        if (savedInstanceState == null) takeShared(people.shown, intent)
         setContent {
-            LaunchedEffect(graph.settings.appearance) { drawToTheEdges() }
-            CompanionApp(graph, route) { route = it }
+            LaunchedEffect(people.shown.settings.appearance) { drawToTheEdges() }
+            val hidden = people.shown.settings.askLock
+            LaunchedEffect(hidden) { hideFromRecents(hidden) }
+            CompanionRoot(people, route) { route = it }
         }
+    }
+
+    /** The list of recent apps shows no picture of what stands behind the screen lock. Before Android 13 that also ends screenshots. */
+    private fun hideFromRecents(hidden: Boolean) {
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hidden)
+        else window.setFlags(if (hidden) WindowManager.LayoutParams.FLAG_SECURE else 0, WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     /** Asked again by itself when the device turns dark or light, and by us after a choice in Settings. The two colours, the library's own, show only before Android 10. */
@@ -44,22 +65,30 @@ class MainActivity : ComponentActivity() {
     /** Registers for push on every return. The permission dialog is an activity of its own, so its answer reaches Nous here. */
     override fun onResume() {
         super.onResume()
-        val g = (application as NousApp).graph
-        if (!g.pairing.state.busy) g.push.registerIfPossible()   // must not put back the row a running Disconnect deletes
+        for (g in people.connected) if (!g.pairing.state.busy) g.push.registerIfPossible()   // must not put back the row a running Disconnect deletes
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // It does not cover what the intent brings.
-        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) { watching = null; reading = null }; takeShared(this, intent) }
+        people.shown.run { if (isShare(intent) || intent.data != null) { watching = null; reading = null } }
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
+        takeShared(people.shown, intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("person", people.shown.home.id)
         outState.putString("route", nameOf(route))
         (route as? Route.Opened)?.let { outState.putString("from", nameOf(it.from)) }
+    }
+
+    /** A link of any page. It only leads to a question. */
+    private fun connect(link: Uri) {
+        val address = Endpoints.address(link.getQueryParameter("a").orEmpty())
+        val asked = PairingLink.of(address, Endpoints.of(address), link.getQueryParameter("c"), link.getQueryParameter("n"), people.shown.debuggable)
+        if (asked != null) people.asked(asked) else Toast.makeText(this, "This link is not complete. Show a new one in the dashboard.", Toast.LENGTH_LONG).show()
     }
 
     private fun nameOf(route: Route): String = when (route) {
@@ -86,6 +115,15 @@ class MainActivity : ComponentActivity() {
     private fun routeFor(intent: Intent?, from: Route): Route {
         if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
+        if (data.scheme != "nouscompanion") return route
+        if (data.host == "connect") {
+            // From the list of recent apps the old one comes again.
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) connect(data)
+            return route
+        }
+        // The notification of another person leads to them, and one of somebody who is not here any more to nobody.
+        val whose = people.find(data.getQueryParameter(Home.PERSON))?.takeIf { it.settings.configured } ?: return route
+        people.show(whose)
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox
             return Route.Surface(id, from)
@@ -96,7 +134,7 @@ class MainActivity : ComponentActivity() {
         }
         if (data.scheme == "nouscompanion" && data.host == "c") {
             // Nothing that covers the chat stays over it.
-            (application as NousApp).graph.run { tapped(data.pathSegments.firstOrNull()?.toLongOrNull()); details = null; seeing = null; reading = null; view(null) }
+            whose.run { tapped(data.pathSegments.firstOrNull()?.toLongOrNull()); details = null; seeing = null; reading = null; view(null) }
             return Route.Chat
         }
         return route

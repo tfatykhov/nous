@@ -1,0 +1,313 @@
+package us.fatykhov.nous.companion
+
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.test.core.app.ApplicationProvider
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.DeviceToken
+import us.fatykhov.nous.companion.core.Paired
+import us.fatykhov.nous.companion.core.PairingLink
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Appearance
+import us.fatykhov.nous.companion.data.DeviceCredential
+import us.fatykhov.nous.companion.data.Home
+import us.fatykhov.nous.companion.data.People
+import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.push.Tombstones
+import us.fatykhov.nous.companion.ui.CompanionRoot
+import us.fatykhov.nous.companion.ui.Route
+import java.io.File
+import java.net.InetAddress
+import java.util.Properties
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Several people on one device: nothing of one is shown, sent or kept under another, and who was there before is the first of them. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApp::class, sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PeopleTest {
+    @get:Rule val rule = createComposeRule()
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val seen = CopyOnWriteArrayList<RecordedRequest>()
+    /** What the redeem says of the person. */
+    private var person: String? = "Bea"
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seen += request
+                val (code, body) = when (request.url.encodedPath) {
+                    "/a2ui/devices/redeem" -> 200 to """{"device_id":"d-2","name":"Tablet","token":"$SECOND"${person?.let { ""","person":"$it"""" }.orEmpty()}}"""
+                    "/a2ui/devices/unpair" -> 200 to """{"revoked":true}"""
+                    "/a2ui/surfaces" -> 200 to """{"latest_seq":0,"surfaces":[]}"""
+                    "/a2ui/push/config" -> 404 to "Not Found"
+                    else -> 200 to "{}"
+                }
+                return MockResponse.Builder().code(code).body(body).build()
+            }
+        }
+        start(InetAddress.getByName("127.0.0.1"), 0)
+    }
+    private val base = "http://localhost:${server.port}"
+    private val made = mutableListOf<AppGraph>()
+    private var route by mutableStateOf<Route>(Route.Chat)
+    private val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED } }
+
+    @Before fun debuggable() { ctx.applicationInfo.flags = ctx.applicationInfo.flags or ApplicationInfo.FLAG_DEBUGGABLE }
+    @After fun close() { made.forEach { it.engine.stop() }; server.close() }
+
+    private fun people() = People(ctx) { home, device -> AppGraph(ctx, FakeBox(), cleartextPermitted = { true }, home = home, device = device).also { made += it } }
+
+    /** The files as version 0.1.254 wrote them. */
+    private fun before() {
+        val folder = ctx.noBackupFilesDir
+        File(folder, "companion.properties").outputStream().use {
+            Properties().apply { putAll(mapOf("baseUrl" to base, "deviceName" to "Tablet", "installationId" to "i-1", "appearance" to "DARK", "readReplies" to "true", "registration" to "DONE")) }.store(it, null)
+        }
+        assertTrue(DeviceCredential(File(folder, "device.properties"), FakeBox()).save(Paired(SAMPLE_TOKEN, "d-1", "Tablet", null), base))
+        File(folder, "chat.json").writeText("""{"draft":"Water the beds","entries":[]}""")
+        File(ctx.cacheDir, "chat-files").mkdirs(); File(ctx.cacheDir, "chat-files/f-1").writeText("a plan")
+    }
+
+    private fun idle(what: String, done: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5_000
+        while (!done() && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertTrue(what, done())
+    }
+
+    /** One more person beside those who are there, paired by typing. */
+    private fun second(people: People, name: String? = "Bea"): AppGraph {
+        person = name
+        people.add()
+        val new = people.shown
+        new.settings.baseUrl = base
+        new.pairing.pair("K7QM2XRD")
+        idle("the pairing is done") { people.adding == null && !new.pairing.state.busy }
+        return new
+    }
+
+    @Test fun whoWasThereBeforeIsTheFirstPerson() {
+        before()
+        val folder = ctx.noBackupFilesDir.list()!!.toSet()
+        val people = people()
+        val first = people.connected.single()
+        assertSame(first, people.shown)
+        assertNotNull("no new pairing", first.credential.pairedFor(base))
+        assertEquals("i-1", first.settings.installationId)
+        assertEquals("Water the beds", first.chat.draft)
+        assertTrue(first.settings.readReplies)
+        assertEquals(Appearance.DARK, first.settings.appearance)
+        assertFalse("nothing is asked", first.locked)
+        idle("its copies stay") { first.home.copies.resolve("f-1").exists() }
+        assertEquals("nothing moves", folder, ctx.noBackupFilesDir.list()!!.toSet())
+        assertSame("an alert of a server that names nobody", first, people.addressed(null))
+        assertSame(first, people.addressed("i-1"))
+        assertNull(people.addressed("i-0"))
+    }
+
+    @Test fun twoPeopleAtOneAddressShareNothing() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        assertSame(new, people.shown)
+        assertEquals(listOf(first, new), people.connected)
+        assertEquals("Bea", people.nameOf(new)); assertEquals("Person 1", people.nameOf(first))
+        assertNotEquals(first.settings.installationId, new.settings.installationId)
+        assertEquals("", new.chat.draft)
+        assertFalse("a choice of the first", new.settings.readReplies)
+        assertEquals("the look is the device's", Appearance.DARK, new.settings.appearance)
+        new.settings.appearance = Appearance.LIGHT
+        assertEquals(Appearance.LIGHT, first.settings.appearance)
+        new.chat.draft = "Mine"
+        people.show(first)
+        assertEquals("a draft stays with its person", "Water the beds", first.chat.draft)
+        // Each is known to Nous by their own token only.
+        seen.clear()
+        Thread { kotlinx.coroutines.runBlocking { first.http.get("/a"); new.http.get("/b") } }.apply { start(); join() }
+        assertEquals(listOf("/a" to SAMPLE_TOKEN, "/b" to SECOND), seen.map { it.url.encodedPath to it.headers[DeviceToken.HEADER] })
+        assertNull("nobody is meant when two could be", people.addressed(null))
+        assertSame(new, people.addressed(new.settings.installationId))
+        // The app begins anew.
+        people.show(new)
+        val again = people()
+        assertEquals("who was on the screen last", new.home.id, again.shown.home.id)
+        assertEquals(listOf("Water the beds", "Mine"), again.connected.map { it.chat.draft })
+    }
+
+    @Test fun onlyThePersonOnTheScreenIsConnected() {
+        before()
+        val people = people(); val first = people.shown
+        people.onStart(owner)
+        idle("the first is connected") { first.lifecycle.inForeground }
+        val new = second(people)
+        assertFalse(first.lifecycle.inForeground); assertTrue(new.lifecycle.inForeground)
+        assertFalse(first.seen); assertTrue(new.seen)
+        seen.clear()
+        people.show(first)
+        assertTrue(first.lifecycle.inForeground); assertFalse(new.lifecycle.inForeground)
+        idle("the first reads its cards") { seen.any { it.url.encodedPath == "/a2ui/surfaces" } }
+        assertEquals(setOf<String?>(SAMPLE_TOKEN), seen.filter { it.url.encodedPath != "/health" }.map { it.headers[DeviceToken.HEADER] }.toSet())
+        people.onStop(owner)
+    }
+
+    @Test fun whoIsRemovedTakesOnlyTheirOwn() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        for (one in listOf(first, new)) { Notifications.post(one.home, "s1", "t", "b", 2, null); Tombstones.add(one.home, "old"); File(one.home.cache, "chat-files").mkdirs(); File(one.home.cache, "chat-files/x").writeText("x") }
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        assertEquals("the same card of two people", 2, nm.activeNotifications.size)
+        new.pairing.disconnect { }
+        idle("their files are gone") { !new.home.files.exists() && !new.home.cache.exists() }
+        assertEquals(listOf(first), people.connected); assertSame(first, people.shown)
+        assertEquals(listOf("s1"), nm.activeNotifications.map { it.tag })
+        assertFalse(Tombstones.contains(Home(ctx, new.home.id), "old")); assertTrue(Tombstones.contains(first.home, "old"))
+        assertEquals("Water the beds", first.chat.draft); assertNotNull(first.credential.pairedFor(base)); assertTrue(first.home.copies.resolve("x").exists())
+        // The first can go as well, and the other stays.
+        val third = second(people, "Cem")
+        first.pairing.disconnect { }
+        idle("the first is gone") { people.connected == listOf(third) }
+        assertNotNull(third.credential.pairedFor(base))
+        assertEquals(listOf(third.home.id), people().connected.map { it.home.id })
+    }
+
+    @Test fun nobodyIsLeftOfOneWhoWasNotAdded() {
+        before()
+        val people = people(); val first = people.shown
+        people.add()
+        val half = people.shown
+        half.settings.baseUrl = base
+        assertEquals("no alert is for them", listOf(first), people.connected)
+        people.cancelAdding()
+        assertSame(first, people.shown)
+        idle("the place is gone") { !half.home.files.exists() }
+        // The app was ended in between.
+        people.add(); val left = people.shown.home
+        assertTrue(left.files.exists())
+        val again = people()
+        assertEquals(listOf(""), again.connected.map { it.home.id })
+        idle("cleared at the next start") { !left.files.exists() }
+    }
+
+    @Test fun aLinkAsksBeforeAnythingIsSent() {
+        before()
+        val people = people(); val first = people.shown
+        rule.setContent { CompanionRoot(people, route) { route = it } }
+        rule.runOnIdle { people.asked(PairingLink(base, "K7QM2XRD", "Bea")) }
+        rule.waitForIdle()
+        rule.onNode(hasText("Connect as Bea?")).assertExists()
+        rule.onNode(hasText(base)).assertExists()
+        rule.onNode(hasText("Person 1 is connected to this address already", substring = true)).assertExists()
+        assertTrue("before the press", seen.none { it.url.encodedPath in listOf("/health", "/a2ui/devices/redeem") })
+        rule.onNode(hasText("Not now")).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertSame(first, people.shown); assertEquals(listOf(first), people.connected); assertNull(people.link)
+        rule.runOnIdle { people.asked(PairingLink(base, "K7QM2XRD", "Bea")) }
+        rule.waitForIdle()
+        rule.onNode(hasText("Connect") and hasClickAction()).performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.waitForIdle(); people.link == null && people.connected.size == 2 }
+        assertNotNull("the pairing of the first stays", first.credential.pairedFor(base))
+        assertEquals(SAMPLE_TOKEN, first.credential.tokenFor("http", "localhost", server.port))
+        // The way back stands at the top of the chat.
+        rule.onNode(hasContentDescription("Bea. Change person")).performClick()
+        rule.onNode(hasText("Person 1") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertSame(first, people.shown)
+    }
+
+    @Test fun aLinkIsForgottenOnTheWayToAnotherPerson() {
+        before()
+        val people = people(); val first = people.shown
+        val new = second(people)
+        new.pairing.unpair()
+        idle("the pairing has ended") { new.credential.pairedFor(base) == null && !new.pairing.state.busy }
+        people.asked(PairingLink(base, "K7QM2XRD", "Bea"))
+        assertSame("whose pairing has ended gets the new one", new, people.shown)
+        people.show(first)
+        assertNull("it was not asked of the first", people.link)
+    }
+
+    @Test fun aPairingThatIsCalledOffLeavesNobody() {
+        before()
+        val people = people(); val first = people.shown
+        people.add()
+        val half = people.shown
+        half.settings.baseUrl = base
+        half.pairing.pair("K7QM2XRD")
+        people.cancelAdding()
+        idle("Nous keeps no device of them") { seen.any { it.url.encodedPath == "/a2ui/devices/unpair" } && !half.home.files.exists() }
+        assertEquals(listOf(first), people.connected); assertSame(first, people.shown)
+        assertFalse(half.settings.kept)
+    }
+
+    @Test fun withOnePersonNothingIsInTheWay() {
+        before()
+        val people = people()
+        rule.setContent { CompanionRoot(people, route) { route = it } }
+        rule.waitForIdle()
+        rule.onAllNodes(hasContentDescription("Change person", substring = true)).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+        rule.runOnIdle { route = Route.Settings }
+        rule.waitForIdle()
+        rule.onNode(hasText("Add a person") and hasClickAction()).performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNode(hasSetTextAction() and hasText("Address of Nous")).assertExists()
+        rule.onNode(hasText("Back") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertEquals("", people.shown.home.id)
+    }
+
+    @Test fun behindTheScreenLockNothingIsShownOrSaid() {
+        before()
+        ctx.applicationContext.getSystemService(KeyguardManager::class.java).let { shadowOf(it).setIsDeviceSecure(true) }
+        run { val g = people().shown; g.settings.askLock = true }
+        val people = people(); val first = people.shown
+        assertTrue("after a start", first.locked); assertFalse(first.seen)
+        rule.setContent { CompanionRoot(people, route) { route = it } }
+        rule.waitForIdle()
+        rule.onNode(hasText("Unlock") and hasClickAction()).assertExists()
+        assertEquals(0, rule.onAllNodes(hasText("Water the beds")).fetchSemanticsNodes().size)
+        rule.runOnIdle { first.unlock() }
+        rule.waitForIdle()
+        rule.onNode(hasText("Water the beds")).assertExists()
+        val new = rule.runOnIdle { second(people) }
+        assertTrue("left for another person", first.locked); assertFalse(new.locked)
+        assertNull("no name in an alert", first.alertName); assertEquals("Bea", new.alertName)
+    }
+
+    private companion object { val SECOND = "nd1_" + "b".repeat(43) }
+}

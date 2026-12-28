@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import us.fatykhov.nous.companion.push.TokenState
 import java.io.File
 
 /** Every return to the app registers the phone again, so the answer to the notification permission dialog reaches Nous. */
@@ -42,9 +41,9 @@ class ResumeRegistersTest {
             app.graph.engine.stop()
             // The worker runs on a thread of its own: cancel it first, then clear what it may have written.
             work.cancelUniqueWork("push-token").result.get()
-            TokenState.lastError = null
+            app.graph.push.tokens.lastError = null
             // The process outlives this test: a later one that puts it in front must not make this app connect.
-            ProcessLifecycleOwner.get().lifecycle.removeObserver(app.graph.lifecycle)
+            ProcessLifecycleOwner.get().lifecycle.removeObserver(app.people)
         }
     }
 }

@@ -2,7 +2,6 @@ package us.fatykhov.nous.companion.data
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -19,7 +18,10 @@ class SharedFiles : ContentProvider() {
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = uri.getQueryParameter(TYPE)
 
-    private fun copy(uri: Uri): File = uri.pathSegments.firstOrNull()?.takeIf(KEY::matches)?.let { File(FileCopies.folder(context!!), it) }?.takeIf { it.isFile } ?: throw FileNotFoundException("no such copy")
+    private fun copy(uri: Uri): File {
+        val key = uri.pathSegments.firstOrNull()?.takeIf(KEY::matches)
+        return key?.let { Home.of(context!!, uri.getQueryParameter(Home.PERSON)) }?.let { File(it.copies, key) }?.takeIf { it.isFile } ?: throw FileNotFoundException("no such copy")
+    }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
         if (mode == "r") ParcelFileDescriptor.open(copy(uri), ParcelFileDescriptor.MODE_READ_ONLY) else throw FileNotFoundException("only to read")
@@ -37,7 +39,8 @@ class SharedFiles : ContentProvider() {
     companion object {
         private const val TYPE = "type"
         private val KEY = Regex("[A-Za-z0-9_-]+")
-        fun uriOf(context: Context, copy: File, name: String, type: String): Uri =
-            Uri.Builder().scheme("content").authority("${context.packageName}.files").appendPath(copy.name).appendPath(name.replace('/', '_').ifEmpty { "file" }).appendQueryParameter(TYPE, type).build()
+        fun uriOf(home: Home, copy: File, name: String, type: String): Uri =
+            Uri.Builder().scheme("content").authority("${home.context.packageName}.files").appendPath(copy.name).appendPath(name.replace('/', '_').ifEmpty { "file" }).appendQueryParameter(TYPE, type)
+                .apply { if (home.id.isNotEmpty()) appendQueryParameter(Home.PERSON, home.id) }.build()
     }
 }

@@ -83,7 +83,7 @@ internal fun ColumnScope.WebPage(graph: AppGraph, file: Saveable, page: Content.
             if (look.broken) Text("This page cannot be shown here.", Modifier.padding(Dimens.edge), style = NousType.body, color = t.text, textAlign = TextAlign.Center)
             else AndroidView(
                 // A device can be without a web view, or have it switched off.
-                { context -> FrameLayout(context).apply { try { addView(pageOf(context, page, look, graph.http.elsewhere, if (allowed) setOfNotNull(hostOf(graph.settings.baseUrl), hostOf(graph.webBaseUrl())) else null) { UrlOpener.open(graph.appContext, it) }) } catch (_: Exception) { look.broken = true } } },
+                { context -> FrameLayout(context).apply { try { addView(pageOf(context, page, look, graph.http.elsewhere, if (allowed) (graph.people?.connected.orEmpty() + graph).flatMap { listOf(it.settings.baseUrl, it.webBaseUrl()) }.mapNotNull(::hostOf).toSet() else null) { UrlOpener.open(graph.appContext, it) }) } catch (_: Exception) { look.broken = true } } },
                 Modifier.fillMaxSize(),
                 onRelease = { it.removeAllViews(); look.web?.run { clearCache(true); WebStorage.getInstance().deleteAllData(); destroy() } },
             )

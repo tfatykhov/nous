@@ -137,7 +137,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             BackHandler(enabled = configured && !pairing && route is Route.Earlier) { navigate(if ((route as? Route.Earlier)?.session == null || listBeside) Route.Chat else Route.Earlier()) }
             AppShell(graph, route, alone = pairing || !configured, chat, navigate, rememberLive(graph), there) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
-                else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
+                else if (!configured) ConnectScreen(graph, onBack = graph.people?.let { p -> { p.cancelAdding() }.takeIf { p.adding === graph } }) { navigate(Route.Chat); openPairing() }
                 else screen(shown)
             }
             AwakeForSound(graph)

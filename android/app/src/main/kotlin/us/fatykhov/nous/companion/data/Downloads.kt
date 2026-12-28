@@ -1,6 +1,5 @@
 package us.fatykhov.nous.companion.data
 
-import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -49,7 +48,8 @@ enum class Saving { RUNNING, SAVED, NOT_LOADED, GONE, NOT_HERE, NO_ROOM, NOT_WRI
 class SaveNote(val file: Saveable?, val name: String, val what: Saving, val again: (() -> Unit)? = null)
 
 /** Saves copies where the person says, on [scope], so that it goes on when the row is scrolled away. What was saved stays when the pairing ends. */
-class Downloads(private val context: Context, private val copies: FileCopies, private val scope: CoroutineScope) {
+class Downloads(private val home: Home, private val copies: FileCopies, private val scope: CoroutineScope) {
+    private val context = home.context
     private val lost = mutableStateMapOf<String, Boolean>()
     private val running = HashMap<String, Job>()
     private val writing = HashMap<Uri, Job>()
@@ -59,7 +59,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     /** Android's page is wanted for it, or open. */
     var asked by mutableStateOf<Saveable?>(null); private set
     private var open = false
-    private val unfinished = Unfinished(context)
+    private val unfinished = Unfinished(home)
 
     /** What the app was ended with goes: half a file, or the empty one that Android's page had made. Not before the app is on the screen: an alert can start it too, and nobody would see the message. */
     private val tidied = scope.launch(start = CoroutineStart.LAZY) {
@@ -178,7 +178,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
             val slow = launch { delay(500); note = SaveNote(file, file.name, Saving.RUNNING, again) }
             val end = try {
                 copies.use(file.source) { copy ->
-                    val asked = withContext(Dispatchers.IO) { page { SharedFiles.uriOf(context, copy, file.name, it) } }
+                    val asked = withContext(Dispatchers.IO) { page { SharedFiles.uriOf(home, copy, file.name, it) } }
                     if (asked == null) Saving.NO_APP else { context.startActivity(asked.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); null }
                 }
             } catch (e: FileTrouble) { notCome(file, e) } catch (_: ActivityNotFoundException) { Saving.NO_APP } finally { slow.cancel() }
@@ -189,6 +189,9 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     /** [one] was on the screen long enough. */
     fun told(one: SaveNote) { if (note === one) note = null }
 
+    /** Another person comes to the screen: no list of apps opens over theirs. What is being saved is saved. */
+    fun leave() { opening?.cancel() }
+
     fun clear() {
         (running.values + writing.values).forEach { it.cancel() }; opening?.cancel()
         running.clear(); writing.clear(); lost.clear()
@@ -197,8 +200,9 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
 }
 
 /** The places that files are being saved to, kept over the end of the app. Asked on a background thread: it is written before the work goes on. */
-private class Unfinished(private val context: Context) {
-    private val file by lazy { context.getSharedPreferences("saves", Context.MODE_PRIVATE) }
+private class Unfinished(home: Home) {
+    private val context = home.context
+    private val file by lazy { home.preferences(Home.SAVES) }
     private val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     /** Each with the length of the whole file once writing had begun, else null. */
