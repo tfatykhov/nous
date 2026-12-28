@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -102,7 +103,7 @@ internal fun personButton(graph: AppGraph): (@Composable () -> Unit)? {
                 Modifier.clip(CircleShape).clickable(role = Role.Button) { open = true }.widthIn(min = Dimens.touch).heightIn(min = Dimens.touch).semantics { contentDescription = "$name. Change person" },
                 Alignment.Center,
             ) { PersonSign(name, if (inBar) t.barSoft else t.mine, if (inBar) t.bar else t.text) }
-            DropdownMenu(open, { open = false }, containerColor = t.surface, shape = RoundedCornerShape(Dimens.card)) {
+            DropdownMenu(open, { open = false }, containerColor = t.surface, shape = RoundedCornerShape(Dimens.card), border = if (t.light) null else BorderStroke(1.dp, t.border)) {
                 PersonRows(people, graph) { open = false }
                 Hairline(Modifier.padding(horizontal = 16.dp))
                 PlainRow("Add a person") { open = false; people.add() }
