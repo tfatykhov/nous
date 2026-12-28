@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from nous.box.protocol import relay_http_method
+from nous.integrations.command_keys import CommandKeys
 from nous.security.credential_cipher import KeyFile, SecretUnavailable
 from nous.security.secrets import scan_secrets
 from nous.storage.models import (
@@ -328,6 +329,7 @@ class ServiceCredentialStore:
         self._db = database
         self.agent_id = settings.agent_id
         self._keys = KeyFile(settings.mcp_client_key_file)
+        self.commands = CommandKeys(database, self.agent_id, self._keys)
 
     def _query(self, name: str):
         return select(SandboxService).where(SandboxService.agent_id == self.agent_id, SandboxService.name == name)

@@ -3546,6 +3546,23 @@ class McpServerSecret(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class CommandKey(Base):
+    """A write-only credential for the environment of an individual command."""
+
+    __tablename__ = "command_keys"
+    __table_args__ = {"schema": "nous_system"}
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    unattended: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    key_id: Mapped[str] = mapped_column(Text, nullable=False)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_used: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class SandboxService(Base):
     __tablename__ = "sandbox_services"
     __table_args__ = (UniqueConstraint("agent_id", "name"), {"schema": "nous_system"})

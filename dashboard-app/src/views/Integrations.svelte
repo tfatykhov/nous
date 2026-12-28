@@ -837,7 +837,22 @@
 
   {@render note(pageNote)}
 
-  {#if d.google && !picked}
+  {#snippet otherGoogle(current: GoogleService)}
+    {#if narrow && oauthAvailable && secretsAvailable && !adding && !checking}
+      {@const other = d.google?.find(g => g.name !== current.name)}
+      {#if other}
+        {@const saved = d.servers.find(s => s.name === other.name && s.url === other.url)}
+        {#if saved?.auth.kind !== 'oauth' || saved.auth.status === 'needs_sign_in'}
+          <a class="inline-flex min-h-11 items-center underline" href={saved ? serverHref(saved.name) : ADD_HREF}
+            onclick={(event) => { event.preventDefault(); void connectGoogle(other, saved); }}>
+            {other.name === 'gmail' ? 'Connect Gmail' : 'Connect Google Calendar'}
+          </a>
+        {/if}
+      {/if}
+    {/if}
+  {/snippet}
+
+  {#if d.google && (!narrow || !picked)}
     {#if !oauthAvailable || !secretsAvailable}
       <p class="hint">{!secretsAvailable ? NO_KEY_FILE_TEXT : OAUTH_UNAVAILABLE_TEXT}</p>
     {/if}
@@ -914,6 +929,7 @@
               {#if st.detail}<span class="reason">{st.detail}</span>{/if}
             </div>
             <p class="url">{s.url}</p>
+            {#if google}{@render otherGoogle(google)}{/if}
             {#if s.blocked_by_ceiling}
               <p class="limit">Blocked by the server's host settings: {s.skip_reason ?? 'it is outside the pin'}.</p>
             {/if}
@@ -1262,7 +1278,13 @@
                     disabled={checking || adding || !!nameProblem(newName) || !!urlProblem(newUrl.trim())}
                     onDone={(flowId, state, name, url) => formSignedIn(name, url, flowId, state)} />
                 {/key}
-                {#if signedIn}<p class="hint">Signed in for {signedIn.name}. Check the server next: it is checked with this sign-in.</p>{/if}
+                {#if signedIn}
+                  <p class="hint">Signed in for {signedIn.name}. Check the server next: it is checked with this sign-in.</p>
+                  {#if preset}
+                    <p class="hint">Finish adding this service before switching to keep this sign-in.</p>
+                    {@render otherGoogle(preset)}
+                  {/if}
+                {/if}
               </div>
             {/if}
             {#if replaces}
@@ -1312,6 +1334,7 @@
             </div>
           {/if}
           {@render note(formNote)}
+          {#if preset && formNote?.ok}{@render otherGoogle(preset)}{/if}
         </section>
       {/if}
     </div>

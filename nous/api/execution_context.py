@@ -130,8 +130,8 @@ class TurnModel:
     plan: Any = field(default=None, repr=False, compare=False)  # Private transport state for this turn only.
 
 
-def gmail_update(about) -> bool:
-    return about is not None and getattr(about, "source_key", "").startswith("gmail:")
+def mail_update(about) -> bool:
+    return getattr(about, "source_key", "").startswith(("gmail:", "mail:"))
 
 
 @dataclass
@@ -140,6 +140,7 @@ class MailTurn:
 
     allowed: frozenset[str] | None = None
     opened: bool = False
+    from_update: bool = False
     sources: dict[str, tuple[str, str, str]] = field(default_factory=dict, repr=False)
     notes: dict[str, str] = field(default_factory=dict)
     unknown: bool = False
@@ -155,7 +156,7 @@ class MailTurn:
 
     @property
     def calendar_only(self) -> bool:
-        return self.google == {"google-calendar"} and not self.sources
+        return self.google == {"google-calendar"} and not self.sources and not self.from_update
 
     @property
     def source_name(self) -> str:
@@ -283,9 +284,20 @@ class ExecutionContext:
             return self.chat_delivery.owner_turn
         return None
 
+    def read_update(self, about) -> None:
+        if mail_update(about):
+            self.mail.from_update = True
+            if about.source_key.startswith("gmail:"):
+                self.read_google("gmail", "Gmail update")
+            else:
+                self._read_mail("read_email")
+
     def read_google(self, service: str, name: str) -> None:
-        self.mail.opened = self.mail.unknown = True
         self.mail.google.add(service)
+        self._read_mail(name)
+
+    def _read_mail(self, name: str) -> None:
+        self.mail.opened = self.mail.unknown = True
         self.private_reads.add(name)
         if isinstance(self.outside, OutsideMark):
             self.outside.set()

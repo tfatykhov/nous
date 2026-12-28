@@ -23,6 +23,7 @@
   import Goals from './views/Goals.svelte';
   import Teams from './views/Teams.svelte';
   import Limits from './views/Limits.svelte';
+  import Keys from './views/Keys.svelte';
   import Integrations from './views/Integrations.svelte';
   import Settings from './views/Settings.svelte';
   import Models from './views/Models.svelte';
@@ -222,6 +223,8 @@
     <Limits />
   {:else if $currentRoute === 'integrations'}
     <Integrations />
+  {:else if $currentRoute === 'keys'}
+    <Keys />
   {:else if $currentRoute === 'settings' && $currentSub === 'models'}
     <Models />
   {:else if $currentRoute === 'settings'}

@@ -93,17 +93,29 @@ def command_user() -> Any:
     return user
 
 
-def command_start(env: dict[str, str]) -> dict[str, Any]:
+def command_start(env: dict[str, str], *, keyed_workspace: str | None = None) -> dict[str, Any]:
     """The arguments that start a command the agent runs, with ``env``, as the user NOUS_COMMAND_USER names: that
     user's ids and home, no other groups, and files its group may write (the workspace is shared by group). Empty:
     this process's own user. An unknown user, or a process that may not change its user, is an error at the start
     of the command, never a start as another user."""
     user = command_user()
     if user is None:
+        if keyed_workspace is not None:
+            raise PermissionError("Saved keys require a separate command user.")
         return {"env": env}
     if os.geteuid() != 0:
         raise PermissionError(f"NOUS_COMMAND_USER is {user.pw_name}, and only root may start a command as that user")
     env = {k: v for k, v in env.items() if k != "HF_HOME"}  # this process's own cache folder
+    if keyed_workspace is not None:
+        from nous.integrations.command_accounts import current_account
+
+        user = current_account()
+        workspace = os.path.realpath(keyed_workspace)
+        env.update(
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=workspace,
+            GIT_CONFIG_KEY_1="safe.directory", GIT_CONFIG_VALUE_1=os.path.join(workspace, "*"),
+        )
     return {
         "env": {**env, "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name},
         "user": user.pw_uid,

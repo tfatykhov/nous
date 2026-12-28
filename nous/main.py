@@ -1685,6 +1685,9 @@ async def create_components(settings: Settings) -> dict:
         return await request_output(descriptor, key, text, client_factory=public_service_client)
 
     service_store = ServiceCredentialStore(database, settings)
+    dispatcher.command_keys = service_store.commands
+    if settings.mcp_client_key_file:
+        await dispatcher.command_keys.listing()
     if box_tools is not None:
         box_tools.relay_store = service_store
         team_task.set_relay_credentials(service_store.list_relay_credentials)

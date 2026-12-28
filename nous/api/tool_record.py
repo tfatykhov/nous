@@ -35,6 +35,19 @@ def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, 
         return {}, ""
     if name == "read_email":
         return {}, mail_preview(result_text)
+    if name in {"bash", "run_python"} and isinstance(tool_input, Mapping) and "keys" in tool_input:
+        from nous.integrations.command_keys import NAME
+
+        keys = tool_input["keys"]
+        names = [k for k in keys if isinstance(k, str) and NAME.fullmatch(k)] if isinstance(keys, list) else []
+        from nous.cognitive.execution_ledger import redact_error_text
+
+        field = "command" if name == "bash" else "code"
+        command = tool_input.get(field)
+        kept_input = {"keys": names}
+        if isinstance(command, str):
+            kept_input[field] = redact_error_text(command)
+        return kept_input, result_text
     if name != "task_assign":
         return tool_input, result_text
     given = tool_input if isinstance(tool_input, Mapping) else {}

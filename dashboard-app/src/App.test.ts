@@ -92,9 +92,9 @@ describe('App shell regions', () => {
     const focusable = Array.from(
       drawer.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
     );
-    // The close button first, the last of the 24 links last.
+    // The close button first, the last of the 25 links last.
     expect(focusable[0].classList.contains('drawer-close')).toBe(true);
-    expect(focusable).toHaveLength(25);
+    expect(focusable).toHaveLength(26);
     expect(focusable.at(-1)?.tagName).toBe('A');
     focusable.at(-1)!.focus();
     await fireEvent.keyDown(drawer, { key: 'Tab' });

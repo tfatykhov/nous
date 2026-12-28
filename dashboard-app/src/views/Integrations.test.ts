@@ -2066,19 +2066,20 @@ describe('Integrations: the pane follows the address', () => {
   });
 });
 
+/** A matchMedia that matches the screen's one-column width, and the listeners the screen added to it. */
+function narrowScreen() {
+  const media = { matches: true, listeners: new Set<() => void>() };
+  const matchMedia = vi.fn((query: string) => ({
+    get matches() { return query === ONE_COLUMN && media.matches; },
+    media: query,
+    addEventListener: (_type: string, f: () => void) => { media.listeners.add(f); },
+    removeEventListener: (_type: string, f: () => void) => { media.listeners.delete(f); },
+  }));
+  vi.stubGlobal('matchMedia', matchMedia);
+  return { media, matchMedia };
+}
+
 describe('Integrations: a narrow screen', () => {
-  /** A matchMedia that matches the screen's one-column width, and the listeners the screen added to it. */
-  function narrowScreen() {
-    const media = { matches: true, listeners: new Set<() => void>() };
-    const matchMedia = vi.fn((query: string) => ({
-      get matches() { return query === ONE_COLUMN && media.matches; },
-      media: query,
-      addEventListener: (_type: string, f: () => void) => { media.listeners.add(f); },
-      removeEventListener: (_type: string, f: () => void) => { media.listeners.delete(f); },
-    }));
-    vi.stubGlobal('matchMedia', matchMedia);
-    return { media, matchMedia };
-  }
   const split = () => document.querySelector('.split') as HTMLElement;
 
   it('with no address only the list shows: no server, no form, nothing marked current', async () => {
@@ -3252,4 +3253,78 @@ it('offers an automatic Gmail check separately from background and keeps memory 
   expect(screen.getByLabelText('Tell me about')).toHaveProperty('value', 'important');
   await fireEvent.click(remember);
   await waitFor(() => expect(gmail.gmail_check.remember).toBe(true));
+});
+
+describe('Switching between Google services', () => {
+  const gmail = { name: 'gmail', url: 'https://mail.example.com/mcp', read: 'read', write: 'draft' };
+  const calendar = { name: 'google-calendar', url: 'https://calendar.example.com/mcp', read: 'read', write: 'edit' };
+  const connected = (g: typeof gmail) => ({
+    ...state.servers[0], name: g.name, url: g.url, auth: { ...NO_AUTH(), kind: 'oauth' },
+  });
+
+  function signedInFlow() {
+    handlers['POST /integrations/mcp/oauth/start'] = () => [200, {
+      flow_id: 'second', authorization_url: 'https://auth.example.com/authorize', authorization_host: 'auth.example.com',
+      token_host: 'auth.example.com', registration: 'dynamic', scope: 'read', expires_in: 600,
+    }];
+    handlers['POST /integrations/mcp/oauth/complete'] = () => [200, { status: 'complete', stored: false }];
+  }
+
+  async function completeFlow() {
+    await fireEvent.input(await screen.findByLabelText('Paste the address instead'), {
+      target: { value: 'https://example.com/return?code=synthetic' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Use this address' }));
+    await screen.findByText('Signed in.');
+  }
+
+  it('shows the other connection when the first sign-in finishes on a phone', async () => {
+    narrowScreen();
+    listAnswer = () => [200, { ...state, servers: [], google: [gmail, calendar], oauth_available: true }];
+    signedInFlow();
+    render(Integrations);
+    await fireEvent.click((await screen.findAllByRole('button', { name: 'Connect' }))[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    await completeFlow();
+    expect(screen.getByRole('link', { name: 'Connect Google Calendar' })).toBeTruthy();
+    expect(screen.getByText(/Finish adding this service/)).toBeTruthy();
+  });
+
+  it.each([true, false])('can connect Calendar from the open Gmail page, narrow %s', async (narrow) => {
+    if (narrow) narrowScreen();
+    state.servers = [connected(gmail)];
+    adding({ auth: { ...NO_AUTH(), kind: 'oauth' } });
+    listAnswer = () => [200, { ...state, google: [gmail, calendar], oauth_available: true }];
+    signedInFlow();
+    handlers['POST /integrations/mcp/probe'] = () => [200, PROBE()];
+    go(serverAddress('gmail'));
+    render(Integrations);
+    await screen.findByRole('region', { name: 'gmail' });
+    const next = narrow ? screen.getByRole('link', { name: 'Connect Google Calendar' })
+      : within(screen.getByRole('region', { name: 'Google connections' })).getByRole('button', { name: 'Connect' });
+    await fireEvent.click(next);
+    await screen.findByRole('heading', { name: 'Connect Google Calendar' });
+    if (!narrow) expect(screen.getByRole('region', { name: 'Google connections' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(calls.find(c => c.url.endsWith('/oauth/start'))?.body)
+      .toMatchObject({ name: calendar.name, url: calendar.url, scope: 'read' }));
+    await completeFlow();
+    await fireEvent.click(screen.getByRole('button', { name: 'Check server' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    await screen.findByRole('region', { name: calendar.name });
+    expect(state.servers.map(s => [s.name, s.auth.kind])).toEqual([['gmail', 'oauth'], [calendar.name, 'oauth']]);
+    expect(screen.queryByRole('link', { name: 'Connect Gmail' })).toBeNull();
+  });
+
+  it('links back to Gmail only while it still needs a connection', async () => {
+    narrowScreen();
+    const servers = [connected(calendar)];
+    listAnswer = () => [200, { ...state, servers, google: [gmail, calendar], oauth_available: true }];
+    go(serverAddress(calendar.name));
+    render(Integrations);
+    await screen.findByRole('link', { name: 'Connect Gmail' });
+    servers.push(connected(gmail));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Connect Gmail' })).toBeNull());
+  });
 });

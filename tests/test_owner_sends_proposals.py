@@ -340,7 +340,7 @@ def test_a_failed_check_names_the_kind_of_error_and_never_its_text():
 def test_an_unknown_argument_is_a_problem_and_a_reason_is_not(world):
     validate = world.dispatcher.validate_call
     [problem] = validate("bash", {"command": "ls", "cmd": "ls"}, proven=True)
-    assert problem.startswith("unknown argument 'cmd' (bash takes command, timeout")
+    assert problem.startswith("unknown argument 'cmd' (bash takes command, keys, timeout")
     assert "_" not in problem.split("takes")[1]  # no argument the dispatcher sets itself
     assert validate("bash", {"command": "ls", "reason": "why", "timeout": 5}, proven=True) == []
     assert validate("send_email", {**OTHER, "reason": "why"}, proven=True) == []

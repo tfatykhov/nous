@@ -161,3 +161,169 @@ async def test_the_application_runs_no_file_of_the_command_user(monkeypatch, tmp
     assert {path.name.split("-")[1] for path in found} == {str(user.pw_uid)}
     assert not any(SECRET in path.read_text() for path in found)
     assert (workspace / "new.txt").stat().st_uid == user.pw_uid
+
+
+@pytest.fixture
+def keyed(monkeypatch):
+    from nous.api.builtin_tools import register_builtin_tools
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.tools import ToolDispatcher, register_programmatic_tools
+    from nous.config import Settings
+    from nous.integrations.command_accounts import command_keys_isolated
+
+    monkeypatch.setenv("NOUS_COMMAND_USER", USER)
+    assert command_keys_isolated()
+    workspace = Path(tempfile.mkdtemp())
+    os.chown(workspace, 0, _user().pw_gid)
+    workspace.chmod(0o2770)
+    settings = Settings(_env_file=None, workspace_dir=str(workspace), programmatic_tools_enabled=True)
+    dispatcher = ToolDispatcher()
+    register_builtin_tools(dispatcher, settings)
+    register_programmatic_tools(dispatcher, AsyncMock(), AsyncMock(), settings)
+    dispatcher.command_keys = SimpleNamespace(take=AsyncMock(return_value={"SAMPLE_ACCESS": "invented-only"}))
+
+    async def run(tool, **args):
+        return await dispatcher.dispatch(
+            tool, {**args, "keys": ["SAMPLE_ACCESS"]}, context=ExecutionContext(kind="interactive", session_id="local")
+        )
+
+    return workspace, run
+
+
+def _gone(pid):
+    try:
+        return any(s.startswith("State:") and s.split()[1] == "Z"
+                   for s in Path(f"/proc/{pid}/status").read_text().splitlines())
+    except FileNotFoundError:
+        return True
+
+
+@pytest.mark.parametrize("tool", ["bash", "run_python"])
+async def test_keyed_commands_do_not_share_process_access(tool, keyed):
+    """Test permissions against our synthetic child only. Never inspect its contents."""
+    import asyncio
+    import pwd
+
+    from nous.integrations.command_accounts import command_account
+    from nous.utils import command_start
+
+    workspace, run = keyed
+    marker = workspace / "ready"
+    if tool == "bash":
+        job = run(tool, command='test -n "$SAMPLE_ACCESS" && echo $$ > ready && sleep 20')
+    else:
+        job = run(tool, code="""import os,time
+assert os.environ['SAMPLE_ACCESS']
+open('ready','w').write(str(os.getpid()))
+time.sleep(20)""")
+    task = asyncio.create_task(job)
+    try:
+        async with asyncio.timeout(10):
+            while not marker.exists() or not marker.stat().st_size:
+                if task.done():
+                    pytest.fail(f"Fixture stopped before launch: {task.result()}")
+                await asyncio.sleep(0.02)
+        pid = int(marker.read_text())
+        first = marker.stat().st_uid
+        assert first in range(1020, 1028)
+        runner = pwd.getpwnam("claude-runner")
+        with command_account():
+            for opts in (command_start({}), command_start({}, keyed_workspace=str(workspace)),
+                         dict(user=runner.pw_uid, group=runner.pw_gid, extra_groups=[], env={})):
+                assert opts["user"] != first
+                # mem and syscall check PTRACE_MODE_ATTACH. Test that permission without tracing the fixture.
+                probe = subprocess.run(
+                    [sys.executable, "-I", "-c", """
+import os, sys
+for resource in ("environ", "mem", "syscall"):
+    try:
+        fd = os.open(f"/proc/{sys.argv[1]}/{resource}", os.O_RDONLY)
+        try:
+            if resource == "syscall":
+                os.read(fd, 1)
+        finally:
+            os.close(fd)
+    except PermissionError:
+        continue
+    sys.exit(1)
+""", str(pid)],
+                    **opts,
+                )
+                assert probe.returncode == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert _gone(pid)
+
+
+async def test_python_detached_child_stops_before_the_account_is_free(keyed):
+    workspace, run = keyed
+    output, error = await run("run_python", code="""
+import getpass, os, subprocess
+assert getpass.getuser() == os.environ['USER']
+child = subprocess.Popen(
+    ['sleep', '30'], start_new_session=True, stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+with open('python-child', 'w') as f:
+    f.write(str(child.pid))
+""")
+    assert not error, output
+    assert _gone(int((workspace / "python-child").read_text()))
+
+
+async def test_keyed_accounts_busy_then_reusable_with_git_and_workspace(keyed):
+    from contextlib import ExitStack
+
+    from nous.integrations.command_accounts import command_account
+    from nous.utils import command_start
+
+    workspace, run = keyed
+    with ExitStack() as stack:
+        assert len({stack.enter_context(command_account()).pw_uid for _ in range(8)}) == 8
+        message, error = await run("bash", command="touch should-not-run")
+        assert error and "try again" in message.lower()
+        assert not (workspace / "should-not-run").exists()
+
+    ordinary = command_start({"PATH": "/usr/bin:/bin"})
+    assert "GIT_CONFIG_COUNT" not in ordinary["env"]
+    subprocess.run(["git", "init", "-q", "repo"], cwd=workspace, check=True, **ordinary)
+    subprocess.run(["mkdir", "-m", "700", "secrets"], cwd=workspace, check=True, **ordinary)
+    text, error = await run("bash", command="""
+set -e
+test "$(whoami)" = "$USER"
+test "$HOME" = "/home/$USER"
+test "$(stat -c %a "$HOME")" = 700
+test ! -x secrets
+git -C repo status --porcelain
+echo hi > repo/file
+""")
+    assert not error and "Exit code: 0" in text, text
+    subprocess.run(["sh", "-c", "echo more >> repo/file"], cwd=workspace, check=True, **ordinary)
+    assert (workspace / "repo/file").read_text().splitlines() == ["hi", "more"]
+
+
+@pytest.mark.parametrize("end", ["exit 0", "exit 1", "sleep 20", "cancel"])
+async def test_detached_children_stop_before_reuse(keyed, end):
+    import asyncio
+
+    workspace, run = keyed
+    command = """setsid sh -c 'echo $$ > leftover; exec sleep 30' </dev/null >/dev/null 2>&1 &
+while [ ! -s leftover ]; do sleep 0.01; done
+"""
+    job = asyncio.create_task(run("bash", command=command + ("sleep 20" if end == "cancel" else end), timeout=2))
+    marker = workspace / "leftover"
+    if end == "cancel":
+        async with asyncio.timeout(3):
+            while not marker.exists() or not marker.stat().st_size:
+                await asyncio.sleep(0.02)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+    else:
+        output, _ = await job
+        if end == "sleep 20":
+            assert "timed out" in output and "nohup" not in output
+    assert _gone(int(marker.read_text()))
+    _, error = await run("bash", command="touch next")
+    assert not error and marker.stat().st_uid == (workspace / "next").stat().st_uid

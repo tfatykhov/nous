@@ -55,7 +55,6 @@ from nous.api.execution_context import (
     MailTurn,
     OutsideMark,
     TurnModel,
-    gmail_update,
     is_background_session,
     resolve_context,
 )
@@ -1021,6 +1020,10 @@ class AgentRunner:
             ]
         if tool_filter is not None:
             tools = [t for t in tools if t["name"] in tool_filter]
+        from nous.integrations.command_keys import CommandKeys
+
+        if isinstance(keys := getattr(self._dispatcher, "command_keys", None), CommandKeys):
+            tools = keys.describe(tools, ctx)
         if refuse_active and tools:
             # F078 (R6): a `refuse`-tier censor matched. The LLM still runs, but its
             # state-modifying tools are stripped so it can only decline gracefully
@@ -2614,8 +2617,7 @@ class AgentRunner:
             model_override = override(self._settings, purpose_for_context(_ctx.kind, self._is_fork), None)
         if _ctx.kind == "interactive":
             _ctx = dataclasses.replace(_ctx, outside=OutsideMark(bool(_ctx.outside)), mail=MailTurn())
-            if gmail_update(about):
-                _ctx.read_google("gmail", "Gmail update")
+            _ctx.read_update(about)
         is_background = _ctx.is_background
 
         # Refresh session activity synchronously BEFORE any long-running
@@ -3874,8 +3876,7 @@ class AgentRunner:
             outside=OutsideMark(),
             suggested_step=suggested_step,
         )
-        if gmail_update(about):
-            _ctx.read_google("gmail", "Gmail update")
+        _ctx.read_update(about)
         self._pin_effort(_ctx, _ctx.turn_model)
         asked = pressed_step(user_message) if suggested_step else user_message  # for the model
         gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
@@ -7125,7 +7126,7 @@ Rules:
         turn row's), so an error reply never replaces an earlier offer. Never raises: the referent must not change
         a turn."""
         channel = self._referent_channel(ctx)
-        if channel is None or error is not None or ctx.mail.google:
+        if channel is None or error is not None or ctx.mail.google or ctx.mail.from_update:
             return
         try:
             # Strip, then redact, the WHOLE reply before the store cuts it: a secret straddling the cut would
@@ -7786,7 +7787,7 @@ Rules:
                 tool.arguments, tool.result = recorded(tool.tool_name, tool.arguments, tool.result)
             elif ctx.mail.private_call(tool.tool_name):
                 tool.arguments, tool.result, tool.error = {}, None, None
-        if ctx.mail.google or ctx.kind != "interactive" or not answer or result.error:
+        if ctx.mail.google or ctx.mail.from_update or ctx.kind != "interactive" or not answer or result.error:
             return  # the mailbox check owns its own atomic checkpoint
         content, tags = chat_summary(ctx.mail.sources, answer)
         try:

@@ -7,7 +7,7 @@ export const ROUTES = [
   'work','model-calls','dag','subtasks','heartbeat',
   'decisions','rubric',
   'autonomy','goals','teams','intentions','harness','limits',
-  'observability','identity','integrations','settings','about',
+  'observability','identity','integrations','keys','settings','about',
 ] as const;
 export type RouteName = typeof ROUTES[number];
 

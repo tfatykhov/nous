@@ -105,6 +105,10 @@ RUN groupadd --gid 1000 claude-runner \
     && useradd --uid 1000 --gid claude-runner --create-home --shell /bin/bash claude-runner \
     && useradd --uid 1010 --gid claude-runner --create-home --shell /bin/bash nous-shell \
     && chmod 0700 /home/claude-runner /home/nous-shell \
+    && for i in 0 1 2 3 4 5 6 7; do \
+        useradd --uid "$((1020 + i))" --gid claude-runner --create-home --shell /usr/sbin/nologin "nous-key-$i" \
+        && chmod 0700 "/home/nous-key-$i" || exit 1; \
+    done \
     && chown root:claude-runner /tmp/nous-workspace \
     && chmod 3775 /tmp/nous-workspace \
     && install -d -m 0755 -o root -g root /tmp/nous-workspace/attachments /tmp/nous-workspace/goals \

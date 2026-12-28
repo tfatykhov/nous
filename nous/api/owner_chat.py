@@ -51,7 +51,7 @@ from nous.api.chat_screens import Screens
 from nous.api.chat_spoken import pieces, ready
 from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
 from nous.api.chat_voice import Voice
-from nous.api.execution_context import ChatDelivery, gmail_update
+from nous.api.execution_context import ChatDelivery, mail_update
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.next_steps import STEP_MAX_CHARS
@@ -407,7 +407,7 @@ class OwnerChat:
                         about=about,
                         suggested=step_of is not None,
                     )
-                    turn.steps.mail = gmail_update(about)
+                    turn.steps.mail = mail_update(about)
                     await s.commit()
             except (Busy, BadId, CardError, chat_files.UploadError):
                 raise

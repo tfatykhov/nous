@@ -567,11 +567,12 @@ async def test_without_telegram_reports_reminders_and_questions_have_one_alert_e
     w.http.post.assert_not_called()
 
 
-async def test_gmail_update_marks_text_only_chat_steps_for_replay(feed):
+@pytest.mark.parametrize("source", ["gmail", "mail"])
+async def test_mail_update_marks_text_only_chat_steps_for_replay(feed, source):
     from nous.storage.models import ChatMessage
 
     w = feed
-    await w.updates.record("gmail:fixture", "Gmail", "New mail", "Untrusted summary")
+    await w.updates.record(f"{source}:fixture", source, "New mail", "Untrusted summary")
     (row,) = await rows(w)
     await api(w, "/conversation/messages", {"text": "Why?", "update": row.id}, 202)
     await w.settled()
