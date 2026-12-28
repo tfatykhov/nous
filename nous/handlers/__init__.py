@@ -259,6 +259,7 @@ async def call_with_tool_choice(
     usage_out: dict[str, int] | None = None,
     max_requests: int | None = None,
     goal_root: uuid.UUID | None = None,
+    private_mail: bool = False,
 ) -> dict[str, Any]:
     """Send a request that forces its one tool, or asks for it where the model rejects forcing; return the call's input.
 
@@ -279,7 +280,7 @@ async def call_with_tool_choice(
     strict tool is asked once more, for the same input as JSON (``_asking_for_json``), where
     ``max_requests`` leaves room: no call sends more than two requests.
     """
-    forced = CallContext(purpose=purpose, group_id=uuid.uuid4(), goal_root=goal_root)
+    forced = CallContext(purpose=purpose, group_id=uuid.uuid4(), goal_root=goal_root, private_mail=private_mail)
     router = routed(client)
     if router and router.routes(purpose):
         counts = usage_out if usage_out is not None else {}
@@ -351,6 +352,7 @@ async def call_background_llm_structured(
     failure_out: list[str] | None = None,
     log_failure: bool = True,
     goal_root: uuid.UUID | None = None,
+    private_mail: bool = False,
 ) -> dict[str, Any] | None:
     """Call LLM using tool_use trick for structured JSON output.
 
@@ -414,6 +416,8 @@ async def call_background_llm_structured(
     if max_requests is not None:
         passed_on["max_requests"] = max_requests
     try:
+        if private_mail:
+            passed_on["private_mail"] = True
         if goal_root is not None:
             passed_on["goal_root"] = goal_root
         return await call_with_tool_choice(client, payload, purpose=purpose, **passed_on)

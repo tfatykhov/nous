@@ -2535,6 +2535,10 @@ async def create_components(settings: Settings) -> dict:
             autonomy.on_apply("mcp_client_schema_max_chars", mcp_client.cap_changed)
         try:
             await mcp_client.start()
+            from nous.mcp_client.gmail_check import GmailCheck
+
+            mcp_client.gmail = GmailCheck(settings, heart, mcp_client, owner_updates, api_client, heartbeat_runner)
+            mcp_client.gmail.start()
         except Exception as exc:
             logger.warning(
                 "F112: MCP client start failed (%s); %d MCP tool(s) registered before it",

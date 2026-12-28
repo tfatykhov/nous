@@ -48,6 +48,29 @@ class Envelope:
         return self.validity.zfill(10) + self.uid
 
 
+def mail_facts(account, m, entries):
+    if not isinstance(entries, list):
+        raise MailError("Expected a list of mail memories.")
+    facts = []
+    for number, entry in enumerate(entries[:MAX_MEMORIES], 1):
+        if not isinstance(entry, str) or not entry.strip():
+            raise MailError("Expected a nonempty memory.")
+        text = shorten(screened(entry, subject=m.subject), 600)
+        facts.append(
+            FactInput(
+                content=f"An email from {m.sender} of {m.date} says {text}",
+                category="concept",
+                source=OUTSIDE_REPORT_SOURCE,
+                tags=[
+                    "email",
+                    f"message-id:{m.message_id}",
+                    mail_source(account, "inbox", m.id, number),
+                ],
+            )
+        )
+    return facts
+
+
 def unseen(settings, waiting):
     allowed = addresses(settings)
     with mailbox(settings) as (mail, validity):
@@ -243,25 +266,7 @@ class MailReview:
             if entries == []:
                 entries = [summary]
             try:
-                if not isinstance(entries, list):
-                    raise MailError("Expected a list of mail memories.")
-                facts = []
-                for number, entry in enumerate(entries[:MAX_MEMORIES], 1):
-                    if not isinstance(entry, str) or not entry.strip():
-                        raise MailError("Expected a nonempty memory.")
-                    text = shorten(screened(entry, subject=m.subject), 600)
-                    facts.append(
-                        FactInput(
-                            content=f"An email from {m.sender} of {m.date} says {text}",
-                            category="concept",
-                            source=OUTSIDE_REPORT_SOURCE,
-                            tags=[
-                                "email",
-                                f"message-id:{m.message_id}",
-                                mail_source(self.account, "inbox", m.id, number),
-                            ],
-                        )
-                    )
+                facts = mail_facts(self.account, m, entries)
                 await self._save(row, facts)
                 count = len(facts)
             except Exception as exc:

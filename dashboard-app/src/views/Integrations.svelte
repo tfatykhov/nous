@@ -18,7 +18,7 @@
     isNoKey, keyLine, listGate, listServers, nameProblem, prettySchema, probeServer, problemText, refreshLines, refreshServer,
     removeServer, secondsWords, serverStatus, shortName, signOut, toolChange, toolCountText, toolStatus, updateServer, urlProblem,
     capText, CAP_HINT,
-    type GoogleService, type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
+    type GmailCheck, type GoogleService, type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
     type Tone,
   } from '../lib/integrations';
 
@@ -310,6 +310,18 @@
       return { text: allow ? 'Allowed.' : 'Not allowed now.', ok: true, expect: allow ? 'allow' : 'deny' };
     });
   };
+
+  function setMailCheck(s: McpServer, option: Partial<GmailCheck>) {
+    const current = s.gmail_check;
+    if (!current) return;
+    const { enabled, minutes, every, remember, zone } = current;
+    const prefs = { enabled, minutes, every, remember, zone, ...option };
+    if (option.enabled) prefs.zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return act(s.name, 'mail', s.name, async () => {
+      await updateServer(s.name, { gmail_check: prefs });
+      return { text: prefs.enabled ? 'Gmail check updated.' : 'Automatic checking is off.', ok: true };
+    });
+  }
 
   const refreshTools = (s: McpServer) => {
     refreshed.delete(s.name);
@@ -905,6 +917,46 @@
               <p class="limit">Blocked by the server's host settings: {s.skip_reason ?? 'it is outside the pin'}.</p>
             {/if}
 
+            {#if s.gmail_check && s.auth.kind === 'oauth'}
+              {@const prefs = s.gmail_check}
+              <fieldset class="mt-4 grid gap-2 min-w-0" disabled={!!inFlight || s.auth.status === 'needs_sign_in'}>
+                <legend class="font-medium">Inbox</legend>
+                <label class="check">
+                  <input type="checkbox" checked={prefs.enabled} onchange={(e) => {
+                    e.currentTarget.checked = prefs.enabled;
+                    void setMailCheck(s, { enabled: !prefs.enabled });
+                  }} /> Check my mail automatically
+                </label>
+                {#if prefs.enabled}
+                  <label class="grid gap-1">How often
+                    <select class="min-h-11 rounded-md border border-[var(--field-border)] bg-[var(--surface)] px-2"
+                      value={prefs.minutes} onchange={(e) => void setMailCheck(s, { minutes: Number(e.currentTarget.value) })}>
+                      <option value={15}>Every 15 minutes</option>
+                      <option value={60}>Every hour</option>
+                      <option value={720}>Twice a day</option>
+                    </select>
+                  </label>
+                  <label class="grid gap-1">Tell me about
+                    <select class="min-h-11 rounded-md border border-[var(--field-border)] bg-[var(--surface)] px-2"
+                      value={prefs.every ? 'all' : 'important'} onchange={(e) => void setMailCheck(s, { every: e.currentTarget.value === 'all' })}>
+                      <option value="important">Important mail only</option>
+                      <option value="all">Every new mail</option>
+                    </select>
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" checked={prefs.remember} onchange={(e) => {
+                      e.currentTarget.checked = prefs.remember;
+                      void setMailCheck(s, { remember: !prefs.remember });
+                    }} /> Remember important things from my mail
+                  </label>
+                  <p class="hint">Updates arrive between 7 AM and 10 PM in {prefs.zone}. Each check reviews up to 20 new inbox messages.</p>
+                {:else}
+                  <p class="hint">Allow search_threads, get_thread and get_message below. Only new inbox mail will be checked.</p>
+                {/if}
+                <p class="hint">{prefs.last ? 'Last check ' + new Date(prefs.last).toLocaleString() : 'No checks yet'}{prefs.count != null ? ' · ' + prefs.count + ' new' : ''}</p>
+              </fieldset>
+              {#if prefs.error}<p class="note note-err" role="alert">{prefs.error}</p>{/if}
+            {/if}
             {#if !google}
             <div class="background">
               <label class="check">

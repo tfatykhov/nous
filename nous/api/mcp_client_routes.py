@@ -606,10 +606,15 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         connected = {server["name"]: server["connected"] for server in manager.status()["servers"]}
         refused = manager.credentials_refused()
         secrets = await registry.list_secrets()
-        return [
+        result = [
             server_view(verdict, connected, secrets.get(verdict.config.name), refused.get(verdict.config.name))
             for verdict in manager.plan(await registry.list_all(), secrets)
         ]
+        for row in result:
+            if (row["name"] == "gmail" and row["url"] == google.SERVICES["gmail"]
+                    and row["auth"]["kind"] == "oauth" and manager.gmail):
+                row["gmail_check"] = await manager.gmail.status(secrets["gmail"].id)
+        return result
 
     async def view(name: str) -> dict[str, Any] | None:
         return next((server for server in await views() if server["name"] == name), None)
@@ -781,8 +786,20 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         body = await _body(request)
         _only(body, {
             "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "tools", "headers",
-            "file_operations", "expected_file_operations_revision",
+            "file_operations", "expected_file_operations_revision", "gmail_check",
         })
+        if "gmail_check" in body:
+            if name != "gmail" or len(body) != 1 or not manager.gmail:
+                raise _Refused(400, "Change the automatic check separately on Gmail.")
+            async with changes:
+                secret = await secret_of(name)
+                if secret is None or secret.kind != "oauth":
+                    raise _Refused(409, "Connect Gmail first.")
+                try:
+                    await manager.gmail.save_options(secret.id, body["gmail_check"])
+                except ValueError as exc:
+                    raise _Refused(400, str(exc)) from None
+                return JSONResponse({"server": await view(name)})
         if not body:
             raise _Refused(400, "nothing to change")
         enabled, background, images = _flag(body, "enabled"), _flag(body, "background"), _flag(body, "images")

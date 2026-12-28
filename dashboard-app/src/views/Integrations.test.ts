@@ -3201,3 +3201,27 @@ describe('Personal Google services', () => {
       .toMatchObject({ name, scope: 'write' }));
   });
 });
+
+it('offers an automatic Gmail check separately from background and keeps memory off by default', async () => {
+  const service = { name: 'gmail', url: 'https://provider.example.com/mcp', read: 'read', write: 'draft' };
+  const gmail = {
+    ...state.servers[0], name: service.name, url: service.url, auth: { ...NO_AUTH(), kind: 'oauth' },
+    gmail_check: { enabled: false, remember: false, minutes: 60, every: false, zone: 'UTC' },
+  };
+  listAnswer = () => [200, { ...state, servers: [gmail], google: [service], oauth_available: true }];
+  handlers['PATCH /integrations/mcp/servers/gmail'] = (body) => {
+    Object.assign(gmail, body);
+    return [200, { server: gmail }];
+  };
+  render(Integrations);
+  const check = await screen.findByLabelText('Check my mail automatically');
+  expect(check).toHaveProperty('checked', false);
+  expect(screen.queryByText('Allow in background work')).toBeNull();
+  await fireEvent.click(check);
+  const remember = await screen.findByLabelText('Remember important things from my mail');
+  expect(remember).toHaveProperty('checked', false);
+  expect(screen.getByLabelText('How often')).toHaveProperty('value', '60');
+  expect(screen.getByLabelText('Tell me about')).toHaveProperty('value', 'important');
+  await fireEvent.click(remember);
+  await waitFor(() => expect(gmail.gmail_check.remember).toBe(true));
+});

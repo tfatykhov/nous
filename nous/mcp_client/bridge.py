@@ -470,6 +470,16 @@ def _withhold_leaves(value: Any, needles: Sequence[str]) -> Any:
     return value
 
 
+def inbox_result(raw: Any, withheld: Sequence[str]) -> dict:
+    """Scrub a machine-readable result before the mail check selects fields. Never parse a chat preview."""
+    data = getattr(raw, "structuredContent", None)
+    if data is None:
+        data = json.loads("\n".join(item.text for item in raw.content if item.type == "text"))
+    if not isinstance(data, dict):
+        raise ValueError
+    return _withhold_leaves(data, withheld)
+
+
 def flatten_result(
     raw: Any,
     max_chars: int,
