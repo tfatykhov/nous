@@ -749,7 +749,14 @@ class NousTelegramBot:
         attachments_enabled: bool = False,
         owner_chat_id: int | None = None,
         owner_route_secret: str | None = None,
+        member_chat_secret: str | None = None,
     ):
+        self.member_chat_secret = member_chat_secret
+        if member_chat_secret is not None:
+            if owner_route_secret or len(member_chat_secret.strip()) < 32:
+                raise ValueError("Member chat needs its own secret and no owner secret")
+            if not owner_chat_id or owner_chat_id < 0 or allowed_users != {owner_chat_id}:
+                raise ValueError("Member chat needs exactly one allowed private sender matching the delivery chat")
         self.bot_token = bot_token
         # F111: sent as X-Nous-Owner-Secret to the owner's routes and on chat; the API holds just its SHA-256.
         self.owner_route_secret = owner_route_secret or None
@@ -813,6 +820,20 @@ class NousTelegramBot:
 
     async def _handle_update(self, update: dict[str, Any]) -> None:
         """Handle a single Telegram update."""
+        if self.member_chat_secret:
+            message = update.get("message") or {}
+            chat = message.get("chat", {})
+            sender = message.get("from", {})
+            if (update.get("callback_query") or chat.get("type") != "private" or sender.get("is_bot")
+                    or sender.get("id") != self.owner_chat_id or chat.get("id") != self.owner_chat_id):
+                return
+            text = (message.get("text") or "").strip()
+            if not text:
+                await self._send(chat["id"], "I can only read text here for now. Please send a text message.")
+                return
+            if text.startswith("/") and text not in ("/start", "/new"):
+                return
+
         callback_query = update.get("callback_query")
         if callback_query:
             await self._handle_callback(callback_query)  # F099 2d: a tap on a proposal's button
@@ -1017,7 +1038,7 @@ class NousTelegramBot:
         """An owner action is accepted only from the owner chat (``telegram_chat_id``) and, when
         ``NOUS_ALLOWED_USERS`` is set, only from an allowed user. Without an allowlist the user must BE the owner
         chat (a private chat's id is the user's id); a group chat therefore needs an allowlist. Fails closed."""
-        if self.owner_chat_id is None or chat_id != self.owner_chat_id or user_id is None:
+        if self.member_chat_secret or self.owner_chat_id is None or chat_id != self.owner_chat_id or user_id is None:
             return False
         if self.allowed_users:
             return user_id in self.allowed_users
@@ -1029,6 +1050,8 @@ class NousTelegramBot:
 
     def _chat_headers(self) -> dict[str, dict[str, str]]:
         """The keyword arguments that send the owner's secret on a chat call; none when the bot has no secret."""
+        if self.member_chat_secret:
+            return {"headers": {"X-Nous-Member-Chat": self.member_chat_secret}}
         headers = self._owner_headers()
         return {"headers": headers} if headers else {}
 
@@ -1655,8 +1678,11 @@ async def main() -> None:
         attachments_enabled=_settings.attachments_enabled,
         owner_chat_id=parse_chat_id(_settings.telegram_chat_id),
         owner_route_secret=os.environ.get("NOUS_OWNER_ROUTE_SECRET"),
+        member_chat_secret=os.environ.get("NOUS_MEMBER_CHAT_SECRET", "") if _settings.member_mode else None,
     )
-    if not bot.owner_route_secret:
+    if _settings.member_mode:
+        logger.info("Private member chat enabled")
+    elif not bot.owner_route_secret:
         logger.warning(
             "F111: NOUS_OWNER_ROUTE_SECRET is not set, so the API will refuse /approve, /reject, /answer, "
             "/cancel_intention, /drop, /done and the Approve and Reject buttons"

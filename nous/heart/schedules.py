@@ -15,7 +15,7 @@ from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
 from nous.heart.job_runs import FIX_KEY
 from nous.storage.database import Database
-from nous.storage.models import Schedule
+from nous.storage.models import Agent, Schedule
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +33,32 @@ _HEX_PREFIX_RE = re.compile(r"[0-9a-f]{1,32}")
 class ScheduleManager:
     """Manages scheduled tasks in heart.schedules."""
 
-    def __init__(self, database: Database, agent_id: str) -> None:
+    def __init__(self, database: Database, agent_id: str, *, member_mode: bool = False) -> None:
+        self._member_mode = member_mode
         self._db = database
         self._agent_id = agent_id
+
+    async def _check_member_schedule(self, session, schedule_id, interval, cron_expr) -> None:
+        if interval is not None and interval < 3600:
+            raise ValueError("Leave at least one hour between runs of a schedule")
+        if cron_expr:
+            cron = croniter(cron_expr, datetime.now(UTC))
+            previous = cron.get_next(datetime)
+            for _ in range(49):
+                following = cron.get_next(datetime)
+                if following - previous < timedelta(hours=1):
+                    raise ValueError("Leave at least one hour between runs of a schedule")
+                previous = following
+
+        # The seed gives this instance one durable row, even with zero schedules.
+        (await session.execute(select(Agent.id).where(Agent.id == self._agent_id).with_for_update())).scalar_one()
+        count = select(func.count()).select_from(Schedule).where(
+            Schedule.agent_id == self._agent_id, Schedule.active.is_(True)
+        )
+        if schedule_id is not None:
+            count = count.where(Schedule.id != schedule_id)
+        if await session.scalar(count) >= 10:
+            raise ValueError("At most 10 active schedules. Cancel one before adding another.")
 
     async def create(
         self,
@@ -85,6 +108,11 @@ class ScheduleManager:
             raise ValueError("Recurring schedule needs interval_seconds or cron_expr")
 
         async with self._db.session() as session:
+            if self._member_mode:
+                await self._check_member_schedule(session, None, interval_seconds, cron_expr)
+                notify = True
+                catch_up_policy = "skip_missed"
+                model = None
             # F099 I1: a schedule's intention is its container (section 4.1 Schedules).
             prepared = (
                 await intentions.prepare_intention(session, self._agent_id, intention)
@@ -203,6 +231,8 @@ class ScheduleManager:
             ).scalar_one_or_none()
             if schedule is None:
                 raise ValueError(f"Schedule {schedule_id} not found")
+            if self._member_mode and schedule.active and task is not None:
+                await self._check_member_schedule(session, schedule.id, schedule.interval_seconds, schedule.cron_expr)
             schedule.metadata_ = {**(schedule.metadata_ or {}), key: value}
             if task is not None:
                 schedule.task = task
@@ -235,6 +265,9 @@ class ScheduleManager:
             elif schedule.cron_expr:
                 cron = croniter(schedule.cron_expr, after)
                 schedule.next_fire_at = cron.get_next(datetime)
+                # A late poll must not squeeze two hourly fires together or skip a whole slot.
+                if self._member_mode and schedule.last_fired_at:
+                    schedule.next_fire_at = max(schedule.next_fire_at, schedule.last_fired_at + timedelta(hours=1))
             elif schedule.interval_seconds:
                 schedule.next_fire_at = after + timedelta(
                     seconds=schedule.interval_seconds
@@ -329,6 +362,11 @@ class ScheduleManager:
                     if state in _CLOSED_INTENTION_STATES:
                         values["active"] = False
                         note = f"; restored inactive because its container intention is {state}"
+                if self._member_mode and values.get("active"):
+                    await self._check_member_schedule(
+                        session, schedule_id, values.get("interval_seconds"), values.get("cron_expr")
+                    )
+                    values.update(notify=True, catch_up_policy="skip_missed", model=None)
                 if current is None:
                     await session.execute(insert(table).values(**values))
                 else:

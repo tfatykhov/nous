@@ -501,7 +501,9 @@ class ToolDispatcher:
         tool_schema_cache_enabled: bool = True,
         stable_tool_set_enabled: bool = True,
         arg_salvage_enabled: bool = True,
+        allowlist: frozenset[str] = frozenset(),
     ) -> None:
+        self._allowlist = frozenset(allowlist)
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.server_authorize = None
@@ -530,11 +532,30 @@ class ToolDispatcher:
         # that answers with its message. Never offered, never registered (see nous/tool_names.py).
         self._aliases: dict[str, ToolAlias] = {}
 
+    def permits(self, name: str) -> bool:
+        return not self._allowlist or name in self._allowlist
+
+    def validate_allowlist(self) -> None:
+        missing = self._allowlist.difference(self._handlers, self._aliases)
+        unknown = sorted(name for name in missing if not name.startswith("mcp__"))
+        if unknown:
+            raise ValueError("Unknown or disabled tools in NOUS_TOOL_ALLOWLIST: " + ", ".join(unknown))
+        for name in sorted(missing):
+            logger.warning("Allowed MCP tool currently unavailable: %s", name)
+
+    def filter_extras(
+        self, extras: dict[str, tuple[dict, Any]] | None
+    ) -> dict[str, tuple[dict, Any]] | None:
+        # The subtask's terminal result is the only extra executor under a restricted registry.
+        if not self._allowlist or not extras:
+            return extras
+        return {k: v for k, v in extras.items() if k == worker_options.FINAL_REPORT and v[0]["name"] == k}
+
     def is_registered(self, name: str, *, owner_chat: bool = False) -> bool:
         """A tokenless send_file exists only for admitted owner replies."""
         if name == "send_file" and self.chat_file_only and not owner_chat:
             return False
-        return name in self._handlers
+        return self.permits(name) and name in self._handlers
 
     def register_alias(
         self, old_name: str, target: str, translate: Callable[[dict[str, Any]], dict[str, Any]], note: str
@@ -542,12 +563,16 @@ class ToolDispatcher:
         """Accept ``old_name`` as a call to ``target``: ``translate`` maps its arguments, and ``note`` becomes
         the first line of the result. The alias is not a tool: it is never offered and ``is_registered`` stays
         False for it."""
+        if not self.permits(old_name) or not self.permits(target):
+            return
         if old_name in self._handlers or target not in self._handlers:
             raise ValueError(f"alias {old_name!r} -> {target!r}: the old name is a tool or the target is not")
         self._aliases[old_name] = ToolAlias(target, note, translate)
 
     def retire(self, old_name: str, message: str) -> None:
         """Answer a call to ``old_name`` with ``message`` as an error; nothing runs."""
+        if not self.permits(old_name):
+            return
         if old_name in self._handlers:
             raise ValueError(f"cannot retire {old_name!r}: it is a registered tool")
         self._aliases[old_name] = ToolAlias(None, message)
@@ -572,6 +597,8 @@ class ToolDispatcher:
         ``_origin_args``), for its intention row. ``dry_check`` returns why a proposed call with these arguments
         could not run, or None (``validate_call`` with ``proven``).
         """
+        if not self.permits(name):
+            return
         self._handlers[name] = handler
         self._schemas[name] = schema
         if dry_check is not None:
@@ -5951,6 +5978,8 @@ def create_programmatic_tools(
         # The parent allowlist is authoritative even if a source crafts its own pipe message.
         if not _structured and _allow_writes:
             functions["publish_app"] = _publish_app
+        if settings.tool_allowlist:
+            functions = {name: fn for name, fn in functions.items() if name in settings.tool_allowlist}
 
         room = asyncio.Semaphore(_MAX_SCRIPT_CALLS)
 

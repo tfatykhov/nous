@@ -7,6 +7,7 @@ env vars (DB_PASSWORD, DB_PORT, etc.) that docker-compose uses, so a single
 
 import json
 import logging
+import os
 import re
 import stat
 import tempfile
@@ -155,6 +156,22 @@ class Settings(BaseSettings):
     reader_db_user: str = "nous_reader"
     reader_db_password: str = ""
     agent_id: str = "nous-default"
+    member_mode: bool = False
+    member_chat_secret_sha256: str = ""
+    tool_allowlist: Annotated[frozenset[str], NoDecode] = frozenset()
+
+    @field_validator("tool_allowlist", mode="before")
+    @classmethod
+    def _tool_names(cls, value):
+        if isinstance(value, str):
+            if not value.strip():
+                return frozenset()
+            names = [name.strip() for name in value.split(",")]
+            if not all(names):
+                raise ValueError("Empty name in NOUS_TOOL_ALLOWLIST")
+            return names
+        return value
+
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     # Audit D2/S7 (2026-06-09): bounded in-process LRU on EmbeddingProvider
@@ -5335,6 +5352,33 @@ class Settings(BaseSettings):
             "gets 409 beyond the cap."
         ),
     )
+
+    @model_validator(mode="after")
+    def _member_settings(self) -> "Settings":
+        if not self.member_mode:
+            return self
+        if not self.tool_allowlist:
+            raise ValueError("NOUS_MEMBER_MODE needs a nonempty NOUS_TOOL_ALLOWLIST")
+        if self.owner_route_secret_sha256 or self.mcp_client_ui_secret_sha256 or os.getenv("NOUS_OWNER_ROUTE_SECRET"):
+            raise ValueError("Member mode cannot use an owner or proxy secret")
+        # Deployment policy. Keep scheduled workers and memory formation.
+        self.owner_entry_mode = "off"  # Member chat has its own proof. No owner entry notices.
+        self.settings_overrides_ignored = True
+        self.episode_summary_enabled = self.fact_extraction_enabled = True
+        self.mcp_enabled = self.programmatic_tools_enabled = self.heartbeat_enabled = False
+        self.goals_enabled = self.dag_enabled = self.continuation_enabled = self.intentions_enabled = False
+        self.result_inbox_enabled = self.result_memory_enabled = False
+        self.schedule_guards_enabled = self.schedule_continuation_enabled = False
+        self.job_lessons_enabled = self.job_fixes_enabled = self.autonomy_settings_enabled = False
+        self.a2ui_enabled = self.companion_chat_enabled = self.attachments_enabled = False
+        self.browser_task_enabled = self.email_tool_enabled = self.critic_enabled = False
+        self.outside_judge_mode = "off"
+        self.outside_judge_second = ""
+        self.outside_judge_settings_enabled = self.outside_judge_reports_enabled = False
+        self.profile_card_enabled = self.profile_card_writer_enabled = self.entity_profile_writer_enabled = False
+        self.entity_profile_use = "off"
+        self.procedure_learning_enabled = self.tool_notes_enabled = False
+        return self
 
     @model_validator(mode="after")
     def _detect_explicit_overrides(self) -> "Settings":
