@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy import delete, select
 from starlette.responses import Response
@@ -144,8 +145,12 @@ async def page_response(service, request):
     if not supports_page(request.headers.get("user-agent")):
         headers, body = {"Content-Type": "text/plain; charset=utf-8"}, "Open this in Chrome or Edge"
     elif request.url.path.endswith("/shell"):
-        url = str(request.url.replace(path=request.url.path.removesuffix("/shell"), query=""))
-        headers, body = shell_headers(url), shell_document(url)
+        # TLS may end at the login proxy. Both addresses inherit the browser's scheme.
+        host = request.url.netloc
+        if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?", host):
+            return Response(status_code=404)
+        path = quote(request.url.path.removesuffix("/shell"), safe="/")
+        headers, body = shell_headers(host + path), shell_document(path)
     key.extend([headers, hashlib.sha256(body.encode()).hexdigest()])
     tag = '"' + hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest() + '"'
     headers.update({"Cache-Control": "private, no-cache", "ETag": tag, "Vary": "User-Agent"})

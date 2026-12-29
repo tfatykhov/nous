@@ -643,7 +643,9 @@ def _register_default_handlers(router: ActionRouter) -> None:
                 result = await choose_page(router._service, ctx.surface, option)
             except PageError as exc:
                 return ActionResult(ok=False, message=str(exc))
-            return ActionResult(message=result, resolve_surface=True)
+            return ActionResult(
+                message=result, resolve_surface=True, data_patches=[("/summary", f"Decided: {option}.")]
+            )
         if key.startswith("between:"):
             from nous.peers import decisions
             from nous.peers.transport import Refused

@@ -151,7 +151,7 @@ async def trial(content: PageContent, data: dict, modules: list[str], folder: Pa
     responses = {
         origin: ({"Content-Type": "text/html"}, host),
         url: content.response(),
-        origin + "shell": (shell_headers(url), shell_document(url)),
+        origin + "shell": (shell_headers("companion.invalid/page"), shell_document("/page")),
     }
 
     async def serve(route):

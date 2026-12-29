@@ -10,6 +10,7 @@ import datetime
 import re
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -499,6 +500,8 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
             spy._build(lambda: register_page_tool(dispatcher, service, None))
             service._heart = SimpleNamespace(censors=SimpleNamespace(page_blocked=AsyncMock(return_value=False)))
             with (
+                TemporaryDirectory() as workspace,
+                patch.object(settings, "workspace_dir", workspace),
                 patch.object(page_checks, "read_html", return_value="<html></html>"),
                 patch.object(page_checks, "trial", AsyncMock()),
                 patch.object(service, "push_built", AsyncMock(return_value="test")),

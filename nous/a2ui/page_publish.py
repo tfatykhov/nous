@@ -30,7 +30,8 @@ DESCRIPTION = (
     "Write a complete inline HTML document in the workspace. Put heavy work in a worker. "
     "Call nous.onData(callback) for the model and nous.ready() within ten seconds. "
     "Use nous.openLink(id) for declared HTTPS links. No network, external files, onclick or eval. "
-    "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version."
+    "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version. "
+    "An approval records the choice without resuming you. Do not wait for it."
 )
 
 
@@ -133,13 +134,40 @@ async def choose_page(service, surface, option):
     return "Opened page"
 
 
+def prune_reviews(root: Path):
+    """Only expire our finished trials, never a user's folder or a trial still running."""
+    finished = []
+    for folder in root.iterdir():
+        if not re.fullmatch("[0-9a-f]{32}", folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        marker = folder / ".nous-page-review"
+        if marker.is_file() and not marker.is_symlink():
+            finished.append((marker.stat().st_mtime_ns, folder))
+    for _, folder in sorted(finished, reverse=True)[20:]:
+        for name in ("390.png", "1254.png", ".nous-page-review"):
+            (folder / name).unlink(missing_ok=True)
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+
 async def publish(service, request: Publish, *, origin: str, session_id=None):
     settings = service._settings
     if not settings.a2ui_page_cards_enabled:
         raise PageError("Pages are disabled.")
     validate_links(request.links)
     key = "page:" + (request.dedup_key or uuid.uuid4().hex)
+    ask_key = "page-ask:" + key.removeprefix("page:")
     async with service._db.session() as session:
+        pending = await session.scalar(
+            select(A2uiSurface.surface_id).where(
+                A2uiSurface.agent_id == settings.agent_id,
+                A2uiSurface.dedup_key == ask_key,
+                A2uiSurface.kind == "approval_gate",
+                A2uiSurface.status == "live",
+            )
+        )
+        if pending:
+            raise PageError("This page is waiting for approval.")
         old = await session.scalar(
             select(A2uiSurface).where(
                 A2uiSurface.agent_id == settings.agent_id,
@@ -183,7 +211,15 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
     review = workspace / ".page-review" / uuid.uuid4().hex
     if not review.resolve().is_relative_to(workspace):
         raise PageError("Keep the page review directory inside the workspace.")
-    await page_checks.trial(content, model, document.modules, review)
+    review.mkdir(parents=True, mode=0o700)
+    try:
+        await page_checks.trial(content, model, document.modules, review)
+    finally:
+        try:
+            (review / ".nous-page-review").touch()
+            await asyncio.to_thread(prune_reviews, review.parent)
+        except OSError:
+            log.warning("Could not prune page review pictures")
     result = {"version": version, "sha256": content.digest, "review": str(review.relative_to(workspace))}
     if request.dry_run:
         return dict(result, status="dry_run")
@@ -193,8 +229,7 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         built = approval_gate(
             {
                 "title": request.title,
-                "summary": request.summary,
-                "risk": request.reason,
+                "summary": f"{request.summary}\n\nWhy a page: {request.reason}",
                 "owner_draft": True,
                 "recommend_first": False,
                 "options": [{"id": "open", "label": "Open page"}, {"id": "card", "label": "Use a card instead"}],
@@ -202,7 +237,7 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         )
         built.app_spec = {"page_request": details}
         built.page = content
-        key = "page-ask:" + key.removeprefix("page:")
+        key = ask_key
     sid = await service.push_built(built, dedup_key=key, reserved_key_ok=True, session_id=session_id)
     return dict(result, status="published" if built.kind == "page" else "awaiting_approval", surface_id=sid)
 

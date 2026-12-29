@@ -1,8 +1,10 @@
 """F130 page publication, storage, approval and companion reads."""
 
+import os
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import pytest
 from f099_support import OWNER_DIGEST, OWNER_HEADERS
@@ -15,7 +17,7 @@ from nous.a2ui import page_checks
 from nous.a2ui.actions import ActionRouter
 from nous.a2ui.dsl import SurfaceValidationError
 from nous.a2ui.page_frame import script_hash
-from nous.a2ui.page_publish import Publish, card, publish, register_page_tool
+from nous.a2ui.page_publish import Publish, card, prune_reviews, publish, register_page_tool
 from nous.a2ui.pages import HELPER, PageContent, PageError, validate_links
 from nous.a2ui.service import SurfaceService
 from nous.api.execution_context import ExecutionContext
@@ -139,6 +141,11 @@ async def test_approval_holds_exact_document(db, world, option):
     (prompt,) = await w.surfaces()
     assert prompt.kind == "approval_gate" and "PageFrame" not in str(prompt.components)
     assert [o["label"] for o in prompt.data_model["options"]] == ["Open page", "Use a card instead"]
+    assert prompt.data_model["risk"] == ""
+    assert prompt.data_model["summary"] == "An example\n\nWhy a page: This draws a map."
+    with pytest.raises(PageError, match="This page is waiting for approval"):
+        await w.send()
+    assert w.trial.await_count == 1
     w.path.write_text("changed")
     router = ActionRouter(db, w.st, w.service)
     body = _body("approval.choose", prompt.surface_id, nonce=prompt.nonce, context={"optionId": option})
@@ -268,6 +275,11 @@ async def test_companion_pages(world, db, brain, heart, cognitive):  # noqa: F81
         assert (await c.get(url, headers={"if-none-match": page.headers["etag"]})).status_code == 304
         shell = await c.get(url + "/shell")
         assert 'sandbox="allow-scripts"' in shell.text and shell.headers["etag"] != page.headers["etag"]
+        assert "http://" not in shell.text and "https://" not in shell.text
+        path = quote(url, safe="/")
+        assert f'src="{path}"' in shell.text
+        policy = shell.headers["content-security-policy"]
+        assert f"frame-src example.invalid{path};" in policy and "://" not in policy
         assert (await c.get(url + "0")).status_code == 404
         owner = w.st.agent_id
         w.st.agent_id = "other"
@@ -379,3 +391,72 @@ async def test_disabled_during_trial_does_not_create_a_card(world):
     with pytest.raises(ValueError, match="disabled"):
         await w.send()
     assert not await w.surfaces() and not await w.versions()
+
+
+def test_keep_only_twenty_finished_reviews(tmp_path):
+    for i in range(22):
+        folder = tmp_path / f"{i:032x}"
+        folder.mkdir()
+        marker = folder / ".nous-page-review"
+        marker.touch()
+        os.utime(marker, (i, i))
+        (folder / "390.png").touch()
+    other = tmp_path / uuid.uuid4().hex
+    other.mkdir()
+    (other / "390.png").touch()
+    prune_reviews(tmp_path)
+    assert (other / "390.png").exists()
+    assert sorted(int(p.name, 16) for p in tmp_path.iterdir() if p != other) == list(range(2, 22))
+
+
+@pg
+async def test_browser_through_companion_routes(world, db, brain, heart, cognitive):  # noqa: F811
+    playwright = pytest.importorskip("playwright.async_api")
+    from nous.browser.session import CHROMIUM_ARGS, _browser_user_launch
+
+    w = world
+    w.st.a2ui_page_cards_ask_first = False
+    w.st.companion_proof_required = True
+    sid = (await w.send())["surface_id"]
+    assert sid.startswith("nous:chat:page:")
+    path = f"/a2ui/pages/{quote(sid, safe='')}/1"
+    app = create_app(
+        MockAgentRunner(),
+        brain,
+        heart,
+        cognitive,
+        db,
+        w.st,
+        surface_service=w.service,
+        action_router=ActionRouter(db, w.st, w.service),
+    )
+    # The browser sees HTTPS. The ASGI side of the proxy sees HTTP.
+    origin = "https://companion.invalid"
+    visited = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://companion.invalid") as client:
+
+        async def serve(route):
+            url = route.request.url
+            if url == origin + "/":
+                return await route.fulfill(
+                    content_type="text/html",
+                    body=f'<script>onmessage=e=>{{if(e.data.type==="ready") window.ready=true}}</script>'
+                    f'<iframe src="{path}/shell"></iframe>',
+                )
+            if url not in (origin + path, origin + path + "/shell"):
+                return await route.abort()
+            relative = url.removeprefix(origin)
+            response = await client.get(relative, headers={**OWNER_HEADERS, "user-agent": "Chrome/156.0"})
+            visited.append((relative, response.status_code))
+            await route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=CHROMIUM_ARGS, **_browser_user_launch(p))
+            try:
+                tab = await browser.new_page()
+                await tab.route("**/*", serve)
+                await tab.goto(origin + "/")
+                await tab.wait_for_function("window.ready", timeout=10_000)
+                assert visited == [(path + "/shell", 200), (path, 200)]
+            finally:
+                await browser.close()
