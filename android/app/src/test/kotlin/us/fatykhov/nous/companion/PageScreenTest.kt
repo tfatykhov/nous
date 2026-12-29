@@ -252,7 +252,7 @@ class PageScreenTest {
     /** The window of the question is the one in front, or another app beside this one is. */
     private fun inFront(now: Boolean = true) {
         rule.runOnUiThread { ReflectionHelpers.callInstanceMethod<Unit>(ReflectionHelpers.callInstanceMethod<Any>(WindowInspector.getGlobalWindowViews().last(), "getViewRootImpl"), "windowFocusChanged", ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, now)) }
-        shadowOf(android.os.Looper.getMainLooper()).idle()
+        rule.waitForIdle()   // until Compose has heard of it: the time that Send rests begins there
     }
 
     @Test fun what_a_page_wrote_is_shown_whole_and_goes_only_after_send() {
