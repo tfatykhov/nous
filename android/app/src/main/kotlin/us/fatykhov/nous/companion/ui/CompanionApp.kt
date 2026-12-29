@@ -144,6 +144,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             AskWhere(graph)
             graph.viewing?.let { Viewer(graph, it) }
             graph.watching?.let { WebVideo(graph, it) }
+            graph.page?.let { PageScreen(graph, it) }
             graph.seeing?.let { SeenViewer(graph, it) }
         }
     }

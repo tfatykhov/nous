@@ -296,7 +296,8 @@ the text part's `answer` as the label. This also supersedes local expiry.
 ## Offline pages
 
 A surface of kind `page` starts with a title, summary and Open button. The companion keeps one page open at a time.
-Reloading returns to the summary. The Android app and unsupported browsers show the summary and a browser hint.
+Reloading returns to the summary. Unsupported browsers show the summary and a browser hint. The
+Android app opens the page on its own screen ([F097](../features/F097-android-companion.md), section 7.8).
 The page receives data from its companion. It cannot send chat messages or invoke actions.
 
 Both page approval buttons use the ordinary `approval.choose` action. Opening a page sends no chat message.

@@ -256,8 +256,8 @@ class OddValuesTest {
         "DateTimeInput" to card("""{"label":"When","value":"2026-12-22T10:00:00Z"}""", """{"enableDate":true,"enableTime":true,$CHECKS}""", """{"ok":false}"""),
         "Modal" to card(fixed = """{"trigger":"open","content":"detail"}""", data = """{"detail":"Inside"}"""),
         "Tabs" to card(fixed = """{"tabs":[{"title":{"path":"/title"},"child":"first"},{"title":"Two","child":"second"}]}""", data = """{"title":"One"}"""),
-        // PageFrame stands alone. The card helper adds a layout weight that its catalog omits.
-        "PageFrame" to json("""{"part":{"summary":{"path":"/summary"}},"data":{"summary":"Offline page"}}"""),
+        // PageFrame stands alone. The card helper adds a layout weight that its catalog omits. The open page, which reads the rest, is in PageScreenTest.
+        "PageFrame" to json("""{"part":{"summary":{"path":"/summary"},"version":1,"links":[{"id":"a","label":"A","url":"https://example.com"}]},"data":{"summary":"Offline page"}}"""),
         "ApprovalPanel" to card("""{"title":"Title","summary":"Summary","risk":"Risk"}"""),
         "ActionReviewCard" to card("""{"title":"Title","did":"Did","why":"Why","cost":"Cost","compensation":{"revertible":false,"note":"Sent."}}"""),
         "StatTile" to card("""{"label":"Label","value":5,"delta":"+1"}""", """{"intent":"good"}"""),

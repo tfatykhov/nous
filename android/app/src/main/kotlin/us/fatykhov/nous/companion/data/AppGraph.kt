@@ -102,6 +102,8 @@ class AppGraph(
     /** What Nous saw, over the screen. */
     var seeing by mutableStateOf<Seeing?>(null)
     var watching by mutableStateOf<Watching?>(null)
+    /** The card whose page lies over the screen. */
+    var page by mutableStateOf<String?>(null)
     /** The file that is read beside the chat or over it. */
     var reading by mutableStateOf<Reading?>(null)
     /** The steps that stand beside the chat or over it, in the place of the file: what was asked for last is shown. */
@@ -183,7 +185,7 @@ class AppGraph(
         replies.off()
         sounds.stop()
         view(null)
-        seeing = null; watching = null; reading = null; details = null
+        seeing = null; watching = null; reading = null; details = null; page = null
     }
 
     /** Another person comes to the screen. */
@@ -209,6 +211,7 @@ class AppGraph(
         view(null)
         seeing = null
         watching = null
+        page = null
         reading = null
         details = null
         pictures.clear()

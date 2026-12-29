@@ -102,15 +102,17 @@ internal fun rememberCardList(conn: Connection, scroll: ScrollableState): CardLi
 internal fun Spoken(words: String) = Box(Modifier.size(1.dp).clearAndSetSemantics { liveRegion = LiveRegionMode.Polite; if (words.isNotEmpty()) contentDescription = words })
 
 /** A card that asks for an answer: it stands whole under "Needs you" and counts in the bar. A notification alerts only from 2 on.
- * An app with a deadline has 1 too, but its title and its time stand in the bar of the open app: it stays a row under "Apps". */
-internal fun needsYou(card: SurfaceState) = card.priority >= 2 || card.priority == 1 && Shell.kindOf(card.surfaceId) != "micro_app"
+ * An app with a deadline has 1 too, but its title and its time stand in the bar of the open app: it stays a row under "Apps".
+ * A page of Nous has 1 as well and asks nothing. */
+internal fun needsYou(card: SurfaceState) = card.priority >= 2 || card.priority == 1 && Shell.kindOf(card.surfaceId) !in setOf("micro_app", "page")
 
 @Composable
 fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     val conn = graph.store.connection
     val (whole, rest) = graph.store.ordered().partition(::needsYou)
-    val (apps, others) = rest.partition { Shell.kindOf(it.surfaceId) == "micro_app" }
+    val (apps, noApps) = rest.partition { Shell.kindOf(it.surfaceId) == "micro_app" }
+    val (pages, others) = noApps.partition { Shell.kindOf(it.surfaceId) == "page" }
     val answered = graph.store.answered
     LifecycleStartEffect(graph) { onStopOrDispose { graph.store.forgetAnswered() } }   // on a tablet the list can stay on the screen for days
     val scroll = rememberScrollState()
@@ -158,6 +160,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
                 }
             }
             if (others.isNotEmpty()) Group("Also from Nous") { Rows(graph, others) { navigate(Route.Surface(it)) } }
+            if (pages.isNotEmpty()) Group("Pages") { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { for (page in pages) key(page.surfaceId) { NousCard { WholeCard(graph, page.surfaceId, page.nonce); CardBar(graph, page.surfaceId) } } } }
             if (apps.isNotEmpty()) Group("Apps", action = {
                 if (apps.size >= 2) NousButton(
                     onClick = { notClosed = null; closing = apps }, Modifier.semantics { contentDescription = "Close all apps" }, enabled = conn == Connection.LIVE,

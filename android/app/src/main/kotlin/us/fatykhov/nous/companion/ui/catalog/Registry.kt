@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui.catalog
 
+import us.fatykhov.nous.companion.ui.PageFrameView
 import us.fatykhov.nous.companion.ui.RendererFn
 
 /**
