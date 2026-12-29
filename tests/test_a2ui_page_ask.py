@@ -23,7 +23,7 @@ from nous.api.tools import ToolDispatcher
 from nous.storage.models import A2uiSurface, ChatMessage
 
 MESSAGES = "/conversation/messages"
-EXAMPLES = json.loads((Path(__file__).parent / "fixtures/a2ui_page_messages.json").read_text())
+EXAMPLES = json.loads((Path(__file__).parent / "fixtures/a2ui_page_messages.json").read_text(encoding="utf-8"))
 
 
 def test_page_text_contract():
@@ -77,7 +77,9 @@ async def test_page_chat(asking, monkeypatch, caplog):
             assert sent.status_code == 202
             reply = sent.json()["id"]
             await until(lambda: bool(a.runner.calls))
-            assert (await a.read(reply)).json() == {"status": "running"}
+            waiting = await a.read(reply)
+            assert waiting.headers["cache-control"] == "no-store"
+            assert waiting.json() == {"status": "running"}
             assert (await a.send()).json() == sent.json()
             assert (await a.send(dict(a.body, client_id="other"))).status_code == 429
             assert len(a.runner.calls) == 1
@@ -98,6 +100,7 @@ async def test_page_chat(asking, monkeypatch, caplog):
             assert (await a.read(reply)).json() == {"status": "done", "text": "Partial **answer**", "more": False}
         assert a.sid in caplog.text and text not in caplog.text and "Partial" not in caplog.text
         normal = await a.chat.send("normal", "tap-1")
+        await until(lambda: not a.chat._turns)
         assert (await a.read(normal)).status_code == 404
         assert (await a.read(reply - 1)).status_code == 404
         assert (await a.send(dict(a.body, client_id="different"))).status_code == 404

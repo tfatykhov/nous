@@ -1826,7 +1826,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
         await recheck(request, "/conversation/messages/{id}/page-answer")
         if not answer or not chat.enabled or not chat._settings.a2ui_page_cards_enabled:
             return missing
-        return JSONResponse(answer)
+        return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
     async def stop(request: Request) -> JSONResponse:
         """POST /conversation/messages/{id}/stop"""

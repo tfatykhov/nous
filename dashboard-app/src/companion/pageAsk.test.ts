@@ -37,6 +37,16 @@ it.each([[429, 'busy'], [400, 'refused'], [422, 'refused'], [403, 'unavailable']
   },
 );
 
+it.each([200, 302])('does not retry an HTML login response with status %i', async status => {
+  const login = () => new Response('<html>Sign in</html>', { status });
+  fetchPage.mockResolvedValueOnce(login());
+  expect(await send()).toEqual(failed);
+  fetchPage.mockResolvedValueOnce(reply(examples.askAccepted, 202)).mockResolvedValueOnce(login());
+  expect(await send()).toEqual(failed);
+  expect(rejected).not.toHaveBeenCalled();
+  expect(fetchPage).toHaveBeenCalledTimes(3);
+});
+
 it('keeps one send id through lost acceptance, including after Hide, and skips the read', async () => {
   const controller = new AbortController();
   fetchPage.mockRejectedValueOnce(new TypeError()).mockResolvedValueOnce(reply({}, 503))
