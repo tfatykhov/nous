@@ -26,6 +26,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -240,6 +241,19 @@ class ChatScreenTest {
         assertEquals(1, count("Send again"))
         hold(listOf(yours(3, "Show it as a table").copy(clientId = "next:2"), lost))
         assertEquals(0, count("Send again"))
+    }
+
+    @Test fun a_message_of_a_page_names_it_leads_to_it_and_is_never_sent_again_as_the_owners_own() {
+        val words = "Why are the seeds late?"; val lost = reply(4, status = "failed")
+        fun of(clientId: String, page: ChatPart.Page?) = yours(3, words).copy(clientId = clientId, parts = listOf(ChatPart.Text(words, emptyList(), page = page)))
+        hold(listOf(of("c-3", null), lost)); open(); assertEquals(1, count("Send again"))
+        hold(listOf(of("next:page:c-3", null), lost)); assertEquals("a server that names no page", 0, count("Send again"))
+        hold(listOf(of("card:page:garden", null), lost)); assertEquals("Use a card instead", 0, count("Send again"))
+        hold(listOf(of("c-3", ChatPart.Page("garden", "Garden this week")), lost)); assertEquals("one that keeps the id", 0, count("Send again"))
+        rule.onNodeWithText("From the page “Garden this week”").assertIsDisplayed().assertHasNoClickAction()
+        rule.runOnIdle { graph.store.apply(null, buildJsonObject { putJsonObject("createSurface") { put("surfaceId", "garden"); put("catalogId", "c"); putJsonObject("dataModel") {}; putJsonArray("components") { addJsonObject { put("id", "root"); put("component", "PageFrame"); put("version", 1) } } } }) }
+        rule.waitForIdle(); rule.onNodeWithText("From the page “Garden this week”").performClick(); rule.waitForIdle()
+        assertEquals("garden", graph.page)
     }
 
     @Test fun a_next_step_counts_half_a_second_after_it_came_and_one_that_is_gone_goes_into_the_field() {
@@ -799,7 +813,7 @@ class ChatScreenTest {
     @Test fun older_messages_are_asked_for_near_the_top() {
         hold(talk(51L..100L), hasOlder = true)
         open()
-        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1") }
+        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1&pages=1") }
         assertEquals(0, olderPages())
         repeat(12) { list.performTouchInput { swipeDown() }; rule.waitForIdle() }
         assertEquals("one at a time", 1, olderPages())

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +39,17 @@ object Pages {
 
     /** What app.query gets. */
     fun question(query: String, inputs: JsonObject) = JsonObject(mapOf("query" to JsonPrimitive(query), "inputs" to inputs))
+
+    /**
+     * What a page wrote for Nous, as the person sees it and as it is sent, or null when it may not be sent. Only spaces and line breaks at its
+     * ends are cut off. Nothing in it is changed: a character that is not seen, or that changes how others are read, is refused.
+     */
+    fun message(text: String): String? {
+        val cut = text.trim(' ', '\n')
+        if (cut.length !in 1..500 || cut.startsWith('/') || cut.count { it == '\n' } > 9) return null
+        return cut.takeIf { it.codePoints().allMatch { c -> c == '\n'.code || c == 0x200D || Character.getType(c).toByte() !in HIDDEN } }
+    }
+    private val HIDDEN = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR, Character.PRIVATE_USE, Character.SURROGATE)
 
     /** The words of a list on the card. Anything else in it is left out. */
     fun words(list: JsonElement?): List<String> = (list as? JsonArray).orEmpty().mapNotNull { it.stringOrNull?.trim()?.ifEmpty { null } }
@@ -137,6 +149,8 @@ class PageTalk(
     private val link: (String) -> Unit,
     private val error: (String) -> Unit,
     private val queries: List<String> = emptyList(),
+    /** Null when this page may not ask Nous. */
+    private val nous: PageAsking? = null,
     private val ask: suspend (query: String, inputs: JsonObject) -> CallResult = { _, _ -> CallResult(false, null, "") },
 ) {
     private val own = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext.job))
@@ -144,7 +158,8 @@ class PageTalk(
     private var loaded = false
     private var taken = false
     private var shown = false
-    private var visible = true
+    private val front = MutableStateFlow(true)
+    private val visible get() = front.value
     private var missed = 0
     private var errors = 0
     private var latest: JsonElement? = null
@@ -155,6 +170,10 @@ class PageTalk(
     private val waiting = ArrayDeque<Query>()
     private var asking = false
     private var lately = 0
+    private class Asked(val id: Long, val text: String) { var sent = false }
+    /** The one message to Nous that stands there or waits for its answer. */
+    private var asked: Asked? = null
+    private var rest: Job? = null
 
     init { own.launch { watch() } }
 
@@ -181,7 +200,7 @@ class PageTalk(
             // From the document around it, which passes on no such word of the page.
             "loaded" -> if ((m["page"] as? JsonPrimitive)?.booleanOrNull != true) { stop(); status(PageStatus.UNAVAILABLE) } else {
                 loaded = true
-                tell("init", data() + ("theme" to theme) + if (queries.isEmpty()) emptyMap() else mapOf("can" to JsonArray(listOf(JsonPrimitive("query")))))
+                tell("init", data() + ("theme" to theme) + if (can.isEmpty()) emptyMap() else mapOf("can" to JsonArray(can.map(::JsonPrimitive))))
                 see(visible)
                 tell("ping")   // its answer says that the page has taken its colours and data
             }
@@ -189,13 +208,55 @@ class PageTalk(
             "pong" -> { missed = 0; if (loaded) taken = true; show() }
             "link" -> m["id"]?.stringOrNull?.let(link)
             "query" -> query(m)
+            "ask" -> ask(m)
             "error" -> m["message"]?.stringOrNull?.let { if (errors++ < 10) error(it.take(300)) }
+        }
+    }
+
+    private val can = listOfNotNull("query".takeIf { queries.isNotEmpty() }, "ask".takeIf { nous != null })
+    private fun idOf(m: JsonObject) = (m["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it in 0..1_000_000_000 }
+
+    /** The page wants to say something to Nous. The person sees the text first. `pressed` is what the document around the page knows itself: a page cannot make it up. */
+    private fun ask(m: JsonObject) {
+        val id = idOf(m) ?: return
+        if (nous == null) return no(id, "unavailable")
+        val text = m["text"]?.stringOrNull?.let(Pages::message)
+        if (text == null || (m["pressed"] as? JsonPrimitive)?.booleanOrNull != true) return no(id, "refused")
+        if (!visible || !shown || asked != null || !nous.free()) return no(id, "busy")
+        if (!online) return no(id, "failed")
+        if (rest?.isActive == true) return no(id, "busy")
+        asked = Asked(id, text)
+        nous.note(null)
+        nous.show(text)
+    }
+
+    /** The person does not want it sent. */
+    fun cancel() {
+        val was = asked?.takeIf { !it.sent } ?: return
+        asked = null
+        nous?.show(null)
+        rest = own.launch { delay(10_000) }
+        no(was.id, "cancelled")
+    }
+
+    /** The person sends what stands there. */
+    fun send() {
+        val now = asked?.takeIf { !it.sent } ?: return
+        val nous = nous ?: return
+        now.sent = true
+        nous.show(null)
+        nous.note(PageNote.ANSWERING)
+        own.launch {
+            val got = nous.ask(now.text, front)
+            asked = null
+            nous.note(if (got.data != null) null else if (got.refused) PageNote.NOT_SENT else PageNote.NO_ANSWER)
+            if (got.data != null) yes(now.id, got.data) else no(now.id, got.code)
         }
     }
 
     /** The page asks for data. Only what its card declares goes to Nous, one at a time, and the page never gets the words of the server. */
     private fun query(m: JsonObject) {
-        val id = (m["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it in 0..1_000_000_000 } ?: return
+        val id = idOf(m) ?: return
         val name = m["query"]?.stringOrNull; val inputs = m["inputs"] as? JsonObject
         if (name == null || name !in queries || inputs == null || inputs.toString().length > 2_000) return no(id, "refused")
         if (!visible || waiting.size >= 3) return no(id, "busy")
@@ -215,13 +276,15 @@ class PageTalk(
             own.launch {
                 val got = withTimeoutOrNull(25_000) { ask(query.name, query.inputs) }
                 val data = got?.takeIf { it.ok }?.let { (it.value as? JsonObject)?.get("data") }
-                if (data != null) tell("answer", mapOf("id" to JsonPrimitive(query.id), "ok" to JsonPrimitive(true), "data" to data))
+                if (data != null) yes(query.id, data)
                 else no(query.id, when (got?.status) { 422 -> "refused"; 429 -> "busy"; 404 -> "unavailable"; else -> "failed" })
                 asking = false
                 next()
             }
         }
     }
+
+    private fun yes(id: Long, data: JsonElement) = tell("answer", mapOf("id" to JsonPrimitive(id), "ok" to JsonPrimitive(true), "data" to data))
 
     private fun no(id: Long, code: String) = tell("answer", mapOf("id" to JsonPrimitive(id), "ok" to JsonPrimitive(false), "code" to JsonPrimitive(code)))
 
@@ -248,7 +311,7 @@ class PageTalk(
     }
 
     fun see(now: Boolean) {
-        visible = now
+        front.value = now
         if (now) missed = 0   // a page that hangs still hangs when it is taken away
         if (loaded) tell("visible", mapOf("visible" to JsonPrimitive(now)))
         if (!now) drop("busy")

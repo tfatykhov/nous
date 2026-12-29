@@ -10,6 +10,10 @@ import android.view.inspector.WindowInspector
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -40,6 +44,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowWebSettings
 import org.robolectric.shadows.ShadowWebView
+import org.robolectric.util.ReflectionHelpers
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
@@ -89,13 +94,14 @@ class PageScreenTest {
     }
     private fun receive(envelope: String) = graph.store.apply(null, Json.parseToJsonElement(envelope).jsonObject)
     private fun card(live: Boolean = true) = receive("""{"createSurface":{"surfaceId":"$ID","catalogId":"nous","components":[{"id":"root","component":"PageFrame","version":3,"summary":"Water and beds.","minHeight":320,"links":[{"id":"guide","label":"Seeds","url":"https://example.com/seeds"}]}],
-        "dataModel":{"meta":{"composedAt":"2026-12-29T14:05:00Z","live":$live}},"metadata":{"extensions":{"com_nous_nonce":"n","com_nous_priority":1,"com_nous_title":"Garden this week"}}}}""")
+        "dataModel":{"meta":{"composedAt":"2026-12-29T14:05:00Z","live":$live}},"metadata":{"extensions":{"com_nous_nonce":"n","com_nous_priority":1,"com_nous_title":"$title"}}}}""")
     private fun show(live: Boolean = true) {
         card(live)
         rule.setContent { CompanionApp(graph, Route.Inbox) {} }
         rule.waitForIdle()
     }
-    private fun open(): WebView { rule.onNodeWithContentDescription("Open, Garden this week").performClick(); wait { web() != null }; return web()!! }
+    private var title = "Garden this week"
+    private fun open(): WebView { rule.onNodeWithContentDescription("Open, ", substring = true).performClick(); wait { web() != null }; return web()!! }
     private fun wait(done: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); done() }
     private fun said(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     private fun web(): WebView? = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull(::webIn)
@@ -212,6 +218,116 @@ class PageScreenTest {
         rule.setContent { CompanionApp(graph, Route.Inbox) {} }; rule.waitForIdle()
         rule.onNodeWithText("Reads: Your tasks, schedules and alerts; Data from a script: rain").assertExists(); assertEquals(0, nous.requestCount)
         rule.runOnIdle { card() }; rule.waitForIdle(); assertFalse(said("Reads:"))
+    }
+
+    private val posted = java.util.concurrent.LinkedBlockingQueue<String>()
+    private var messages: (RecordedRequest) -> MockResponse = { MockResponse.Builder().code(202).body("""{"id":7}""").build() }
+    private var answer: () -> MockResponse = { MockResponse.Builder().body("""{"status":"done","text":"Late seeds.","more":false}""").build() }
+    private fun asking(version: Int = 3) = """{"id":"root","component":"PageFrame","version":$version,"summary":"Water and beds.","asks":true,"minHeight":320,"links":[{"id":"guide","label":"Seeds","url":"https://example.com/seeds"}]}"""
+    /** An open page that may ask, and what its own document says to the app. */
+    private fun asks(chat: Boolean = true): (String) -> Unit {
+        if (chat) rule.runOnUiThread { graph.chat.onScreen(true); graph.chat.onScreen(false) }   // it was paired after the start
+        val before = nous.dispatcher
+        nous.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.url.encodedPath) {
+                "/conversation/messages" -> if (request.method == "GET") MockResponse.Builder().body("""{"rev":"r1","reset":true,"more":false,"messages":[]}""").build() else { posted += request.body!!.utf8(); messages(request) }
+                "/conversation/messages/7/page-answer" -> answer()
+                else -> before.dispatch(request)
+            }
+        }
+        card(); receive("""{"updateComponents":{"surfaceId":"$ID","components":[${asking()}]}}""")
+        rule.setContent { CompanionApp(graph, Route.Inbox) {} }; rule.waitForIdle()
+        assertTrue(said("Can ask Nous. You see each message before it is sent."))
+        return ready(open())
+    }
+    private fun ready(web: WebView): (String) -> Unit {
+        rule.runOnUiThread { web.webViewClient.onPageFinished(web, shadowOf(web).lastLoadedUrl) }
+        val port = shadowOf(web).createdPorts.last()[1]
+        val say = { words: String -> rule.runOnUiThread { port.postMessage(android.webkit.WebMessage(words)) }; rule.waitForIdle() }
+        for (word in listOf("""{"type":"loaded","page":true}""", """{"type":"ready"}""", """{"type":"pong"}""")) say(word)
+        return say
+    }
+    private fun ask(id: Int, text: String = "What is late?", pressed: Boolean = true) = """{"type":"ask","id":$id,"pressed":$pressed,"text":"$text"}"""
+
+    /** The window of the question is the one in front, or another app beside this one is. */
+    private fun inFront(now: Boolean = true) {
+        rule.runOnUiThread { ReflectionHelpers.callInstanceMethod<Unit>(ReflectionHelpers.callInstanceMethod<Any>(WindowInspector.getGlobalWindowViews().last(), "getViewRootImpl"), "windowFocusChanged", ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, now)) }
+        rule.waitForIdle()   // until Compose has heard of it: the time that Send rests begins there
+    }
+
+    @Test fun what_a_page_wrote_is_shown_whole_and_goes_only_after_send() {
+        val say = asks(); rule.mainClock.autoAdvance = false
+        say(ask(1, "What is late?\\nAnd why?")); rule.mainClock.advanceTimeBy(100)
+        assertTrue(said("Send this to Nous?") && said("Written by the page “Garden this week”. It goes into your chat.")); rule.onNodeWithText("What is late?\nAnd why?").assertExists()
+        rule.mainClock.advanceTimeBy(2_000); rule.onNodeWithText("Send").assertIsNotEnabled()   // not in front yet
+        inFront(); rule.mainClock.advanceTimeBy(800); rule.onNodeWithText("Send").assertIsNotEnabled().performClick(); assertTrue(posted.isEmpty())
+        inFront(false); rule.mainClock.advanceTimeBy(100); inFront(); rule.mainClock.advanceTimeBy(800); rule.onNodeWithText("Send").assertIsNotEnabled()   // it counts anew
+        rule.mainClock.advanceTimeBy(300); rule.onNodeWithText("Send").assertIsEnabled()
+        val hold = java.util.concurrent.CountDownLatch(1); answer = { hold.await(5, TimeUnit.SECONDS); MockResponse.Builder().body("""{"status":"done","text":"Late seeds.","more":false}""").build() }
+        rule.mainClock.autoAdvance = true; rule.onNodeWithText("Send").performClick(); wait { said("Nous is answering") }; assertFalse(said("Send this to Nous?"))
+        val body = Json.parseToJsonElement(posted.poll(5, TimeUnit.SECONDS)!!).jsonObject
+        assertEquals("""{"surface":"$ID","version":3,"text":"What is late?\nAnd why?"}""", body["page"].toString()); assertEquals(setOf("page", "client_id"), body.keys)
+        hold.countDown(); wait { said("Live data, updated") }; assertFalse(said("Nous is answering")); assertTrue(posted.isEmpty())
+    }
+
+    @Test fun cancel_and_back_send_nothing() {
+        val say = asks()
+        say(ask(1, pressed = false)); assertFalse("nobody pressed anything", said("Send this to Nous?"))
+        say(ask(2)); say("""{"type":"link","id":"guide"}"""); assertFalse("one question at a time", said("Open this link?"))
+        rule.onNodeWithText("Cancel").performClick(); rule.waitForIdle(); assertFalse(said("Send this to Nous?"))
+        say(ask(3)); say("""{"type":"link","id":"guide"}"""); assertFalse("it does not ask again at once", said("Send this to Nous?") || said("Open this link?")); assertTrue(posted.isEmpty())
+    }
+
+    @Test fun a_long_title_does_not_push_the_message_away_and_after_send_no_link_takes_its_place() {
+        title = "Garden\\n\\n\\n".repeat(4) + "x".repeat(150)
+        val say = asks(); say(ask(1)); assertTrue(said("Written by the page “Garden Garden Garden Garden " + "x".repeat(32) + "…”. It goes into your chat."))
+        inFront(); wait { rule.onAllNodes(hasText("Send") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Send").performClick(); say("""{"type":"link","id":"guide"}"""); assertFalse(said("Open this link?"))
+    }
+
+    @Test fun back_sends_nothing() {
+        val say = asks(); say(ask(1)); assertTrue(said("Send this to Nous?"))
+        rule.runOnUiThread { @Suppress("DEPRECATION") org.robolectric.shadows.ShadowDialog.getLatestDialog().onBackPressed() }; rule.waitForIdle()
+        assertFalse(said("Send this to Nous?")); assertTrue("the page stays", said("Refresh")); assertTrue(posted.isEmpty())
+    }
+
+    @Test fun the_next_question_is_a_new_one_also_with_the_same_words() {
+        val say = asks(); messages = { MockResponse.Builder().code(429).body("""{"error":{"code":"BUSY","message":""}}""").build() }; rule.mainClock.autoAdvance = false
+        say(ask(1)); rule.mainClock.advanceTimeBy(100); assertTrue(said("Send this to Nous?")); inFront(); rule.mainClock.advanceTimeBy(1_100); rule.onNodeWithText("Send").assertIsEnabled()
+        // No picture is drawn from here on until the next question stands there.
+        val send = rule.onNodeWithText("Send").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+        rule.runOnUiThread { send() }; assertNotNull(posted.poll(5, TimeUnit.SECONDS))
+        val port = shadowOf(web()!!).createdPorts.last()
+        val end = System.nanoTime() + 5_000_000_000; while (port[0].outgoingMessages.none { "\"busy\"" in it } && System.nanoTime() < end) shadowOf(android.os.Looper.getMainLooper()).idle()
+        rule.runOnUiThread { port[1].postMessage(android.webkit.WebMessage(ask(2))); send() }
+        shadowOf(android.os.Looper.getMainLooper()).idle(); rule.mainClock.advanceTimeBy(100)
+        assertNull("the second press was meant for the first", posted.poll(300, TimeUnit.MILLISECONDS)); assertTrue(said("Send this to Nous?")); rule.onNodeWithText("Send").assertIsNotEnabled()
+    }
+
+    @Test fun without_a_chat_a_page_cannot_ask() {
+        val say = asks(chat = false); say(ask(1)); assertFalse(said("Send this to Nous?"))
+        val got = shadowOf(web()!!).createdPorts.last()[0].outgoingMessages; assertFalse(got.toString(), "\"can\"" in got.first()); assertEquals("""{"type":"answer","id":1,"ok":false,"code":"unavailable"}""", got.last())
+    }
+
+    @Test fun a_question_goes_with_its_page() {
+        var say = asks(); val first = web()
+        say(ask(1)); assertTrue(said("Send this to Nous?"))
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"$ID","components":[${asking(4)}]}}""") }
+        wait { !said("Send this to Nous?") && web() != null && web() !== first }
+        say = ready(web()!!); say(ask(1)); assertTrue(said("Send this to Nous?"))
+        rule.runOnIdle { receive("""{"deleteSurface":{"surfaceId":"$ID"}}""") }; wait { said("This page is unavailable.") }; assertFalse(said("Send this to Nous?")); assertTrue(posted.isEmpty())
+    }
+
+    @Test fun what_went_wrong_is_said_until_refresh() {
+        val say = asks(); messages = { MockResponse.Builder().code(422).body("""{"error":{"code":"BAD_TEXT","message":"secret words"}}""").build() }
+        say(ask(1)); inFront(); wait { rule.onAllNodes(hasText("Send") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Send").performClick(); wait { said("Your message was not sent.") }; assertFalse(said("secret words"))
+        messages = { MockResponse.Builder().code(202).body("""{"id":7}""").build() }; answer = { MockResponse.Builder().body("""{"status":"failed"}""").build() }
+        say(ask(2)); assertFalse(said("Your message was not sent.")); inFront(); wait { rule.onAllNodes(hasText("Send") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Send").performClick(); wait { said("Nous did not answer. Look in the chat.") }
+        rule.runOnIdle { graph.store.connection = Connection.ERROR; receive("""{"deleteSurface":{"surfaceId":"other"}}""") }; wait { said("Offline") }; assertFalse(said("Look in the chat"))
+        rule.runOnIdle { graph.store.connection = Connection.LIVE; receive("""{"deleteSurface":{"surfaceId":"other"}}""") }; wait { said("Look in the chat") }
+        rule.onNodeWithText("Refresh").performClick(); wait { !said("Look in the chat") }
     }
 
     @Test fun closing_a_page_for_good_is_asked_first() {
