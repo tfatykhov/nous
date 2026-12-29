@@ -1,0 +1,159 @@
+"""Versioned HTML documents, separate from the companion's card and event data."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from urllib.parse import quote, urlsplit
+
+from sqlalchemy import delete, select
+from starlette.responses import Response
+
+from nous.storage.models import A2uiPage, A2uiSurface
+
+from .page_frame import page_document, page_headers, script_hash, shell_document, shell_headers, supports_page
+
+# The shell has no scripts. Only the companion (the top window) talks to this opaque frame.
+HELPER = """
+(() => {
+  const send = (type, fields = {}) => top.postMessage({type, ...fields}, '*');
+  const callbacks = new Set();
+  let data, errors = 0;
+  function height() {
+    send('height', {height: Math.min(4000, Math.max(120, document.documentElement.scrollHeight))});
+  }
+  function report(message) {
+    if (errors++ < 10) send('error', {message: String(message).slice(0, 300)});
+  }
+  addEventListener('error', e => report(e.message || 'Page error'));
+  addEventListener('unhandledrejection', e => report(e.reason));
+  addEventListener('DOMContentLoaded', () => new ResizeObserver(height).observe(document.body));
+  addEventListener('message', e => {
+    if (e.source !== top || !e.data) return;
+    const m = e.data;
+    if (m.type === 'ping') send('pong');
+    if (m.type === 'init' || m.type === 'theme') {
+      for (const [name, value] of Object.entries(m.theme || {})) {
+        if (name.startsWith('--')) document.documentElement.style.setProperty(name, value);
+      }
+    }
+    if (m.type === 'init' || m.type === 'data') {
+      data = m.data;
+      for (const f of callbacks) f(data);
+    }
+    if (m.type === 'visible') document.documentElement.dataset.visible = String(m.visible);
+  });
+  window.nous = Object.freeze({
+    onData(f) { callbacks.add(f); if (data !== undefined) f(data); return () => callbacks.delete(f); },
+    ready() { send('ready'); height(); },
+    openLink(id) { if (typeof id === 'string') send('link', {id}); }
+  });
+})();
+"""
+
+
+class PageError(ValueError):
+    """Only fixed, user-facing explanations may cross the tool boundary."""
+
+
+def validate_links(links: list) -> None:
+    if not isinstance(links, list) or len(links) > 10:
+        raise PageError("Give at most ten HTTPS links.")
+    ids = set()
+    for link in links:
+        if (
+            not isinstance(link, dict)
+            or set(link) != {"id", "label", "url"}
+            or not all(isinstance(v, str) and v.strip() for v in link.values())
+        ):
+            raise PageError("Each link needs an id, label and HTTPS url.")
+        url = link["url"]
+        try:
+            parts = urlsplit(url)
+            valid = parts.hostname and parts.username is None and parts.port != 0
+        except ValueError:
+            valid = False
+        if not valid or not url.startswith("https://") or "\\" in url or any(c.isspace() or ord(c) < 32 for c in url):
+            raise PageError("Give a complete HTTPS link without credentials.")
+        if link["id"] in ids:
+            raise PageError("Give every link a different id.")
+        ids.add(link["id"])
+
+
+@dataclass(frozen=True, repr=False)
+class PageContent:
+    html: str
+    version: int
+    hashes: list[str]
+
+    @property
+    def digest(self):
+        return hashlib.sha256(self.html.encode()).hexdigest()
+
+    def response(self):
+        return page_headers([script_hash(HELPER), *self.hashes]), page_document(f"<script>{HELPER}</script>{self.html}")
+
+    async def save(self, session, agent, sid):
+        session.add(
+            A2uiPage(
+                surface_id=sid,
+                agent_id=agent,
+                version=self.version,
+                html=self.html,
+                sha256=self.digest,
+                script_hashes=self.hashes,
+                size_bytes=len(self.html.encode()),
+            )
+        )
+        if self.version > 3:
+            await session.execute(
+                delete(A2uiPage).where(
+                    A2uiPage.surface_id == sid, A2uiPage.agent_id == agent, A2uiPage.version <= self.version - 3
+                )
+            )
+
+
+async def read_version(service, sid, version, *, kind="page"):
+    a, p = A2uiSurface, A2uiPage
+    agent = service._settings.agent_id
+    async with service._db.session() as session:
+        return await session.scalar(
+            select(p)
+            .join(a)
+            .where(
+                a.surface_id == sid,
+                a.agent_id == agent,
+                a.status == "live",
+                a.kind == kind,
+                p.agent_id == agent,
+                p.version == version,
+            )
+        )
+
+
+async def page_response(service, request):
+    sid, version = request.path_params["surface_id"], request.path_params["version"]
+    if not service._settings.a2ui_page_cards_enabled or not 0 < version < 2**31:
+        return Response(status_code=404)
+    row = await read_version(service, sid, version)
+    if row is None or not service._settings.a2ui_page_cards_enabled:
+        return Response(status_code=404)
+    headers, body = PageContent(row.html, version, row.script_hashes).response()
+    key = [row.sha256, script_hash(HELPER), headers]
+    if not supports_page(request.headers.get("user-agent")):
+        headers, body = {"Content-Type": "text/plain; charset=utf-8"}, "Open this in Chrome or Edge"
+    elif request.url.path.endswith("/shell"):
+        # TLS may end at the login proxy. Both addresses inherit the browser's scheme.
+        host = request.url.netloc
+        if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?", host):
+            return Response(status_code=404)
+        path = quote(request.url.path.removesuffix("/shell"), safe="/")
+        headers, body = shell_headers(host + path), shell_document(path)
+    key.extend([headers, hashlib.sha256(body.encode()).hexdigest()])
+    tag = '"' + hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest() + '"'
+    headers.update({"Cache-Control": "private, no-cache", "ETag": tag, "Vary": "User-Agent"})
+    if tag in [v.strip() for v in request.headers.get("if-none-match", "").split(",")]:
+        return Response(status_code=304, headers=headers)
+    return Response(body, headers=headers)

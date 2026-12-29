@@ -398,6 +398,7 @@ async def test_another_decision_turn_proposes_as_before(runner):
     assert staged == PROPOSED | {
         "complete_initiation",
         "compose_surface",
+        "publish_page",
         "create_censor",
         "dag_manage",
         "heartbeat_check_manage",

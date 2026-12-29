@@ -130,6 +130,7 @@ _DURABLE_ARGS: dict[str, dict[str, str]] = {
     "dag_create": {"name": _HASH, "nodes": _HASH},
     "dag_manage": {"action": _WORD, "dag_id": _DAG_ID, "node_name": _HASH},
     "push_surface": {"template": _WORD, "dedup_key": _HASH, "params": _HASH},
+    "publish_page": {"dedup_key": _HASH},
     "compose_surface": {"archetype": _WORD, "dedup_key": _HASH, "intent": _HASH, "data_sources": _HASH},
     "resolve_decisions": {"resolutions": _RESOLUTIONS},
     "ingest_document": {"source_ref": _SOURCE, "episode_id": _UUID, "content": _HASH},
@@ -561,6 +562,8 @@ def detail_text(text: str, cap: int) -> str:
 
 def detail_input(tool_name: str, tool_input: dict[str, Any]) -> str:
     """The text the model sent for a call, redacted and bounded."""
+    if tool_name == "publish_page":
+        return "{}"
     code = None
     if is_shell_call(tool_name):
         code = tool_input.get("command") or tool_input.get("cmd")

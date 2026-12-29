@@ -500,7 +500,7 @@ class ToolDispatcher:
 
     # Tools that read the injected ``_is_background`` flag (#541/#642 decision
     # resolution; F092.1 compose_surface origin). One set for every consumer.
-    _BACKGROUND_AWARE_TOOLS: frozenset[str] = frozenset({"resolve_decisions", "compose_surface"})
+    _BACKGROUND_AWARE_TOOLS: frozenset[str] = frozenset({"resolve_decisions", "compose_surface", "publish_page"})
 
     def __init__(
         self,
@@ -827,6 +827,8 @@ class ToolDispatcher:
             if name == "read_email":
                 return "No mailbox login is configured.", True
             return f"Unknown tool: {name}", True
+        if name == "publish_page" and (ctx.kind == "mcp" or ctx.outside):
+            return "Only chat and internal tasks can publish pages.", True
         handler = self._handlers[name]
         try:
             # Guard the **args unpacking below: validate schema-required keys
@@ -1085,7 +1087,7 @@ class ToolDispatcher:
                     "_context_kind": ctx.kind,
                     "_root_intention": str(ctx.root_intention_id) if ctx.root_intention_id else None,
                 }
-            if session_id is not None and name in ("push_surface", "compose_surface"):
+            if session_id is not None and name in ("push_surface", "compose_surface", "publish_page"):
                 # F092: surfaces record the chat session that pushed them so
                 # a companion card can be traced back to its conversation.
                 args = {**args, "_session_id": session_id}

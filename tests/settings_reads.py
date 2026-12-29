@@ -56,6 +56,7 @@ DYNAMIC_ALLOWLIST = frozenset(
 # copies its interval when it is built, and main._hook_check_intervals pushes every later change to the running check.
 HOOKED_START_READS = frozenset(
     {
+        ("a2ui_page_cards_enabled", "nous/a2ui/page_publish.py", "register_page_tool"),
         ("heartbeat_health_interval", "nous/heartbeat/checks.py", "HealthCheck.__init__"),
         ("heartbeat_self_initiated_interval", "nous/heartbeat/checks.py", "SelfInitiatedCheck.__init__"),
     }

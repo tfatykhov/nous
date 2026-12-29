@@ -100,6 +100,7 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "ingest_document": _reach(_WRITE_OUT, private=False, out=False),
     "resolve_decisions": _reach(_WRITE_C, private=False, out=False),
     "push_surface": _reach(_WRITE, private=False, out=False),
+    "publish_page": _reach(_WRITE, private=True, out=True),
     "compose_surface": _reach(_WRITE, private=True, out=True),  # reads memory, can run a script, can store a task
     "dag_manage": _reach(_WRITE, private=True, out=False),  # other work's results
     # F111: a ledger row with a deadline. _WRITE, not _SPAWN: it starts no work, so every context may call it.

@@ -5148,6 +5148,22 @@ class Settings(BaseSettings):
     # F092.1: max live micro-app surfaces. On overflow the least-recently-touched app (updated_at — refresh/refine bump
     # it) is resolved with a deleteSurface and a server log line. 'Until you close it' is honored for everything
     # plausibly still in use; it does not mean unbounded accumulation.
+    a2ui_page_cards_enabled: bool = Field(
+        default=False, description="Let Nous publish and display self-contained HTML pages in the companion.",
+    )
+    a2ui_page_cards_ask_first: bool = Field(
+        default=True, description="Ask before opening a new page, but allow updates to an open page.",
+    )
+    a2ui_max_live_pages: int = Field(
+        default=3, ge=1, le=50, description="Close the least recently updated page when this limit is exceeded.",
+    )
+    a2ui_page_max_bytes: int = Field(
+        default=5_000_000, ge=1, le=5_000_000, description="The largest HTML file Nous may publish, in bytes.",
+    )
+    a2ui_page_publish_timeout_seconds: int = Field(
+        default=300, ge=10, le=900, description="How long Nous can spend checking and publishing a page.",
+    )
+
     a2ui_max_live_apps: int = Field(
         default=8,
         ge=1,

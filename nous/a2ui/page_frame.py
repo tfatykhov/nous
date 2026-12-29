@@ -69,7 +69,7 @@ def shell_document(page_url: str) -> str:
 
 
 def shell_headers(page_url: str) -> dict[str, str]:
-    """``page_url``: the exact, absolute address of this page version, the only one its frame may show."""
+    """``page_url``: the exact host and path of this page version. Omit the scheme behind a TLS proxy."""
     return {
         **_COMMON,
         "Content-Security-Policy": (

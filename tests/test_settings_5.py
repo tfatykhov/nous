@@ -10,6 +10,7 @@ import datetime
 import re
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -42,6 +43,11 @@ LIVE_5 = frozenset(
         "heartbeat_dynamic_sync_ticks",
         "a2ui_compose_timeout_seconds",
         "a2ui_app_stale_after_s",
+        "a2ui_page_cards_enabled",
+        "a2ui_page_cards_ask_first",
+        "a2ui_max_live_pages",
+        "a2ui_page_max_bytes",
+        "a2ui_page_publish_timeout_seconds",
         "a2ui_max_live_apps",
         "a2ui_push_timeout_seconds",
         "a2ui_outbox_replay_window",
@@ -174,7 +180,7 @@ def _funcs(found: settings_reads.Scan, key: str) -> set[tuple[str, str]]:
 def test_the_cards_hold_this_batchs_keys_in_their_groups_and_one_waits_for_a_restart():
     # mutant: a key left out, put in another card, marked to apply at once although its reader copies it at start, or
     # a deferred key (a security family, a limit, a pre-load read) registered anyway
-    assert len(KEYS_5) == 25 and len(RESTART_5) == 1
+    assert len(KEYS_5) == 30 and len(RESTART_5) == 1
     for key in KEYS_5:
         row = by(key)
         assert row is not None, key
@@ -272,6 +278,11 @@ ROWS_5: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
     "a2ui_compose_timeout_seconds": (5, 300, ("a2ui_enabled", "a2ui_compose_enabled")),
     "a2ui_app_stale_after_s": (60, 604800, ("a2ui_enabled", "a2ui_compose_enabled")),
     # micro apps exist only through the composer
+    "a2ui_page_cards_enabled": (None, None, ("a2ui_enabled",)),
+    "a2ui_page_cards_ask_first": (None, None, ("a2ui_page_cards_enabled",)),
+    "a2ui_max_live_pages": (1, 50, ("a2ui_page_cards_enabled",)),
+    "a2ui_page_max_bytes": (1, 5000000, ("a2ui_page_cards_enabled",)),
+    "a2ui_page_publish_timeout_seconds": (10, 900, ("a2ui_page_cards_enabled",)),
     "a2ui_max_live_apps": (1, 50, ("a2ui_enabled", "a2ui_compose_enabled")),
     "a2ui_push_timeout_seconds": (1, 120, ("a2ui_enabled", "a2ui_push_enabled")),
     "a2ui_outbox_replay_window": (1, 10000, ("a2ui_enabled",)),
@@ -480,6 +491,26 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
             patch.object(PushService, "_send_one", AsyncMock()),
         ):
             await push._send({"k": "v"}, ttl_seconds=60, high_priority=False)
+        if on("a2ui_page_cards_enabled"):
+            from nous.a2ui import page_checks
+            from nous.a2ui.page_publish import register_page_tool
+            from nous.api.tools import ToolDispatcher
+
+            dispatcher = ToolDispatcher()
+            spy._build(lambda: register_page_tool(dispatcher, service, None))
+            service._heart = SimpleNamespace(censors=SimpleNamespace(page_blocked=AsyncMock(return_value=False)))
+            with (
+                TemporaryDirectory() as workspace,
+                patch.object(settings, "workspace_dir", workspace),
+                patch.object(page_checks, "read_html", return_value="<html></html>"),
+                patch.object(page_checks, "trial", AsyncMock()),
+                patch.object(service, "push_built", AsyncMock(return_value="test")),
+            ):
+                result, error = await dispatcher.dispatch(
+                    "publish_page", {"file_path": "demo.html", "title": "Demo", "summary": "Map", "reason": "Draw"}
+                )
+                assert not error, result
+                await service._reconcile_cap("page")
         # micro apps (main builds the composer under a2ui_compose_enabled): a compose's time budget, its fallback
         # screen and the cap on open apps checked after it is pushed
         if on("a2ui_compose_enabled"):

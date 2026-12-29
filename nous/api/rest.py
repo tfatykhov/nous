@@ -4239,6 +4239,15 @@ def create_app(
         service, _ = resolved
         return JSONResponse(await service.live_index())
 
+    @companion.needed("/a2ui/pages/{surface_id}/{version}")
+    async def a2ui_page(request: Request, caller: Caller) -> Response:
+        from nous.a2ui.pages import page_response
+
+        resolved = _a2ui_services()
+        if resolved is None:
+            return Response(status_code=404)
+        return await page_response(resolved[0], request)
+
     @companion.needed("/a2ui/surfaces/{surface_id}")
     async def a2ui_surface_snapshot(request: Request, caller: Caller) -> JSONResponse:
         """GET /a2ui/surfaces/{surface_id} — full createSurface snapshot."""
@@ -4487,6 +4496,8 @@ def create_app(
         Route("/health", health),
         # F092: A2UI companion — detail before list (Starlette top-down matching)
         Route("/a2ui/stream", a2ui_stream),
+        Route("/a2ui/pages/{surface_id}/{version:int}/shell", a2ui_page),
+        Route("/a2ui/pages/{surface_id}/{version:int}", a2ui_page),
         Route("/a2ui/surfaces/{surface_id}", a2ui_surface_snapshot),
         Route("/a2ui/surfaces", a2ui_surfaces_index),
         Route("/a2ui/action", a2ui_action, methods=["POST"]),

@@ -344,6 +344,16 @@
     }
   },
   "nous_core": {
+    "PageFrame": {
+      "status": "unsupported",
+      "props": {
+        "id": "ignored:web-only",
+        "version": "ignored:web-only",
+        "summary": "ignored:web-only",
+        "minHeight": "ignored:web-only",
+        "links": "ignored:web-only"
+      }
+    },
     "ApprovalPanel": {
       "status": "ported",
       "props": {

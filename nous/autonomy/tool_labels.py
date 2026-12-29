@@ -17,6 +17,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "commit": "Record a commitment",
         "commitment_close": "Close a commitment",
         "complete_initiation": "Finish first-time setup",
+        "publish_page": "Publish an offline page",
         "compose_surface": "Build a companion app",
         "create_censor": "Create a censor",
         "dag_create": "Start a workflow",

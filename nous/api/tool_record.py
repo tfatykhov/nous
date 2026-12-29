@@ -31,6 +31,8 @@ def _cut(value: Any, limit: int) -> Any:
 
 def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, str | None]:
     """``(input, result)`` of a call as its record keeps them: unchanged for any other tool."""
+    if name == "publish_page":
+        return {}, ""
     if google_tool(name):
         return {}, ""
     if name == "read_email":

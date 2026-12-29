@@ -55,6 +55,7 @@ NAMES = [
         "show_chart",  # only an owner chat stream offers charts
         "show_web_media",
         "ask_with_card",
+        "publish_page",  # F130, registered only when page cards are on
         "message_nous",  # only with a connected person
     )
 ]

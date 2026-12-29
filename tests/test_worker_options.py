@@ -103,13 +103,13 @@ def test_a_class_that_states_no_reach_counts_as_both(monkeypatch):
 
 # What each handler returns and sends, held here so a change of one is a change of both.
 PRIVATE = {"recall_deep", "read_file", "get_procedure", "list_tasks", "list_decisions", "db_query", "learn_fact"}
-PRIVATE |= {"cancel_task", "heartbeat_check_manage", "dag_manage", "compose_surface"}
+PRIVATE |= {"cancel_task", "heartbeat_check_manage", "dag_manage", "compose_surface", "publish_page"}
 PRIVATE |= {"read_email", "run_python", "bash", "spawn_task", "spawn_sync", "send_file", "send_email", "message_nous"}
 OUT = {"web_search", "web_fetch", "browser_task", "learn_skill", "compose_surface", "run_python", "bash", "spawn_task"}
 OUT |= {"read_email", "spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "send_file", "send_email"}
 # What is put in the sandbox can be sent from there.
 BOX = {"box_run", "box_keep"}
-OUT |= BOX | {"message_nous"}
+OUT |= BOX | {"message_nous", "publish_page"}
 
 
 def test_the_reach_of_each_tool():
@@ -158,6 +158,7 @@ def test_the_parameters_of_the_tools_on_the_sending_side():
 RUNS_OR_STARTS = {
     "bash",  # a command
     "run_python",  # a script
+    "publish_page",  # runs the document in Chromium before publishing
     "compose_surface",  # a data source can run a script, an action stores a task
     "push_surface",  # registers findings the heartbeat follows up, a button restarts a workflow step
     "spawn_task",

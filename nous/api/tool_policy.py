@@ -96,6 +96,7 @@ INTERNAL_ONLY_DENYLIST: frozenset[str] = frozenset(
         "dag_manage",
         "push_surface",
         "compose_surface",
+        "publish_page",
         "bash",
         "run_python",
         "spawn_sync",

@@ -3372,6 +3372,18 @@ SETTINGS: tuple[Setting, ...] = (
             604800,
             depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
+        Setting("a2ui_page_cards_enabled", "Allow offline HTML pages", depends_on=("a2ui_enabled",)),
+        Setting("a2ui_page_cards_ask_first", "Ask before opening a new page", depends_on=("a2ui_page_cards_enabled",)),
+        Setting(
+            "a2ui_max_live_pages", "Pages kept open at once", "pages", 1, 50, depends_on=("a2ui_page_cards_enabled",),
+        ),
+        Setting(
+            "a2ui_page_max_bytes", "Maximum page size", "bytes", 1, 5_000_000, depends_on=("a2ui_page_cards_enabled",),
+        ),
+        Setting(
+            "a2ui_page_publish_timeout_seconds", "Time to publish a page", "seconds", 10, 900,
+            depends_on=("a2ui_page_cards_enabled",),
+        ),
         Setting(
             "a2ui_max_live_apps",
             "Apps kept open at once",

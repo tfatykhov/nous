@@ -76,6 +76,8 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/schedules/{id}/run"): OWNER,
     # Companion
     ("GET", "/a2ui/stream"): COMPANION_PROOF,
+    ("GET", "/a2ui/pages/{surface_id}/{version:int}/shell"): COMPANION_PROOF,
+    ("GET", "/a2ui/pages/{surface_id}/{version:int}"): COMPANION_PROOF,
     ("GET", "/a2ui/surfaces/{surface_id}"): COMPANION_PROOF,
     ("GET", "/a2ui/surfaces"): COMPANION_PROOF,
     ("GET", "/companion/previews/{key}"): COMPANION_PROOF,

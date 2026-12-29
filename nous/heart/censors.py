@@ -363,6 +363,36 @@ class CensorManager:
 
         return [(censors[cid], similarities[cid]) for cid in ids if cid in censors]
 
+    async def page_blocked(self, all_text: str, visible: str) -> bool:
+        """Strict stop checks. Never embed the source code or silently skip a failed check."""
+        async with self.db.session() as session:
+            stops = (
+                Censor.agent_id == self.agent_id,
+                Censor.active.is_(True),
+                Censor.action.in_(("abort", "refuse")),
+            )
+            rules = list(await session.scalars(select(Censor.trigger_pattern).where(*stops)))
+            if not rules:
+                return False
+            for pattern in rules:
+                expression = re.compile(pattern, re.IGNORECASE)
+                for start in range(0, len(all_text), _MAX_REGEX_INPUT_LEN - 200):
+                    if expression.search(all_text[start:start + _MAX_REGEX_INPUT_LEN]):
+                        return True
+            if not visible:
+                return False
+            live = await vector_slot(session, self.agent_id)
+            missing = select(Censor.id).where(*stops, live.orm(Censor).is_(None)).limit(1)
+            if not self.embeddings or await session.scalar(missing) is not None:
+                raise RuntimeError("Page stop checks require embeddings")
+            for start in range(0, len(visible), 1600):
+                vector = await embed_query(self.embeddings, visible[start:start + 1800], fail_fast=True)
+                if not vector:
+                    raise RuntimeError("Incomplete page check")
+                if await self._semantic_match(vector, None, session, stops_only=True):
+                    return True
+        return False
+
     async def _keyword_match(
         self,
         text_input: str,
