@@ -1,0 +1,29 @@
+name: Page isolation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  page-isolation:
+    name: Page isolation in Playwright
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest "playwright>=1.64,<1.65"
+      - run: python -m playwright install --with-deps chromium firefox webkit
+      - name: Exercise the shell and page using synthetic fixtures only
+        env:
+          NOUS_REQUIRE_PAGE_BROWSERS: "1"
+        run: xvfb-run -a python -m pytest --noconftest -q -s tests/test_a2ui_page_isolation.py
