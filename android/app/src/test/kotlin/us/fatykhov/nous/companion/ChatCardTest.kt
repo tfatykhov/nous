@@ -385,7 +385,7 @@ class ChatCardTest {
         show(place(APP))
         rule.onNodeWithText("Close for good").performClick()
         confirm().performClick()
-        until("it is told") { says("Nous did not close this app. Press again to retry.") }
+        until("it is told") { says("Nous did not close it. Press again to retry.") }
     }
 
     @Test fun close_for_good_is_not_sent_once_the_connection_is_gone() {

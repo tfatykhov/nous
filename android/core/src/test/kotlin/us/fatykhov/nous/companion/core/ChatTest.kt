@@ -207,6 +207,18 @@ class ChatTest {
         assertEquals(listOf(LIST, "$LIST?after=102&seen=k7-31", "$LIST?after=218&seen=k7-152"), server.log)
     }
 
+    @Test fun an_approved_page_takes_the_place_of_its_approval_in_a_reply_that_was_finished() = runTest {
+        fun reply(rev: String, reset: Boolean, id: String, title: String, kind: String) = res(200, """{"rev":"$rev","reset":$reset,"more":false,"messages":[
+            {"id":11,"role":"user","origin":"companion","status":"done","at":"2030-01-02T10:00:00Z","parts":[{"type":"text","text":"Show me the garden."}]},
+            {"id":12,"role":"assistant","origin":"companion","status":"done","at":"2030-01-02T10:00:01Z","parts":[{"type":"text","text":"Here it is."},{"type":"surface","surface_id":"$id","title":"$title","kind":"$kind"}]}]}""")
+        val server = ChatServer(LIST to reply("k1-4", false, "a:nous:approval:1", "Open page", "approval"), "$LIST?after=12&seen=k1-4" to reply("k1-5:1", true, "a:nous:page:2", "Garden", "page"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        assertEquals(listOf(11L, 12L), chat.ids)
+        assertEquals(listOf("a:nous:page:2" to "page"), chat.messages.last().parts.filterIsInstance<ChatPart.Surface>().map { it.surfaceId to it.kind })
+        assertEquals("$LIST?after=12&seen=k1-5%3A1", server.log.last())
+    }
+
     @Test fun reading_on_cut_off_is_taken_up_where_it_stopped() = runTest {
         val requests = listOf(
             LIST to page("sent-2-comes-back"),

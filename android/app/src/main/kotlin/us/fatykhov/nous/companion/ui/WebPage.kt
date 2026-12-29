@@ -149,4 +149,4 @@ internal fun fetched(client: OkHttpClient, address: String, never: Set<String>):
     return nothing()
 }
 
-private fun nothing() = WebResourceResponse("text/plain", "utf-8", 403, "Not loaded", emptyMap(), "".byteInputStream())
+internal fun nothing() = WebResourceResponse("text/plain", "utf-8", 403, "Not loaded", emptyMap(), "".byteInputStream())

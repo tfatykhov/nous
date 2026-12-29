@@ -88,6 +88,13 @@ class PushAndTapTest {
         assertEquals(emptyList<String>(), shown())
     }
 
+    @Test fun an_open_page_does_not_cover_what_a_tap_brings() {
+        val screen = Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java)).setup()
+        app.graph.page = "owner:nous:page:garden"
+        screen.newIntent(Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://s/another")))
+        assertNull(app.graph.page)
+    }
+
     /** Two people. The first is on the screen, the second has the screen lock on. */
     private fun two(): Pair<AppGraph, AppGraph> {
         app.applicationInfo.flags = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE.inv()   // as the app that is given out

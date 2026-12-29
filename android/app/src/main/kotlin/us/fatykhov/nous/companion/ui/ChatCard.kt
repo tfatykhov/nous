@@ -212,9 +212,9 @@ private fun updated(host: SurfaceHost, header: String): String {
     return FreshnessFormatter.format(at, System.currentTimeMillis(), staleAfterS ?: FreshnessFormatter.DEFAULT_STALE_AFTER_S).label
 }
 
-/** Asks first, then closes the app, once. [failed] gets what went wrong, and null when it is tried again. */
+/** Asks first, then closes the app or the page, once. [failed] gets what went wrong, and null when it is tried again. */
 @Composable
-private fun CloseForGood(name: String, footer: String, failed: (ActionResult?) -> Unit) {
+internal fun CloseForGood(name: String, footer: String, failed: (ActionResult?) -> Unit) {
     val host = LocalSurfaceHost.current; val graph = host.graph
     var asked by remember { mutableStateOf(false) }
     val ready = rememberShown(host) { host.surfaceId !in graph.sending && graph.store.connection == Connection.LIVE }
@@ -234,7 +234,7 @@ private fun CloseForGood(name: String, footer: String, failed: (ActionResult?) -
                 try {
                     graph.engine.postAction(host.surfaceId, "app.close", footer, JsonObject(emptyMap())).let {
                         // Nous can take the press and still not close the app. Only `resolved` says that it is gone.
-                        if (!it.ok || it.resolved != true) failed(it.copy(message = it.message.ifEmpty { "Nous did not close this app. Press again to retry." }))
+                        if (!it.ok || it.resolved != true) failed(it.copy(message = it.message.ifEmpty { "Nous did not close it. Press again to retry." }))
                     }
                 } finally {
                     graph.sending.remove(host.surfaceId)

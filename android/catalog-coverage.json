@@ -348,10 +348,10 @@
       "status": "ported",
       "props": {
         "id": "ignored:web-only",
-        "version": "ignored:web-only",
+        "version": "handled",
         "summary": "handled",
-        "minHeight": "ignored:web-only",
-        "links": "ignored:web-only"
+        "minHeight": "ignored:the page has the whole screen",
+        "links": "handled"
       }
     },
     "ApprovalPanel": {
