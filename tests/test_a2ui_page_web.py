@@ -230,6 +230,7 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 await check_heights(tab)
                 await tab.close()
                 await check_chat_page(browser, app.state.owner_chat, w, serve, base, captures, monkeypatch)
+                await check_live_page(browser, w, serve, base, captures)
             finally:
                 await browser.close()
                 await store.close()
@@ -332,3 +333,104 @@ async def check_chat_page(browser, chat, w, serve, base, captures, monkeypatch):
         await reply.get_by_text("Shown again further down.").wait_for()
         await tab.close()
     await chat.close()
+
+
+async def check_live_page(browser, w, serve, base, captures):
+    async def sample(params):
+        nonlocal count
+        count += 1
+        if count > 2:
+            raise RuntimeError("Sample source offline")
+        return count + 4
+
+    async def goal(params):
+        return "Check the planting trays"
+
+    w.service.page_sources.register("schedules", sample)
+    w.service.page_sources.register("facts_search", goal)
+    w.path.write_text("""<!doctype html><html><style>
+    body{margin:0;background:#edf5eb;color:#153630;font:16px system-ui;padding:26px;border-radius:14px}
+    h1{margin:0;font-size:24px} strong{font-size:46px;display:block;margin-top:18px}
+    progress{width:100%;accent-color:#237150} p{margin-bottom:0}
+    </style><body><h1>Greenhouse rounds</h1><strong></strong> checks scheduled
+    <progress max="8"></progress><p>Next round</p><b>See the garden notes</b>
+    <script>
+    nous.onData(model=>{
+      document.querySelector('strong').textContent=model.count;
+      document.querySelector('progress').value=model.count;
+    });
+    nous.ready();
+    nous.query('note',{q:'garden'}).then(note=>document.querySelector('b').textContent=note).catch(()=>{});
+    </script></body></html>""")
+    for width in (390, 1254):
+        count = 0
+        pending = await w.send(
+            title="Garden planner",
+            summary="Today’s rounds and the next task from your notes.",
+            reason="Track the rounds on a custom progress display.",
+            dedup_key=f"garden-{width}",
+            data_sources=[{"key": "count", "source": "schedules"}],
+            refresh_seconds=15,
+            queries=[
+                {
+                    "source": "facts_search",
+                    "id": "note",
+                    "example": {"q": "garden"},
+                    "inputs": {"q": {"type": "text", "max_length": 20}},
+                }
+            ],
+        )
+        tab = await browser.new_page(
+            viewport={"width": width, "height": 930},
+            user_agent="Chrome/156.0",
+            service_workers="block",
+            reduced_motion="reduce",
+        )
+        tab.set_default_timeout(22000)
+        await tab.route("**/*", serve)
+        await tab.add_init_script("""window.EventSource=class extends EventTarget {
+          constructor(){super();window.events=this;setTimeout(()=>this.onopen?.(),20)} close(){}
+        };""")
+
+        async def shot(stage):
+            await tab.wait_for_timeout(650)
+            await tab.screenshot(path=captures / f"live-{stage}-{width}.png")
+
+        url = base + "companion.html#/s/"
+        await tab.goto(url + pending["surface_id"])
+        await tab.get_by_text("This page can read:", exact=False).first.wait_for()
+        await shot("ask")
+        async with tab.expect_response("**/a2ui/action") as response:
+            await tab.get_by_role("button", name="Allow", exact=True).first.click()
+        assert (await response.value).ok
+        sid = next(
+            s.surface_id for s in await w.surfaces() if s.title == "Garden planner" and s.dedup_key.endswith(str(width))
+        )
+        await tab.goto(url + sid)
+        await tab.reload()
+        await tab.get_by_text("Reads: Your tasks", exact=False).first.wait_for()
+        await shot("closed")
+        queue = w.service.subscribe()
+        try:
+            await tab.get_by_role("button", name="Open", exact=True).first.click()
+            frame = tab.frame_locator("iframe").frame_locator("iframe")
+            await frame.get_by_text("Check the planting trays").wait_for()
+            assert (await frame.locator("strong").text_content()) == "5"
+            async with tab.expect_response("**/a2ui/call") as response:
+                pass
+            assert (await response.value).ok
+            seq, envelope = queue.get_nowait()
+            assert envelope["updateDataModel"]["value"]["count"] == 6
+            await tab.evaluate(
+                """([id, message])=>window.events.dispatchEvent(new MessageEvent('a2ui',
+                {lastEventId:String(id),data:JSON.stringify(message)}))""",
+                [seq, envelope],
+            )
+            await frame.get_by_text("6", exact=True).wait_for()
+            await shot("updated")
+            await tab.get_by_text("Could not update.", exact=False).first.wait_for()
+            await frame.get_by_text("6", exact=True).wait_for()
+            await shot("failed")
+        finally:
+            w.service.unsubscribe(queue)
+            await tab.close()

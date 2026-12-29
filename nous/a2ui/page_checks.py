@@ -130,7 +130,7 @@ def read_html(workspace, name, limit):
         raise PageError("Save the HTML as UTF-8.") from None
 
 
-async def trial(content: PageContent, data: dict, modules: list[str], folder: Path):
+async def trial(content: PageContent, data: dict, modules: list[str], folder: Path, *, examples=None):
     """Hand the browser three in-memory responses. No server or workspace file access."""
     from playwright.async_api import async_playwright
 
@@ -144,6 +144,8 @@ async def trial(content: PageContent, data: dict, modules: list[str], folder: Pa
       window.flags={ready:false,error:false};
       window.onmessage=e=>{
         if (e.source!==frame.contentWindow.frames[0]) return;
+        if (e.data?.type==='query' && Object.hasOwn(window.examples || {}, e.data.query))
+          e.source.postMessage({type:'answer',id:e.data.id,ok:true,data:examples[e.data.query]},'*');
         if (e.data?.type==='ready') flags.ready=true;
         if (e.data?.type==='error') flags.error=true;
       };
@@ -178,9 +180,9 @@ async def trial(content: PageContent, data: dict, modules: list[str], folder: Pa
                     async with asyncio.timeout(10):
                         await tab.goto(origin)
                         await tab.evaluate(
-                            """data=>document.querySelector('iframe').contentWindow.frames[0]
-                        .postMessage({type:'init',data,theme:{}},'*')""",
-                            data,
+                            """([data,examples])=>{window.examples=examples;document.querySelector('iframe').contentWindow.frames[0]
+                        .postMessage({type:'init',data,theme:{},...(Object.keys(examples).length?{can:['query']}:{})},'*')}""",
+                            [data, examples or {}],
                         )
                         await tab.wait_for_function("flags.ready || flags.error", timeout=0)
                 except TimeoutError:

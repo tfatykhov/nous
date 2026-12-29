@@ -7,12 +7,13 @@ pattern (P1-1).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.embeddings import EmbeddingProvider, embed_query
@@ -83,6 +84,7 @@ class CensorManager:
     ) -> None:
         self.db = db
         self.embeddings = embeddings
+        self._page_passes: dict[bytes, None] = {}
         self.agent_id = agent_id
         self._embed_text_mode = embed_text_mode
 
@@ -371,10 +373,12 @@ class CensorManager:
                 Censor.active.is_(True),
                 Censor.action.in_(("abort", "refuse")),
             )
-            rules = list(await session.scalars(select(Censor.trigger_pattern).where(*stops)))
+            # PostgreSQL row versions include changes to vectors as well as patterns.
+            rules = (await session.execute(select(Censor.trigger_pattern, Censor.id, literal_column("xmin::text"))
+                                           .where(*stops).order_by(Censor.id))).all()
             if not rules:
                 return False
-            for pattern in rules:
+            for pattern, _, _ in rules:
                 expression = re.compile(pattern, re.IGNORECASE)
                 for start in range(0, len(all_text), _MAX_REGEX_INPUT_LEN - 200):
                     if expression.search(all_text[start:start + _MAX_REGEX_INPUT_LEN]):
@@ -385,12 +389,18 @@ class CensorManager:
             missing = select(Censor.id).where(*stops, live.orm(Censor).is_(None)).limit(1)
             if not self.embeddings or await session.scalar(missing) is not None:
                 raise RuntimeError("Page stop checks require embeddings")
+            digest = hashlib.sha256(repr((rules, live, visible)).encode()).digest()
+            if digest in self._page_passes:
+                return False
             for start in range(0, len(visible), 1600):
                 vector = await embed_query(self.embeddings, visible[start:start + 1800], fail_fast=True)
                 if not vector:
                     raise RuntimeError("Incomplete page check")
                 if await self._semantic_match(vector, None, session, stops_only=True):
                     return True
+            if len(self._page_passes) >= 64:
+                self._page_passes.pop(next(iter(self._page_passes)))
+            self._page_passes[digest] = None
         return False
 
     async def _keyword_match(

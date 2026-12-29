@@ -170,6 +170,7 @@ class ActionRouter:
         # an empty window is dropped.
         self._windows: dict[str, list[float]] = {}
         self._recent: list[float] = []
+        self._read_windows: dict[str, list[float]] = {}
         self._rate_lock = asyncio.Lock()
         self._clock: Callable[[], float] = time.monotonic
         # F092.2: strong refs to agent-action watcher tasks — asyncio holds
@@ -232,7 +233,7 @@ class ActionRouter:
         function_call_id = call.get("functionCallId") or ""
         call_function = call.get("callFunction") or {}
         name = call_function.get("call") or ""
-        args = call_function.get("args") or {}
+        args = call_function.get("args", {})
         if not surface_id or not function_call_id or not name:
             return 400, _fn_err(
                 function_call_id,
@@ -253,15 +254,35 @@ class ActionRouter:
             return 404, _fn_err(function_call_id, "INVALID_FUNCTION_CALL", "surface not found or not live")
 
         nonce = ((body.get("metadata") or {}).get("extensions") or {}).get("com_nous_nonce")
+        page = surface.kind == "page"
         if nonce != surface.nonce:
-            return 403, _fn_err(function_call_id, "INVALID_FUNCTION_CALL", "surface nonce missing or stale")
+            return 422 if page else 403, _fn_err(
+                function_call_id, "INVALID_FUNCTION_CALL", "surface nonce missing or stale"
+            )
 
-        if not await self._rate_ok(caller):
+        if page and (not self._settings.a2ui_page_cards_enabled or name not in ("app.refresh", "app.query")):
+            return 404, _fn_err(function_call_id, "UNKNOWN_FUNCTION", "Unavailable for this page")
+        if not page:
+            args = args or {}
+        if page and (
+            not isinstance(args, dict)
+            or (name == "app.refresh" and args and (set(args) != {"auto"} or args["auto"] is not True))
+        ):
+            return 422, _fn_err(function_call_id, "INVALID_FUNCTION_CALL", "Invalid page arguments")
+        read = page and (name == "app.query" or args.get("auto") is True)
+        if not await self._rate_ok(caller, read=read):
             return 429, _fn_err(function_call_id, "RATE_LIMITED", "too many calls; slow down")
 
-        if surface.kind == "page" and (name != "app.refresh" or not self._settings.a2ui_page_cards_enabled):
-            return 404, _fn_err(function_call_id, "UNKNOWN_FUNCTION", "Unavailable for this page")
         meta = self._functions.get(name)
+        if page:
+            from .page_calls import query, refresh
+
+            async def page_call(ctx):
+                if name == "app.query":
+                    return await query(self._service, surface, args)
+                return await refresh(self._service, surface, read)
+
+            meta = _FunctionMeta(page_call, mutating=not read)
         if meta is None:
             return 404, _fn_err(function_call_id, "UNKNOWN_FUNCTION", f"no agent function {name!r}")
 
@@ -545,11 +566,17 @@ class ActionRouter:
 
     # -------------------------------------------------------------- plumbing
 
-    async def _rate_ok(self, caller: str = "anonymous") -> bool:
+    async def _rate_ok(self, caller: str = "anonymous", *, read: bool = False) -> bool:
         """Take one slot for ``caller``: allowed when its own window holds fewer than ``a2ui_action_rate_per_minute``
         and the process's fewer than ``RATE_CEILING_FACTOR`` times that. A refusal takes no slot."""
         async with self._rate_lock:
             now = self._clock()
+            if read:
+                own = [t for t in self._read_windows.get(caller, []) if now - t < RATE_WINDOW_SECONDS]
+                if len(own) >= 60:
+                    return False
+                self._read_windows[caller] = [*own, now]
+                return True
             for key in list(self._windows):
                 kept = [t for t in self._windows[key] if now - t < RATE_WINDOW_SECONDS]
                 if kept:
@@ -568,6 +595,7 @@ class ActionRouter:
     def forget_caller(self, caller: str) -> None:
         """Drop ``caller``'s window (a revoked device's)."""
         self._windows.pop(caller, None)
+        self._read_windows.pop(caller, None)
 
     async def _audit(
         self,
@@ -646,7 +674,8 @@ def _register_default_handlers(router: ActionRouter) -> None:
 
             try:
                 request = (ctx.surface.app_spec or {}).get("page_request", {})
-                if option == "card" and request.get("origin") == "chat" and ctx.page_reply:
+                suggest_card = not request.get("previous") and request.get("origin") == "chat"
+                if option == "card" and suggest_card and ctx.page_reply:
                     if not await ctx.page_reply(ctx.surface):
                         return ActionResult(ok=False, message="Nous is still answering. Try again in a moment.")
                     result = "Sent to chat"
@@ -1966,32 +1995,15 @@ def _register_micro_app_functions(router: ActionRouter) -> None:
             raise ValueError("the previous agent action is still finishing — try again in a moment")
 
     async def app_refresh(ctx: ActionContext) -> Any:
-        if router._composer is None and ctx.surface.kind != "page":
+        if router._composer is None:
             raise ValueError("micro-app composer unavailable")
         await _gate_pending_action(ctx)
         spec = ctx.surface.app_spec or {}
         # Re-runs the DECLARED sources only — no LLM. With model-supplied
         # data, "refresh" would replay whatever the model said last time;
         # with sources it is a real re-read (F092.1 §3.6).
-        if ctx.surface.kind == "page":
-            from .page_publish import resolve_data
-
-            if not spec.get("data_sources"):
-                raise ValueError("Fixed pages have no live sources to refresh")
-            patches = await resolve_data(router._service, spec["data_sources"])
-        else:
-            patches = await router._composer.refresh_data(spec)
-        # Censor the fresh content BEFORE it reaches a client (rev-arch P1:
-        # refreshed source data is bulk memory content — facts, findings,
-        # episode summaries — exactly the class the push gate was written
-        # for, and update_data has no gate of its own).
-        if ctx.surface.kind == "page":
-            from .page_publish import check_refresh
-
-            await check_refresh(router._service, ctx.surface, patches)
-            reason = None
-        else:
-            reason = await router._service.censor_prose(json.dumps(patches, default=str), where="refresh")
+        patches = await router._composer.refresh_data(spec)
+        reason = await router._service.censor_prose(json.dumps(patches, default=str), where="refresh")
         if reason is not None:
             raise ValueError(f"refresh blocked by censor: {reason}")
         # handle_call is lockless because most functions are read-only —

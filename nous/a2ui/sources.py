@@ -154,7 +154,7 @@ class SourceRegistry:
         return sorted(self._fetchers)
 
     async def resolve(
-        self, data_sources: list[dict], *, for_compose: bool = True
+        self, data_sources: list[dict], *, for_compose: bool = True, page: bool = False, query: bool = False
     ) -> dict[str, Any]:
         """Resolve declared sources into data-model subtrees keyed by `key`.
 
@@ -174,6 +174,8 @@ class SourceRegistry:
         # CHAR budget, and the collision would make these timeout messages
         # report byte counts as seconds from the second source onward.
         time_budget = _source_budget_seconds(self._settings, for_compose=for_compose)
+        if query:
+            time_budget = min(time_budget, 20)
         deadline = time.monotonic() + time_budget
         for decl in data_sources:
             key = str(decl.get("key") or "")
@@ -202,6 +204,9 @@ class SourceRegistry:
             # of letting agent_script return its shape-preserving failure
             # (codex P1). The worker must expire first.
             call_params["_remaining_seconds"] = remaining - _WORKER_DEADLINE_MARGIN
+            if name == "agent_script":
+                call_params["_page"] = page
+                call_params["_inputs"] = decl.get("inputs") if query else None
             try:
                 value = await asyncio.wait_for(
                     fetcher(call_params), timeout=remaining
@@ -964,6 +969,11 @@ def build_default_registry(
             error value, never a stale one and never a blank box, so one broken
             source cannot fail the whole app's refresh.
             """
+            def failure(reason, shape):
+                if params.get("_page"):
+                    raise RuntimeError("Page script failed")
+                return _script_failure(reason, shape)
+
             code = params.get("code")
             if not isinstance(code, str) or not code.strip():
                 raise ValueError("agent_script requires params.code (the Python to run)")
@@ -989,7 +999,7 @@ def build_default_registry(
                 # compose/refresh instead of reaching _script_failure (codex
                 # P1). Yield with the shape-preserving value instead of
                 # starting a worker that cannot land in time.
-                return _script_failure(
+                return failure(
                     f"only {float(remaining):.1f}s left in the source budget — "
                     "not enough to run this script; use fewer sources",
                     shape,
@@ -1013,7 +1023,7 @@ def build_default_registry(
                 # unattended script take the only slot — if it blocked in C
                 # code every interactive call would be rejected indefinitely,
                 # which is the opposite of what this gate promises (codex P1).
-                return _script_failure(
+                return failure(
                     f"script pool of {capacity} cannot reserve "
                     f"{_INTERACTIVE_SLOT_RESERVE} slots for interactive use — "
                     "raise NOUS_PROGRAMMATIC_TOOLS_MAX_CONCURRENT to use "
@@ -1021,7 +1031,7 @@ def build_default_registry(
                     shape,
                 )
             if in_flight >= allowed:
-                return _script_failure(
+                return failure(
                     f"{in_flight} script slots already in use — dashboard "
                     "scripts yield to interactive use; try refresh again",
                     shape,
@@ -1030,21 +1040,22 @@ def build_default_registry(
                 code,
                 timeout=float(remaining) if remaining else None,
                 max_result_chars=_MAX_SCRIPT_RESULT_CHARS,
+                **({"inputs": params["_inputs"]} if params.get("_inputs") is not None else {}),
             )
             if not outcome.get("ok"):
-                return _script_failure(str(outcome.get("error") or "script failed"), shape)
+                return failure(str(outcome.get("error") or "script failed"), shape)
             # Already JSON-normalized inside the worker (default=str,
             # allow_nan=False), so nothing here re-touches the raw object or
             # re-serializes it — the size is measured from that same encoding.
             if outcome.get("result_chars", 0) > _MAX_SCRIPT_RESULT_CHARS:
-                return _script_failure(
+                return failure(
                     f"script result is {outcome['result_chars']} chars — max "
                     f"{_MAX_SCRIPT_RESULT_CHARS}; aggregate or limit it in the script",
                     shape,
                 )
             result = outcome.get("result")
             if result is None:
-                return _script_failure(
+                return failure(
                     "script set no `result` — assign the data to a variable "
                     "named `result` (a list of records, or a series dict)",
                     shape,
@@ -1068,7 +1079,7 @@ def build_default_registry(
                 # binding validation, so a later {"kind":"series","points":{}}
                 # would replace a working chart with something the renderer
                 # shows as "not a series" instead of the empty state.
-                return _script_failure(
+                return failure(
                     f"script declared shape 'series' but returned "
                     f"{type(result).__name__} — build one with to_series(...)",
                     shape,
@@ -1088,7 +1099,7 @@ def build_default_registry(
                     # that escapes _script_failure — one malformed result would
                     # turn compose/refresh into a 500 despite this source's
                     # failure-isolation contract (codex P2).
-                    return _script_failure(
+                    return failure(
                         "series `keys` must be a list of strings, got "
                         f"{type(raw_keys).__name__}",
                         shape,
@@ -1096,7 +1107,7 @@ def build_default_registry(
                 actual = set(raw_keys or ["v"]) if is_series(result) else set()
                 missing = sorted(set(map(str, declared_keys)) - actual)
                 if missing:
-                    return _script_failure(
+                    return failure(
                         f"series no longer carries declared key(s) "
                         f"{missing} — it now has {sorted(actual)}; a chart bound "
                         "to the old keys would render nothing",
@@ -1115,7 +1126,7 @@ def build_default_registry(
                     if not isinstance(result, list)
                     else "a list containing non-object items"
                 )
-                return _script_failure(
+                return failure(
                     f"script declared shape 'records' but returned {bad} — "
                     "return a list of dicts",
                     shape,

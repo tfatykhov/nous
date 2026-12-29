@@ -1,3 +1,4 @@
+import messages from "../../../tests/fixtures/a2ui_page_messages.json";
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -81,13 +82,13 @@ it('keeps the summary on unsupported browsers', () => {
 });
 
 describe('page channel', () => {
-  function channel() {
+  function channel(reads?: Parameters<typeof connectPage>[1]["reads"]) {
     const frame = document.createElement('iframe');
     const postMessage = vi.fn();
     const inner = { postMessage } as unknown as Window;
     Object.defineProperty(frame, 'contentWindow', { value: { frames: [inner] } });
     const view = { status: vi.fn(), height: vi.fn(), error: vi.fn(), link: vi.fn() };
-    const app = connectPage(frame, view);
+    const app = connectPage(frame, { ...view, reads });
     app.update('initial');
     frame.dispatchEvent(new Event('load'));
     const send = (data: unknown, source = inner) =>
@@ -138,5 +139,123 @@ describe('page channel', () => {
     expect(view.status).toHaveBeenCalledWith('stopped');
     app.destroy();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  function live(interval = 15000) {
+    const call = vi.fn().mockResolvedValue({ ok: true, value: messages.value });
+    const checked = vi.fn();
+    const test = channel({ call, checked, interval, queries: messages.frame.queries });
+    test.app.reads!.connected(true);
+    return { ...test, call, checked };
+  }
+
+  it('allows a declared query from init, maps errors and refuses invalid messages locally', async () => {
+    const { app, send, postMessage, call } = live();
+    expect(postMessage.mock.calls[0][0].can).toEqual(['query']);
+    send(messages.query);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledWith(messages.call.call, messages.call.args, expect.any(AbortSignal));
+    expect(postMessage).toHaveBeenLastCalledWith(messages.answer, '*');
+    for (const [status, answer] of [[422, messages.refused], [429, messages.hidden],
+      [404, messages.unavailable], [500, messages.offline]] as const) {
+      call.mockResolvedValueOnce({ ok: false, status, message: 'private' });
+      send(messages.query);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(postMessage).toHaveBeenLastCalledWith(answer, '*');
+    }
+    for (const bad of [{ query: 'unknown' }, { inputs: [] }, { inputs: { x: 'a'.repeat(2000) } }]) {
+      send({ ...messages.query, ...bad });
+      expect(postMessage).toHaveBeenLastCalledWith(messages.refused, '*');
+    }
+    postMessage.mockClear();
+    for (const id of [-1, 1e9 + 1, 0.4, '1']) send({ ...messages.query, id });
+    expect(postMessage).not.toHaveBeenCalled();
+    app.reads!.connected(false);
+    send(messages.query);
+    expect(postMessage).toHaveBeenLastCalledWith(messages.offline, '*');
+    expect(call).toHaveBeenCalledTimes(5);
+    app.destroy();
+  });
+
+  it('limits the queue, cancels waiting requests on hide and drops late replies on replacement', async () => {
+    const { app, send, postMessage, call } = live();
+    let finish!: () => void;
+    call.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true, value: messages.value });
+    }));
+    for (let id = 1; id <= 5; id++) send({ ...messages.query, id });
+    expect(call).toHaveBeenCalledOnce();
+    expect(postMessage).toHaveBeenLastCalledWith({ ...messages.hidden, id: 5 }, '*');
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    for (let id = 2; id <= 4; id++) expect(postMessage).toHaveBeenCalledWith({ ...messages.hidden, id }, '*');
+    send(messages.query);
+    expect(postMessage).toHaveBeenLastCalledWith(messages.hidden, '*');
+    hidden.mockReturnValue(false);
+    app.destroy();
+    const newer = live();
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(postMessage).not.toHaveBeenCalledWith(messages.answer, '*');
+    expect(newer.postMessage).not.toHaveBeenCalledWith(messages.answer, '*');
+    newer.app.destroy();
+  });
+
+  it('times out calls after 25 seconds and drops expired waiting requests', async () => {
+    const { app, send, postMessage, call } = live(0);
+    call.mockImplementation((_name, _args, signal) => new Promise((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(new Error()))));
+    for (let id = 1; id <= 4; id++) send({ ...messages.query, id });
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(postMessage).toHaveBeenCalledWith(messages.timeout, '*');
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(call).toHaveBeenCalledTimes(2);
+    app.destroy();
+  });
+
+  it('counts only dispatched queries against the rolling allowance', async () => {
+    const { app, send, postMessage, call } = live();
+    for (let i = 0; i < 31; i++) {
+      send(messages.query);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(call).toHaveBeenCalledTimes(30);
+    expect(postMessage).toHaveBeenLastCalledWith(messages.hidden, '*');
+    await vi.advanceTimersByTimeAsync(60000);
+    send(messages.query);
+    expect(call).toHaveBeenCalledTimes(31);
+    app.destroy();
+  });
+
+  it('runs only when ready, visible and online, pausing after three failures', async () => {
+    const { app, send, call, checked } = live();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    send({ type: 'ready' });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(call).not.toHaveBeenCalled();
+    app.reads!.connected(false);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).not.toHaveBeenCalled();
+    call.mockResolvedValue({ ok: false });
+    app.reads!.connected(true);
+    const pong = setInterval(() => send({ type: 'pong' }), 4000);
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call).toHaveBeenCalledWith('app.refresh', { auto: true }, expect.any(AbortSignal));
+    await vi.advanceTimersByTimeAsync(45000);
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(checked).toHaveBeenLastCalledWith(true, undefined);
+    app.reads!.connected(false);
+    app.reads!.connected(true);
+    call.mockResolvedValue({ ok: true, value: messages.unchanged });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(checked).toHaveBeenLastCalledWith(false, messages.unchanged.checkedAt);
+    app.destroy();
+    clearInterval(pong);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(call).toHaveBeenCalledTimes(4);
   });
 });

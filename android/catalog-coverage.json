@@ -351,6 +351,9 @@
         "version": "handled",
         "summary": "handled",
         "minHeight": "ignored:the page has the whole screen",
+        "refreshSeconds": "ignored:pending Android live pages",
+        "queries": "ignored:pending Android live pages",
+        "reads": "ignored:pending Android live pages",
         "links": "handled"
       }
     },

@@ -18,9 +18,13 @@ export function pageLink(links: unknown, id: unknown): PageLink | null {
   } catch { return null; }
 }
 
-export function dataAge(meta: unknown) {
+export function dataAge(meta: unknown, checkedAt = '', failed = false) {
   const { composedAt, live } = (meta ?? {}) as { composedAt?: string; live?: boolean };
-  const date = new Date(composedAt ?? '');
+  const checked = new Date(checkedAt);
+  const composed = new Date(composedAt ?? '');
+  const date = checked.getTime() > (composed.getTime() || 0) ? checked : composed;
+  if (failed) return 'Could not update.' + (Number.isFinite(date.getTime())
+    ? ' Data from ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '');
   if (!Number.isFinite(date.getTime())) return live ? 'Live data' : 'Fixed content';
   return live
     ? 'Live data, updated ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -28,6 +32,7 @@ export function dataAge(meta: unknown) {
 }
 
 export function connectPage(frame: HTMLIFrameElement, view: {
+  reads?: ReadOptions;
   status: (status: PageStatus) => void;
   height: (value: number) => void;
   link: (id: string) => void;
@@ -38,6 +43,7 @@ export function connectPage(frame: HTMLIFrameElement, view: {
   let latest: unknown;
   const inner = () => frame.contentWindow?.frames[0];
   const send = (type: string, fields = {}) => inner()?.postMessage({ type, ...fields }, '*');
+  const reads = view.reads && pageReads(view.reads, send);
   const timeout = setTimeout(() => { if (!ready) view.status('late'); }, 10000);
   const ping = setInterval(() => {
     if (!ready || document.hidden) return;
@@ -49,7 +55,11 @@ export function connectPage(frame: HTMLIFrameElement, view: {
     if (!event.source || event.source !== inner() || event.origin !== 'null') return;
     const m = event.data;
     switch (m?.type) {
+      case 'query':
+        if (loaded) reads?.query(m);
+        break;
       case 'ready':
+        reads?.ready();
         ready = true;
         clearTimeout(timeout);
         view.status('ready');
@@ -74,13 +84,14 @@ export function connectPage(frame: HTMLIFrameElement, view: {
       .map(name => [name, style.getPropertyValue(name).trim()]));
   }
   function visibility() {
+    reads?.visible();
     missed = 0;
     send('visible', { visible: !document.hidden });
   }
   function init() {
     if (!inner()) return view.status('unavailable');
     loaded = true;
-    send('init', { data: latest, theme: theme() });
+    send('init', { data: latest, theme: theme(), ...(view.reads?.queries.length ? { can: ['query'] } : {}) });
     visibility();
   }
   function flush() {
@@ -98,11 +109,13 @@ export function connectPage(frame: HTMLIFrameElement, view: {
   window.addEventListener('message', receive);
   document.addEventListener('visibilitychange', visibility);
   return {
+    reads,
     update(data: unknown) {
       latest = data;
       if (loaded && pending === undefined) pending = setTimeout(flush, Math.max(0, next - performance.now()));
     },
     destroy() {
+      reads?.destroy();
       clearTimeout(timeout);
       clearTimeout(pending);
       clearInterval(ping);
@@ -110,6 +123,114 @@ export function connectPage(frame: HTMLIFrameElement, view: {
       frame.removeEventListener('load', init);
       window.removeEventListener('message', receive);
       document.removeEventListener('visibilitychange', visibility);
+    },
+  };
+}
+
+type CallResult = { ok: boolean; status?: number; value?: unknown };
+type Query = { id: number; query: string; inputs: Record<string, unknown> };
+type ReadOptions = {
+  interval: number;
+  composedAt?: string;
+  queries: string[];
+  call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<CallResult>;
+  checked: (failed: boolean, at?: string) => void;
+};
+
+function pageReads(options: ReadOptions, send: (type: string, fields: object) => void) {
+  const { interval, queries, call, checked } = options;
+  const age = Date.now() - Date.parse(options.composedAt ?? '');
+  let due = performance.now() + Math.max(0, interval - Math.max(0, Number.isFinite(age) ? age : interval));
+  let online = false, ready = false, closed = false, manual = false, failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let updating: AbortController | undefined;
+  let querying: AbortController | undefined;
+  let started: number[] = [];
+  const queue: (Query & { expires: number })[] = [];
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!interval || closed || manual || updating || !online || !ready || document.hidden || failures >= 3) return;
+    timer = setTimeout(refresh, Math.max(0, due - performance.now()));
+  }
+  function record(result: CallResult) {
+    if (closed) return;
+    failures = result.ok ? 0 : failures + 1;
+    due = performance.now() + interval;
+    checked(!result.ok, (result.value as { checkedAt?: string })?.checkedAt);
+    schedule();
+  }
+  async function refresh() {
+    const controller = updating = new AbortController();
+    const result = await call('app.refresh', { auto: true }, updating.signal).catch(() => ({ ok: false }));
+    if (updating !== controller) return;
+    updating = undefined;
+    if (!manual) record(result);
+  }
+
+  function refuse(id: number, code: string) {
+    send('answer', { id, ok: false, code });
+  }
+  function drain(code: string) {
+    for (const q of queue.splice(0)) refuse(q.id, code);
+  }
+  async function run() {
+    if (closed || querying) return;
+    while (queue.length) {
+      const { id, query, inputs, expires } = queue.shift()!;
+      const now = performance.now();
+      if (now >= expires) continue;
+      started = started.filter(t => now - t < 60000);
+      if (started.length >= 30) { refuse(id, 'busy'); continue; }
+      started.push(now);
+      const controller = querying = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 25000);
+      const result: CallResult = await call('app.query', { query, inputs }, controller.signal).catch(() => ({ ok: false }));
+      clearTimeout(timeout);
+      querying = undefined;
+      if (closed) return;
+      if (result.ok) send('answer', { id, ok: true, data: (result.value as { data: unknown }).data });
+      else refuse(id, result.status === 422 ? 'refused' : result.status === 429 ? 'busy'
+        : result.status === 404 ? 'unavailable' : 'failed');
+    }
+  }
+  return {
+    ready() { ready = true; schedule(); },
+    visible() { if (document.hidden) drain('busy'); schedule(); },
+    connected(live: boolean) {
+      if (live && !online) failures = 0;
+      online = live;
+      if (!live) drain('failed');
+      schedule();
+    },
+    manual(result?: CallResult) {
+      manual = !result;
+      failures = 0;
+      if (result) {
+        updating = undefined;
+        record(result);
+      }
+      else schedule();
+    },
+    query({ id, query, inputs }: Query) {
+      if (!Number.isInteger(id) || id < 0 || id > 1e9) return;
+      try {
+        if (!queries.includes(query) || !inputs || typeof inputs !== 'object' ||
+          Object.prototype.toString.call(inputs) !== '[object Object]' || JSON.stringify(inputs).length > 2000)
+          return refuse(id, 'refused');
+      } catch { return refuse(id, 'refused'); }
+      while (queue.length && queue[0].expires <= performance.now()) queue.shift();
+      if (document.hidden || queue.length >= 3) return refuse(id, 'busy');
+      if (!online) return refuse(id, 'failed');
+      queue.push({ id, query, inputs, expires: performance.now() + 30000 });
+      void run();
+    },
+    destroy() {
+      closed = true;
+      clearTimeout(timer);
+      updating?.abort();
+      querying?.abort();
+      queue.length = 0;
     },
   };
 }

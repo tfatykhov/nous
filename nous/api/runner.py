@@ -1357,6 +1357,13 @@ class AgentRunner:
         two functions. A bash call of a task or a workflow step without it while the lineage shell is off is refused
         (``not_allowed``): bash reached that turn's offered set only while its goal could run any command.
         """
+        if tool_name == "publish_page" and (tool_input.get("data_sources") or tool_input.get("queries")):
+            # The trial runs before approval, with exactly the composing turn's read rights.
+            reads = {"data_sources": tool_input.get("data_sources") or tool_input["queries"]}
+            if not self._dispatcher.is_registered("compose_surface") or self._authorize_tool_call(
+                ctx, "compose_surface", offered_names, session_id, reads
+            ):
+                return Refusal("Tool error: this turn cannot use compose_surface data sources.", "context_policy")
         if ctx.root_intention_id is not None and self._root_cancelled(ctx.root_intention_id):
             logger.warning(
                 "F099: refused %r in a %s turn (the root %s was cancelled, session=%s)",

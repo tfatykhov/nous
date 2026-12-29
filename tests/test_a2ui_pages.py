@@ -191,8 +191,8 @@ async def test_dry_run_and_stop_rules(world):
     assert not await w.surfaces() and not await w.versions()
     source, visible = w.rules.await_args.args
     assert "nous.ready()" in source and "nous.ready()" not in visible and "Example" in visible
-    for name in ["facts_search", "recent_episodes", "health_series", "money", "agent_script"]:
-        with pytest.raises(PageError, match="Memory, health and money"):
+    for name in ["money", "not_yet_listed"]:
+        with pytest.raises(PageError, match="listed page source"):
             await w.send(data_sources=[{"source": name, "key": "x"}])
     for opts in [dict(reason=""), dict(file_path="../else.html"), dict(restore_version=1)]:
         with pytest.raises(PageError):

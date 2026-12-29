@@ -14,7 +14,7 @@
   const supported = supportsPage(navigator.userAgent);
   const surface = $derived(store.surfaces[surfaceId]);
   const title = $derived(surface?.title || 'Page');
-  const meta = $derived(surface?.dataModel.meta as { live?: boolean } | undefined);
+  const meta = $derived(surface?.dataModel.meta as { live?: boolean; composedAt?: string } | undefined);
   const shell = $derived('/a2ui/pages/' + encodeURIComponent(surfaceId) + '/' + Number(comp.version) + '/shell');
   let status = $state<PageStatus>('loading');
   let full = $state(false);
@@ -22,6 +22,9 @@
   let height = $state(320);
   let error = $state('');
   let busy = $state(false);
+  let failed = $state(false);
+  let checkedAt = $state('');
+  let reads: ReturnType<typeof connectPage>['reads'];
   let reload = $state(0);
   let link = $state<PageLink | null>(null);
   const running = $derived(active === owner && (status === 'loading' || status === 'ready'));
@@ -37,9 +40,21 @@
   function attach(frame: HTMLIFrameElement) {
     status = 'loading';
     error = '';
+    failed = false;
+    checkedAt = '';
     height = minimum;
     link = null;
     const channel = connectPage(frame, {
+      reads: {
+        interval: Number(comp.refreshSeconds || 0) * 1000,
+        composedAt: meta?.composedAt,
+        queries: Array.isArray(comp.queries) ? comp.queries : [],
+        call: (name, args, signal) => transport.callAgentFunction(surfaceId, name, args, signal),
+        checked: (failure, at) => {
+          failed = failure;
+          if (at) checkedAt = at;
+        },
+      },
       status: value => {
         if (value === 'stopped') error = '';
         status = value;
@@ -48,6 +63,8 @@
       link: id => { if (!link) link = pageLink(comp.links, id); },
       error: message => error = message,
     });
+    reads = channel.reads;
+    $effect(() => channel.reads?.connected(store.connection === 'live'));
     $effect(() => channel.update($state.snapshot(surface.dataModel)));
     return { destroy: channel.destroy };
   }
@@ -57,10 +74,14 @@
     error = store.justMoved();
     if (error) return;
     busy = true;
+    const opening = reads;
+    if (!close) opening?.manual();
     try {
       const response = close
         ? await transport.postAction(surfaceId, 'app.close', comp.id, {})
         : await transport.callAgentFunction(surfaceId, 'app.refresh', {});
+      if (!close) opening?.manual(response);
+      if (opening !== reads) return;
       if (!response.ok) error = response.message;
       else if (close) leave();
     } finally {
@@ -87,7 +108,7 @@
     <div>
       <span class="byline">Page made by Nous</span>
       <h2>{title}</h2>
-      {#if running}<small>{dataAge(meta)}</small>{/if}
+      {#if running}<small>{dataAge(meta, checkedAt, failed)}</small>{/if}
     </div>
     {#if running}
       <div class="controls">
@@ -100,6 +121,9 @@
   </header>
   {#if !running}
     <p>{String(comp.summary ?? '')}</p>
+    {#if Array.isArray(comp.reads) && comp.reads.length}
+      <small>Reads: {comp.reads.join('; ')}</small>
+    {/if}
     {#if !supported}
       <small>Open this in Chrome or Edge</small>
     {:else if active === owner && status === 'unavailable'}

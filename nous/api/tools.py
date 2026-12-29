@@ -5579,6 +5579,7 @@ def create_programmatic_tools(
         _allow_writes: bool = True,
         _timeout_override: float | None = None,
         _max_result_chars: int | None = None,
+        _inputs: dict | None = None,
     ) -> dict[str, Any]:
         """Execute Python code with Nous memory functions in scope.
 
@@ -6118,7 +6119,9 @@ def create_programmatic_tools(
                 if _key_values:
                     # A keyed program cannot pass its environment to a memory or publishing callback.
                     functions.clear()
-                job = pickle.dumps({"code": code, "structured": _structured, "functions": tuple(functions)})
+                job = pickle.dumps(
+                    {"code": code, "structured": _structured, "functions": tuple(functions), "inputs": _inputs}
+                )
                 proc.stdin.write(HEADER.pack(len(job)) + job)
                 while (message := await _script_message(proc)) is not None and "call" in message:
                     task = asyncio.create_task(_answer(proc, message))
@@ -6185,6 +6188,7 @@ def create_programmatic_tools(
         allow_writes: bool = False,
         timeout: float | None = None,
         max_result_chars: int | None = None,
+        inputs: dict | None = None,
     ) -> dict[str, Any]:
         """Run agent-authored code and return its `result` object.
 
@@ -6201,6 +6205,7 @@ def create_programmatic_tools(
             _allow_writes=allow_writes,
             _timeout_override=timeout,
             _max_result_chars=max_result_chars,
+            _inputs=inputs,
         )
 
     return {"run_python": run_python, "run_script_structured": run_script_structured}

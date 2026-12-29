@@ -18,6 +18,23 @@ from .page_frame import page_document, page_headers, script_hash, shell_document
 # The shell has no scripts. Only the companion (the top window) talks to this opaque frame.
 HELPER = """
 (() => {
+  let nextId = 0, canQuery;
+  const requests = new Map();
+  function rejectQuery(reject, code) {
+    reject(Object.assign(new Error(code), {code}));
+  }
+  function start(id, request) {
+    if (!canQuery) return finish({id, code: 'unavailable'});
+    send('query', {id, query: request.query, inputs: request.inputs});
+  }
+  function finish({id, ok, data, code}) {
+    const request = requests.get(id);
+    if (!request) return;
+    requests.delete(id);
+    clearTimeout(request.timer);
+    if (ok) request.resolve(data);
+    else rejectQuery(request.reject, code);
+  }
   const send = (type, fields = {}) => top.postMessage({type, ...fields}, '*');
   const callbacks = new Set();
   let data, errors = 0, viewport, measured;
@@ -41,6 +58,11 @@ HELPER = """
   addEventListener('message', e => {
     if (e.source !== top || !e.data) return;
     const m = e.data;
+    if (m.type === 'answer') finish(m);
+    if (m.type === 'init' && canQuery === undefined) {
+      canQuery = Array.isArray(m.can) && m.can.includes('query');
+      for (const [id, request] of requests) start(id, request);
+    }
     if (m.type === 'ping') send('pong');
     if (m.type === 'init' || m.type === 'theme') {
       for (const [name, value] of Object.entries(m.theme || {})) {
@@ -55,6 +77,15 @@ HELPER = """
   });
   window.nous = Object.freeze({
     onData(f) { callbacks.add(f); if (data !== undefined) f(data); return () => callbacks.delete(f); },
+    query(query, inputs = {}) {
+      return new Promise((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => finish({id, code: 'timeout'}), 30000);
+        const request = {query, inputs, resolve, reject, timer};
+        requests.set(id, request);
+        if (canQuery !== undefined) start(id, request);
+      });
+    },
     ready() { send('ready'); height(); },
     openLink(id) { if (typeof id === 'string') send('link', {id}); }
   });
@@ -95,6 +126,7 @@ class PageContent:
     html: str
     version: int
     hashes: list[str]
+    previous: str | None = None
 
     @property
     def digest(self):

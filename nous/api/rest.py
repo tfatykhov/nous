@@ -4340,7 +4340,7 @@ def create_app(
         if refused is not None:
             return refused
         status_code, payload = await router.handle_call(
-            body, content_type=request.headers.get("content-type", ""), actor=actor
+            body, content_type=request.headers.get("content-type", ""), actor=actor, caller=caller.key
         )
         return JSONResponse(payload, status_code=status_code)
 
