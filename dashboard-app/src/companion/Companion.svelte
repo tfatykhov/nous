@@ -37,6 +37,7 @@
 
   const KIND_LABELS: Record<string, string> = {
     micro_app: 'app',
+    page: 'page',
     approval_gate: 'approval',
     action_review: 'review',
     heartbeat_findings: 'findings',
@@ -183,6 +184,7 @@
    * differs from the record title showed one thing on the chip and another on
    * hover (codex P2). */
   function chipName(surface: ChipSurface): string {
+    if (kindOf(surface.surfaceId) === 'page') return surface.title || '';
     if (kindOf(surface.surfaceId) !== 'micro_app') return '';
     return (headerTitle(surface) || surface.title || '').trim();
   }
@@ -199,7 +201,7 @@
     // reading "app". Its own title is the only thing that distinguishes
     // them. Template kinds keep the curated label: it is shorter and more
     // scannable than their titles, which carry timestamps.
-    if (kind === 'micro_app') {
+    if (kind === 'micro_app' || kind === 'page') {
       // Header title first (short, authored); the record title from
       // createSurface metadata is the fallback for a headerless surface.
       const name = chipName(surface);
@@ -417,16 +419,21 @@
   {@const surface = store.find(id)}
   {#if surface}
     <section class="surface linked" data-theme={surface.theme || null} aria-label={chipName(surface) || surface.title || chipLabel(surface)}>
+      {#if kindOf(id) !== 'page'}
       <a
         class="permalink"
         href={'#/s/' + encodeURIComponent(id)}
         aria-label={'Open ' + (chipName(surface) || chipLabel(surface)) + ' on its own'}>Open</a
       >
+      {/if}
       <Renderer surfaceId={id} componentId="root" />
       <CardWork surfaceId={id} />
     </section>
   {/if}
 {/snippet}
+{#if store.pageNotice}
+  <button class="page-notice" onclick={() => store.pageNotice = ''}>{store.pageNotice} Dismiss</button>
+{/if}
 <div class="status-fill" aria-hidden="true"></div>
 <div class="app" class:wide class:reading-updates={showingUpdates} class:with-list={wide && hasList}>
   <header class="rail" class:compact inert={drawerUp ? true : undefined}>
@@ -581,6 +588,19 @@
 </div>
 
 <style>
+  .page-notice {
+    position: fixed;
+    inset: auto 16px max(16px, env(safe-area-inset-bottom));
+    z-index: 110;
+    margin: auto;
+    max-width: 460px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 14px;
+    box-shadow: var(--card-shadow);
+  }
   /* The bar: chrome outside every surface, so it reads the paper :root's
      chrome tokens (--rail*) and never a theme. black-translucent +
      viewport-fit=cover extends an installed app's viewport UNDER the status
@@ -1011,6 +1031,7 @@
     box-shadow: var(--card-shadow);
     padding-top: 2.75rem;
   }
+  .surface.linked:not(:has(> .permalink)) { padding-top: 1.1rem; }
   /* A 44px-tall target across the strip's corner. */
   .permalink {
     position: absolute;

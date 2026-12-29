@@ -345,11 +345,11 @@
   },
   "nous_core": {
     "PageFrame": {
-      "status": "unsupported",
+      "status": "ported",
       "props": {
         "id": "ignored:web-only",
         "version": "ignored:web-only",
-        "summary": "ignored:web-only",
+        "summary": "handled",
         "minHeight": "ignored:web-only",
         "links": "ignored:web-only"
       }

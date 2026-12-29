@@ -293,6 +293,19 @@ as for `closed`. For `answered`, show “Answered” followed by the button labe
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
 
+## Offline pages
+
+A surface of kind `page` starts with a title, summary and Open button. The companion keeps one page open at a time.
+Reloading returns to the summary. The Android app and unsupported browsers show the summary and a browser hint.
+The page receives data from its companion. It cannot send chat messages or invoke actions.
+
+Both page approval buttons use the ordinary `approval.choose` action. Opening a page sends no chat message.
+For a page proposed in chat, including Telegram, choosing a card instead sends a suggested owner message
+with the stored title if app chat is enabled and the caller has chat permission. The server uses the current
+session or starts a new one. The approval ID identifies the message across retries. A busy chat or a failed
+save leaves the approval open. For background pages and callers without chat, the choice closes the approval
+and reports that the page will stay closed.
+
 ## Next steps
 
 A finished reply can offer up to two things to say next, in its own language: "Set a monitor for new updates". With

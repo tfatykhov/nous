@@ -113,7 +113,7 @@ class Turn:
     card_shown: bool = False
     media_shown: int = 0
     pending_preview: dict | None = None
-    suggested: bool = False  # the owner pressed a next step of the reply before
+    suggested: bool = False  # the owner chose words suggested by Nous
     next: list[str] = field(default_factory=list)  # the next steps this reply offers
     file_shown: bool = False  # the current send already placed a part in the reply
 
@@ -312,6 +312,28 @@ class OwnerChat:
             await s.commit()
         self._note_change()
 
+    async def page_reply(self, request: Request, caller: Caller, surface: Any) -> bool:
+        """Submit the stored title as suggested text to the current chat, once per approval."""
+        text = f"Use a card instead of the page '{surface.title}'."
+        phone = caller.device if caller.proof == "device" else None
+
+        async def recheck() -> None:
+            if phone is not None and not await self._guard.grants(request, CHAT):
+                raise NotSaved
+
+        try:
+            await self.send(
+                text,
+                f"card:page:{surface.surface_id}",
+                answer={"type": "text", "text": text, "suggested": True},
+                origin="phone" if phone is not None else "companion",
+                device_id=phone.id if phone is not None else None,
+                recheck=recheck,
+            )
+        except (Busy, NotSaved):
+            return False
+        return True
+
     async def send(
         self,
         text: str,
@@ -405,7 +427,7 @@ class OwnerChat:
                         device_id=device_id,
                         attachments=attachments,
                         about=about,
-                        suggested=step_of is not None,
+                        suggested=step_of is not None or bool(answer and answer.get("suggested")),
                     )
                     turn.steps.mail = mail_update(about)
                     await s.commit()

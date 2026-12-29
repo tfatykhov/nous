@@ -15,7 +15,7 @@ object Registry {
     val ported: Set<String> = setOf(
         "Text", "Image", "Video", "Icon", "Row", "Column", "List", "Card", "Divider", "Button",
         "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput", "Modal", "Tabs",
-        "ApprovalPanel", "ActionReviewCard", "StatTile", "StatRow", "KeyValueTable",
+        "PageFrame", "ApprovalPanel", "ActionReviewCard", "StatTile", "StatRow", "KeyValueTable",
         "DecisionCard", "ConfidenceMeter", "Timeline", "DagGraph", "MemoryGraph",
         "AppHeader", "AppFooter", "Section", "Sparkline", "LineChart", "BarChart",
         "MetricCard", "ScoreCard", "DeltaList", "DataTable", "ChipRow",

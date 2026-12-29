@@ -31,7 +31,8 @@ DESCRIPTION = (
     "Call nous.onData(callback) for the model and nous.ready() within ten seconds. "
     "Use nous.openLink(id) for declared HTTPS links. No network, external files, onclick or eval. "
     "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version. "
-    "An approval records the choice without resuming you. Do not wait for it."
+    "Size the page by its content, not by 100vh. "
+    "For a chat page, Use a card instead sends a suggested message if chat is allowed. Do not wait for it."
 )
 
 
@@ -50,10 +51,25 @@ class Publish(BaseModel):
     restore_version: int | None = Field(default=None, ge=1, le=2147483647)
 
 
+def text_values(value):
+    """Displayed strings, without object keys, identifiers or numbers."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not re.search(r"(?:^|[_-])(?:uu)?ids?$|(?:Id|ID|Uuid|UUID)s?$", key):
+                yield from text_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from text_values(child)
+    elif isinstance(value, str) and value.strip():
+        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?|[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}", value.strip(), re.I):
+            yield value.strip()
+
+
 async def check_text(service, source, visible, data):
-    prose = " ".join(visible)
+    model = {k: v for k, v in data["model"].items() if k != "meta"}
+    prose = " ".join([*visible, *text_values(model)])
     if len(prose) > 48_000:
-        raise PageError("Keep the title, summary, links and visible text within 48,000 characters.")
+        raise PageError("The page has too much text data. Keep page text and data together within 48,000 characters.")
     all_text = "\n".join([prose, source, json.dumps(data, ensure_ascii=False, allow_nan=False)])
     if not service._heart or await service._heart.censors.page_blocked(all_text, prose):
         raise PageError("Page blocked by a stop rule or the checks are unavailable.")
@@ -67,6 +83,27 @@ async def check_document(service, html, document, details):
         *document.visible,
     ]
     await check_text(service, html, visible, {key: details[key] for key in ("model", "sources", "reason")})
+
+
+async def check_refresh(service, surface, patches):
+    frame = surface.components[0]
+    row = await read_version(service, surface.surface_id, frame["version"])
+    if not row or not service._settings.a2ui_page_cards_enabled:
+        raise PageError("This page is no longer available.")
+    document = await asyncio.to_thread(page_checks.Document().parse, row.html)
+    await check_document(
+        service,
+        row.html,
+        document,
+        {
+            "title": surface.title,
+            "summary": frame["summary"],
+            "links": frame["links"],
+            "model": surface.data_model | patches,
+            "sources": surface.app_spec["data_sources"],
+            "reason": surface.app_spec.get("reason", ""),
+        },
+    )
 
 
 async def resolve_data(service, declarations):
@@ -116,7 +153,7 @@ def card(content, details):
 
 async def choose_page(service, surface, option):
     if option == "card":
-        return "Use a card instead"
+        return "Noted. Nous will not open this page."
     if option != "open" or not service._settings.a2ui_page_cards_enabled:
         raise PageError("Pages are unavailable.")
     row = await read_version(service, surface.surface_id, 1, kind="approval_gate")

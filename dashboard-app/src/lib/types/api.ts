@@ -1729,6 +1729,10 @@ export interface AutonomyData {
   taps: { total: number; by_action: { action_name: string; count: number }[] };
   triage_taps: { heartbeat: number; decision: number };
   approval_cards_asked: number;
+  companion_views?: {
+    counts: Partial<Record<'page' | 'micro_app' | 'card', number>>;
+    items: { at: string; kind: 'page' | 'micro_app' | 'card'; title: string; reason: string }[];
+  };
   decision_grades: { reviewer: string; outcome: string | null; count: number }[];
   task_scores: {
     scorer_version: number;

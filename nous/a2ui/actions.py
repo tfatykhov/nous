@@ -84,6 +84,7 @@ class ActionContext:
     received_at: float = 0.0
     # The client's ``action.timestamp``: new for every press, equal when the same request is sent again.
     timestamp: Any = None
+    page_reply: Callable[[Any], Awaitable[bool]] | None = None
 
 
 @dataclass
@@ -316,6 +317,7 @@ class ActionRouter:
         owner_verified: bool = False,
         caller: str = "anonymous",
         proof_refusal: str | None = None,
+        page_reply: Callable[[Any], Awaitable[bool]] | None = None,
     ) -> tuple[int, dict]:
         """Returns (http_status, response_body).
 
@@ -368,6 +370,7 @@ class ActionRouter:
                 owner_verified=owner_verified,
                 caller=caller,
                 proof_refusal=proof_refusal,
+                page_reply=page_reply,
                 received_at=received_at,
             )
 
@@ -383,6 +386,7 @@ class ActionRouter:
         owner_verified: bool = False,
         caller: str = "anonymous",
         proof_refusal: str | None = None,
+        page_reply: Callable[[Any], Awaitable[bool]] | None = None,
         received_at: float = 0.0,
     ) -> tuple[int, dict]:
         # Status is read INSIDE the surface lock — a terminal action that
@@ -485,6 +489,7 @@ class ActionRouter:
             actor=actor,
             received_at=received_at,
             timestamp=action.get("timestamp"),
+            page_reply=page_reply,
         )
         try:
             result = await meta.fn(ctx)
@@ -640,11 +645,17 @@ def _register_default_handlers(router: ActionRouter) -> None:
             from .pages import PageError
 
             try:
-                result = await choose_page(router._service, ctx.surface, option)
+                request = (ctx.surface.app_spec or {}).get("page_request", {})
+                if option == "card" and request.get("origin") == "chat" and ctx.page_reply:
+                    if not await ctx.page_reply(ctx.surface):
+                        return ActionResult(ok=False, message="Nous is still answering. Try again in a moment.")
+                    result = "Sent to chat"
+                else:
+                    result = await choose_page(router._service, ctx.surface, option)
             except PageError as exc:
                 return ActionResult(ok=False, message=str(exc))
             return ActionResult(
-                message=result, resolve_surface=True, data_patches=[("/summary", f"Decided: {option}.")]
+                message=result, resolve_surface=True, data_patches=[("/summary", result)]
             )
         if key.startswith("between:"):
             from nous.peers import decisions
@@ -1975,9 +1986,9 @@ def _register_micro_app_functions(router: ActionRouter) -> None:
         # episode summaries — exactly the class the push gate was written
         # for, and update_data has no gate of its own).
         if ctx.surface.kind == "page":
-            from .page_publish import check_text
+            from .page_publish import check_refresh
 
-            await check_text(router._service, "", [], patches)
+            await check_refresh(router._service, ctx.surface, patches)
             reason = None
         else:
             reason = await router._service.censor_prose(json.dumps(patches, default=str), where="refresh")

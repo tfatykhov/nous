@@ -2585,3 +2585,26 @@ it.each([403, 404])('drops Earlier search on a %i refusal without waiting for th
   await vi.waitFor(() => expect(screen.queryByRole('searchbox')).toBeNull());
   expect(chat.status).toBe(status === 403 ? 'signin' : 'off');
 });
+
+it('uses ordinary approval actions for both page choices and shows the server reply', async () => {
+  const surfaceId = 'nous:escalation:approval_gate:abc';
+  const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: 'Sent to chat' });
+  const buttonFor = (id: string, text: string) => [
+    { id, component: 'Button', child: id + 'label', action: { event: { name: 'approval.choose', context: { optionId: id } } } },
+    { id: id + 'label', component: 'Text', text },
+  ];
+  store.apply(null, { version: 'v1.0', createSurface: {
+    surfaceId, catalogId: 'nous-core', metadata: { extensions: { com_nous_nonce: 'n' } },
+    components: [{ id: 'root', component: 'Column', children: ['card', 'open'] },
+      ...buttonFor('card', 'Use a card instead'), ...buttonFor('open', 'Open page')],
+    dataModel: {},
+  } } as never);
+  const reply = message({ parts: [surface({ surface_id: surfaceId, kind: 'approval_gate' })] });
+  await show([reply]);
+  await fireEvent.click(button('Use a card instead'));
+  expect(post).toHaveBeenCalledWith(surfaceId, 'approval.choose', 'card', { optionId: 'card' });
+  expect(store.pageNotice).toBe('Sent to chat');
+  await fireEvent.click(button('Open page'));
+  expect(post).toHaveBeenCalledWith(surfaceId, 'approval.choose', 'open', { optionId: 'open' });
+  expect(post).toHaveBeenCalledTimes(2);
+});

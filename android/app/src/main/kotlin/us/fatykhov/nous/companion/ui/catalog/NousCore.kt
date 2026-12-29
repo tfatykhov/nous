@@ -63,6 +63,17 @@ import us.fatykhov.nous.companion.ui.str
 private fun CardTitle(words: String) = if (words.isEmpty()) Unit else Text(words, style = NousType.cardTitle, color = LocalNousTheme.current.text, modifier = Modifier.semantics { heading() })
 
 @Composable
+fun PageFrameView(node: Node.Render) {
+    val host = LocalSurfaceHost.current
+    val summary = host.text(node.props["summary"], node.scope)
+    val theme = LocalNousTheme.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(summary, style = NousType.body, color = theme.text)
+        Text("Open this in Chrome or Edge", style = NousType.small, color = theme.muted)
+    }
+}
+
+@Composable
 fun ApprovalPanelView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val summary = host.text(node.props["summary"], node.scope)

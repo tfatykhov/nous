@@ -28,6 +28,7 @@ object Registry {
         "Modal" to { n -> ModalView(n) },
         "Tabs" to { n -> TabsView(n) },
         // nous-core (the six builders' vocabulary)
+        "PageFrame" to { n -> PageFrameView(n) },
         "ApprovalPanel" to { n -> ApprovalPanelView(n) },
         "ActionReviewCard" to { n -> ActionReviewCardView(n) },
         "StatTile" to { n -> StatTileView(n) },

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Page lab</title>
+<style>
+@font-face{font-family:Lab;src:url(data:font/ttf;base64,__ARCHIVO__)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg,#edf2f2);color:var(--text,#122d44);font:15px Lab,system-ui,sans-serif;padding:clamp(14px,3vw,28px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:clamp(22px,4vw,34px);letter-spacing:-.035em;margin:6px 0}
+small{letter-spacing:.11em;text-transform:uppercase;font-size:10px;font-weight:700}
+.score{white-space:nowrap;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
+meter{width:100%;height:16px;accent-color:#19816b}
+ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:6px;margin:16px 0;padding:0}
+li{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:11px;border-radius:9px;background:var(--surface,white)}
+b{display:inline-flex;align-items:center;gap:4px;background:#dcf4eb;color:#0c5a49;border-radius:20px;padding:4px 9px;font-size:12px}
+b::before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+.fail{background:#fee8d9;color:#912d13}
+button{border:1px solid var(--border,#becad0);background:var(--surface,white);color:inherit;border-radius:9px;padding:10px;font:inherit;cursor:pointer}
+footer{display:flex;gap:8px;flex-wrap:wrap}
+output{display:block;margin-top:12px;font-size:13px}
+@media(max-width:420px){li{padding:7px 10px}body{font-size:14px}.score{font-size:19px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header><div><small>Offline · Sample data</small><h1>Page lab</h1></div><div class="score" aria-live="polite">Checking</div></header>
+<meter min="0" max="21" value="0" aria-label="Checks passed"></meter>
+<ul aria-label="Results"></ul>
+<footer><button id="guide">Open guide</button><button id="report">Report sample error</button></footer>
+<output aria-live="polite"></output>
+<script type="application/json" id="fixed">{"total":42}</script>
+<script type="application/wasm+base64" id="plain">AGFzbQEAAAABBwFgAn9/AX8DAgEABwcBA2FkZAAACgkBBwAgACABags=</script>
+<script type="application/wasm+base64" id="gzip">H4sIAAAAAAAC/2NILM5lZGBgYGRnTGCqr2esZ2ZiZGBnZ2ROTElhYODiZGRnUGBQYMziBgD1GHMXKQAAAA==</script>
+<script>
+window.classicLoaded = true;
+document.querySelector('#guide').addEventListener('click',()=>nous.openLink('guide'));
+document.querySelector('#report').addEventListener('click',()=>{throw Error('Sample report')});
+</script>
+<script type="module">
+const el = s=>document.querySelector(s);
+const results = new Map();
+const output = el('output');
+async function check(name, test){
+  let ok = false;
+  try { ok = !!(await test()); } catch {}
+  results.set(name,ok);
+  const row = document.createElement('li');
+  row.textContent = name;
+  const verdict = document.createElement('b');
+  verdict.className = ok?'pass':'fail';
+  verdict.textContent = ok?'Pass':'Fail';
+  row.append(verdict);
+  el('ul').append(row);
+  const count = [...results.values()].filter(Boolean).length;
+  el('meter').value = count;
+  el('.score').textContent = count+' / '+results.size;
+}
+const bytes = id=>Uint8Array.from(atob(el(id).textContent),c=>c.charCodeAt(0));
+async function wasm(bytes){return (await WebAssembly.instantiate(bytes)).instance.exports.add(13,29)===42}
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const reduced = motion.matches;
+const first = new Promise(resolve=>nous.onData(data=>{
+  output.textContent='Live sample · '+data.value;
+  resolve(data);
+}));
+async function run(){
+  await check('Embedded font',async()=> (await document.fonts.load('14px Lab')).length===1);
+  await check('Picture',async()=>{
+    const image = new Image();
+    image.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    await image.decode(); return image.naturalWidth===1;
+  });
+  await check('SVG',()=>document.createElementNS('http://www.w3.org/2000/svg','svg') instanceof SVGSVGElement);
+  await check('Canvas',()=>document.createElement('canvas').getContext('2d'));
+  await check('WebGL',()=>document.createElement('canvas').getContext('webgl'));
+  await check('Animation',async()=>{
+    const a=el('meter').animate([{opacity:0.6},{opacity:1}],reduced?0:120);
+    await a.finished;return a.playState==='finished'
+  });
+  await check('Inline script',()=>window.classicLoaded);
+  await check('Module',()=>document.currentScript===null);
+  await check('WebAssembly',()=>wasm(bytes('#plain')));
+  await check('Gzip module',async()=>wasm(await new Response(new Blob([bytes('#gzip')]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()));
+  await check('Worker',()=>new Promise(resolve=>{
+    const url=URL.createObjectURL(new Blob(['let s=0;for(let n=1;n<=10000000;n++)s+=n;postMessage(s)'],{type:'text/javascript'}));
+    const worker=new Worker(url);
+    worker.onmessage=e=>{worker.terminate();URL.revokeObjectURL(url);resolve(e.data===50000005000000)};
+    worker.onerror=()=>resolve(false);
+  }));
+  await check('Fixed data',()=>JSON.parse(el('#fixed').textContent).total===42);
+  await check('Live data',async()=>Number.isFinite((await first).value));
+  await check('Theme',()=>getComputedStyle(document.documentElement).getPropertyValue('--text').trim());
+  await check('Height',()=>document.documentElement.scrollHeight>=120);
+  await check('Declared link',()=>typeof nous.openLink==='function' && el('#guide').type==='submit');
+  await check('Error reporting',()=>typeof ErrorEvent==='function' && el('#report'));
+  await check('Keyboard',()=>[...document.querySelectorAll('button')].every(b=>b.tabIndex===0));
+  await check('Accessible names',()=>[...document.querySelectorAll('button,meter')].every(b=>b.textContent.trim()||b.ariaLabel));
+  await check('Reduced motion',()=>typeof reduced==='boolean');
+  await check('390 px layout',()=>document.documentElement.scrollWidth<=innerWidth);
+  el('meter').max=results.size;
+  nous.ready();
+}
+run();
+</script>
+</body>
+</html>

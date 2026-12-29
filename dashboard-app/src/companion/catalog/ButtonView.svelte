@@ -70,6 +70,9 @@
     let problem = '';
     try {
       const result = await transport.postAction(id, action.event.name, comp.id, resolved);
+      if (result.ok && action.event.name === 'approval.choose' && resolved.optionId === 'card') {
+        store.pageNotice = result.message;
+      }
       if (surfaceId !== id || store.activity[id]?.token !== token) return;
       if (result.ok) {
         // The response confirms the press. The card tracks its own updates.

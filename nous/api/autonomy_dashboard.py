@@ -293,6 +293,42 @@ async def _warn_classes(session: AsyncSession, agent_id: str, since: datetime) -
     ]
 
 
+async def _companion_views(session: AsyncSession, agent_id: str, now: datetime) -> dict[str, Any]:
+    """Count creations once, and refusals on the date the owner answered. Keep page models out of the report."""
+    since = now - timedelta(days=30)
+    s, a = A2uiSurface, A2uiAction
+    created = select(
+        s.kind, s.created_at, s.title, s.app_spec["reason"].as_string(), s.app_spec["intent"].as_string()
+    ).where(s.agent_id == agent_id, s.created_at >= since, s.kind.in_(("page", "micro_app")))
+    declined = (
+        select(a.created_at, s.title, s.app_spec["page_request"]["reason"].as_string())
+        .join(s, s.surface_id == a.surface_id)
+        .where(
+            s.agent_id == agent_id,
+            a.agent_id == agent_id,
+            s.kind == "approval_gate",
+            s.dedup_key.startswith("page-ask:"),
+            a.action_name == "approval.choose",
+            a.status == "completed",
+            a.context["optionId"].as_string() == "card",
+            a.created_at >= since,
+        )
+    )
+    rows = [
+        (when, kind, title, reason if kind == "page" else intent)
+        for kind, when, title, reason, intent in await session.execute(created)
+    ]
+    rows.extend((when, "card", title, reason) for when, title, reason in await session.execute(declined))
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return {
+        "counts": dict(Counter(kind for _, kind, _, _ in rows)),
+        "items": [
+            {"at": as_utc(when).isoformat(), "kind": kind, "title": title, "reason": reason or ""}
+            for when, kind, title, reason in rows
+        ],
+    }
+
+
 async def get_autonomy_data(
     session: AsyncSession,
     agent_id: str,
@@ -320,6 +356,7 @@ async def get_autonomy_data(
         "taps": taps,
         "triage_taps": triage,
         "approval_cards_asked": cards,
+        "companion_views": await _companion_views(session, agent_id, current),
         "decision_grades": await _decision_grades(session, agent_id, since),
         "task_scores": await _task_scores(session, agent_id, since, current),
         "inventory": {

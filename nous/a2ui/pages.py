@@ -20,16 +20,24 @@ HELPER = """
 (() => {
   const send = (type, fields = {}) => top.postMessage({type, ...fields}, '*');
   const callbacks = new Set();
-  let data, errors = 0;
+  let data, errors = 0, viewport, measured;
   function height() {
-    send('height', {height: Math.min(4000, Math.max(120, document.documentElement.scrollHeight))});
+    const root = document.documentElement;
+    const h = root.scrollHeight > innerHeight ? root.scrollHeight : Math.ceil(root.getBoundingClientRect().height);
+    // A resized frame can itself resize 100vh content. Record that layout without asking for another resize.
+    const resized = viewport !== undefined && viewport !== innerHeight;
+    viewport = innerHeight;
+    if (measured === h) return;
+    measured = h;
+    if (!resized) send('height', {height: Math.min(4000, Math.max(120, h))});
   }
+  addEventListener('resize', height);
   function report(message) {
     if (errors++ < 10) send('error', {message: String(message).slice(0, 300)});
   }
   addEventListener('error', e => report(e.message || 'Page error'));
   addEventListener('unhandledrejection', e => report(e.reason));
-  addEventListener('DOMContentLoaded', () => new ResizeObserver(height).observe(document.body));
+  addEventListener('DOMContentLoaded', () => new ResizeObserver(height).observe(document.body, {box: 'border-box'}));
   addEventListener('message', e => {
     if (e.source !== top || !e.data) return;
     const m = e.data;
