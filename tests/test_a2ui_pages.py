@@ -630,3 +630,116 @@ async def test_refresh_checks_new_text_with_fixed_content_before_patching(world,
     assert code >= 400 and "too much text data" in str(result)
     (same,) = await w.surfaces()
     assert same.data_model["reports"] == ["Initial"]
+
+
+@pg
+@pytest.mark.parametrize("case", ["chat", "list", "running", "ended", "background", "failure", "other_turn"])
+async def test_approved_page_replaces_its_own_chat_prompt(
+    world,
+    db,
+    brain,  # noqa: F811
+    heart,
+    cognitive,  # noqa: F811
+    case,
+    monkeypatch,
+    caplog,
+):
+    from nous.storage.models import ChatMessage
+
+    w = world
+    w.st.companion_chat_enabled = True
+
+    def application():
+        return create_app(
+            MockAgentRunner(),
+            brain,
+            heart,
+            cognitive,
+            db,
+            w.st,
+            surface_service=w.service,
+            action_router=ActionRouter(db, w.st, w.service),
+        )
+
+    app = application()
+    chat = app.state.owner_chat
+    turn = await chat._begin("companion", "Make a report.")
+    turn.activity = "thinking"
+    turn.write("Before")
+    origin = "agent" if case == "background" else "chat"
+    session_id = None if case == "background" else turn.session_id
+    sid = (await publish(w.service, Publish(**ARGS), origin=origin, session_id=session_id))["surface_id"]
+    (prompt,) = await w.surfaces()
+    turn.write("After")
+    if case != "running":
+        await chat.finish(turn, "done")
+    if case == "ended":
+        await chat.start_new("companion")
+    if case == "other_turn":
+        later = await chat._begin("companion", "Something else.")
+        later.activity = "thinking"
+        assert later.session_id == turn.session_id
+    if case == "list":
+        # A fresh process has no active reader to register the chat's listeners.
+        w.service.push_listeners.clear()
+        w.service.page_listeners.clear()
+        w.service.close_listeners.clear()
+        await chat.close()
+        app = application()
+        chat = app.state.owner_chat
+
+    original = [{"type": "surface", "surface_id": sid, "title": "Report", "kind": "approval_gate"}]
+    async with db.session() as s:
+        other = ChatMessage(agent_id="other", role="assistant", origin="companion", parts=original)
+        s.add(other)
+        await s.commit()
+        other_id = other.id
+    if case == "chat":
+        before = await chat.page()
+        assert before["messages"][-1]["parts"][1]["surface_id"] == sid
+    if case == "failure":
+
+        def failed_session():
+            raise RuntimeError("private error text")
+
+        monkeypatch.setattr(chat, "_db", SimpleNamespace(session=failed_session))
+
+    body = _body("approval.choose", sid, nonce=prompt.nonce, context={"optionId": "open"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.invalid") as c:
+        answer = await c.post("/a2ui/action", json=body, headers=OWNER_HEADERS)
+        assert answer.status_code == 200, answer.text
+    (page,) = await w.surfaces()
+    assert page.kind == "page"
+    part = {"type": "surface", "surface_id": page.surface_id, "title": "Report", "kind": "page"}
+    if case == "chat":
+        poll = await chat.page(after=turn.id, seen=before["rev"])
+        assert poll["reset"] and poll["messages"][-1]["parts"][1] == {**part, "state": "open"}
+    if case == "failure":
+        assert "approved page could not replace" in caplog.text and "private error text" not in caplog.text
+    if case == "running":
+        assert turn.parts[1] == part
+        turn.write("More")
+        await chat.finish(turn, "done")
+    if case == "other_turn":
+        assert not later.parts
+        await chat.finish(later, "done")
+    async with db.session() as s:
+        assert (await s.get(ChatMessage, other_id)).parts == original
+        parts = (await s.get(ChatMessage, turn.id)).parts
+        if case == "failure":
+            assert parts[1]["surface_id"] == sid
+        elif case == "background":
+            assert not any(p["type"] == "surface" for p in parts)
+        else:
+            assert parts[1] == part
+            assert parts[0]["text"] == "Before" and parts[2]["text"].startswith("After")
+        await s.delete(await s.get(ChatMessage, other_id))
+        await s.commit()
+
+    if case == "chat":
+        next_turn = await chat._begin("companion", "Update it.")
+        next_turn.activity = "thinking"
+        await publish(w.service, Publish(**ARGS), origin="chat", session_id=next_turn.session_id)
+        assert next_turn.parts == [part]
+        await chat.finish(next_turn, "done")
+    await chat.close()

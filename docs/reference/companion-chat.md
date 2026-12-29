@@ -300,6 +300,9 @@ Reloading returns to the summary. The Android app and unsupported browsers show 
 The page receives data from its companion. It cannot send chat messages or invoke actions.
 
 Both page approval buttons use the ordinary `approval.choose` action. Opening a page sends no chat message.
+The page replaces the approval in the original reply, including when the owner approves it from the card list
+or another device. A live read can return `reset` to refresh a completed reply behind its cursor. Without a
+matching reply the page stays in the list. Later updates follow the usual rule for a repeated surface.
 For a page proposed in chat, including Telegram, choosing a card instead sends a suggested owner message
 with the stored title if app chat is enabled and the caller has chat permission. The server uses the current
 session or starts a new one. The approval ID identifies the message across retries. A busy chat or a failed

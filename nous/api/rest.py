@@ -4295,11 +4295,12 @@ def create_app(
             return refused
         action = body.get("action") if isinstance(body, dict) else None
         options = {}
-        if (
-            isinstance(action, dict) and action.get("name") == "approval.choose"
-            and owner_chat.enabled and await owner_guard.grants(request, CHAT)
-        ):
-            options["page_reply"] = lambda surface: owner_chat.page_reply(request, caller, surface)
+        if isinstance(action, dict) and action.get("name") == "approval.choose":
+            context = action.get("context")
+            if isinstance(context, dict) and context.get("optionId") == "open":
+                owner_chat.listen()  # Approval can be the first request after a restart.
+            if owner_chat.enabled and await owner_guard.grants(request, CHAT):
+                options["page_reply"] = lambda surface: owner_chat.page_reply(request, caller, surface)
         status_code, payload = await router.handle(
             body,
             **options,

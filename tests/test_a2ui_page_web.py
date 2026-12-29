@@ -10,10 +10,11 @@ from urllib.parse import urlsplit
 import pytest
 from f099_support import OWNER_HEADERS
 from httpx import ASGITransport, AsyncClient
-from test_a2ui_pages import MockAgentRunner, brain, cognitive, world  # noqa: F401
+from test_a2ui_pages import brain, cognitive, world  # noqa: F401
 
 from nous.a2ui import page_checks
 from nous.a2ui.actions import ActionRouter
+from nous.a2ui.page_publish import Publish, publish
 from nous.a2ui.sources import SourceRegistry
 from nous.api.autonomy_dashboard import get_autonomy_data
 from nous.api.autonomy_routes import setting_row
@@ -47,6 +48,7 @@ def test_self_contained_fixtures():
 @pytest.mark.skipif(not os.environ.get("F130_WEB_BUILD"), reason="requires the built companion and Chromium")
 async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch, tmp_path):  # noqa: F811
     from playwright.async_api import async_playwright
+    from test_owner_chat import FakeRunner
 
     from nous.browser.session import CHROMIUM_ARGS, _browser_user_launch
 
@@ -89,7 +91,7 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
     )
     store = AutonomyStore(db, w.st)
     app = create_app(
-        MockAgentRunner(),
+        FakeRunner(),
         brain,
         heart,
         cognitive,
@@ -124,8 +126,13 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 return await route.fulfill(json=dashboard)
             if path == "/autonomy/settings":
                 return await route.fulfill(json=dict(enabled=True, loaded=True, kill_switch=False, settings=rows))
-            if path.startswith("/a2ui/") and path != "/a2ui/stream":
-                response = await client.get(url, headers={**OWNER_HEADERS, "user-agent": "Chrome/156.0"})
+            if (path.startswith("/a2ui/") and path != "/a2ui/stream") or path == "/conversation/messages":
+                response = await client.request(
+                    route.request.method,
+                    url,
+                    content=route.request.post_data_buffer,
+                    headers={**OWNER_HEADERS, "user-agent": "Chrome/156.0", "content-type": "application/json"},
+                )
                 return await route.fulfill(
                     status=response.status_code, headers=dict(response.headers), body=response.content
                 )
@@ -221,6 +228,8 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 await tab.get_by_text("Opening page…").wait_for(state="hidden")
                 print(f"4,999,999 bytes start {perf_counter() - start:.3f}s")
                 await check_heights(tab)
+                await tab.close()
+                await check_chat_page(browser, app.state.owner_chat, w, serve, base, captures, monkeypatch)
             finally:
                 await browser.close()
                 await store.close()
@@ -250,3 +259,76 @@ async def check_heights(tab):
     await tab.wait_for_timeout(350)
     assert await size() == 470
     await style("margin:0; height:50px", 320)
+
+
+async def check_chat_page(browser, chat, w, serve, base, captures, monkeypatch):
+    from nous.api import owner_chat
+
+    monkeypatch.setattr(owner_chat, "WAIT_SECONDS", 1)
+    w.st.companion_chat_enabled = True
+    w.path.write_text(lab())
+    for width in (390, 1254):
+        await chat.start_new("companion")
+        turn = await chat._begin("companion", "Can you show how the browser runs the drawing checks?")
+        turn.activity = "thinking"
+        turn.write("Here’s a page with 21 checks and a live sample.")
+        request = Publish(
+            file_path="page.html",
+            title="Page lab",
+            summary="Check graphics, motion and live data in a self-contained page.",
+            reason="The drawing needs a canvas and a worker.",
+            dedup_key=f"lab-chat-{width}",
+            data_sources=[{"key": "value", "source": "subtasks"}],
+        )
+        await publish(w.service, request, origin="chat", session_id=turn.session_id)
+        await chat.finish(turn, "done")
+        tab = await browser.new_page(
+            viewport={"width": width, "height": 930},
+            user_agent="Chrome/156.0",
+            service_workers="block",
+            reduced_motion="reduce",
+        )
+        tab.set_default_timeout(7000)
+        await tab.route("**/*", serve)
+        await tab.add_init_script("""window.EventSource=class extends EventTarget {
+          constructor(){super();window.events=this;setTimeout(()=>this.onopen?.(),20)} close(){}
+        };""")
+        await tab.goto(base + "companion.html#/chat")
+        reply = tab.locator(".reply").filter(has_text="21 checks")
+        approve = reply.get_by_role("button", name="Open page", exact=True)
+        await approve.wait_for()
+        await tab.wait_for_timeout(600)
+        await tab.screenshot(path=captures / f"before-{width}.png")
+        queue = w.service.subscribe()
+        try:
+            async with tab.expect_response("**/a2ui/action") as response:
+                await approve.click()
+            assert (await response.value).ok
+            while not queue.empty():
+                seq, envelope = queue.get_nowait()
+                await tab.evaluate(
+                    """([id, message])=>window.events.dispatchEvent(new MessageEvent('a2ui',
+                    {lastEventId:String(id),data:JSON.stringify(message)}))""",
+                    [seq, envelope],
+                )
+        finally:
+            w.service.unsubscribe(queue)
+        show = reply.get_by_role("button", name="Open", exact=True)
+        await show.wait_for()
+        assert not tab.frames[1:]
+        await tab.wait_for_timeout(250)
+        await tab.screenshot(path=captures / f"after-{width}.png")
+        await tab.reload()
+        await tab.set_viewport_size({"width": width, "height": 1970 if width == 390 else 1220})
+        await show.click()
+        inner = tab.frame_locator("iframe").frame_locator("iframe")
+        await inner.get_by_text("Live sample · 42").wait_for()
+        await tab.wait_for_timeout(350)
+        await tab.screenshot(path=captures / f"chat-open-{width}.png")
+        later = await chat._begin("companion", "Update the drawing.")
+        later.activity = "thinking"
+        await publish(w.service, request, origin="chat", session_id=later.session_id)
+        await chat.finish(later, "done")
+        await reply.get_by_text("Shown again further down.").wait_for()
+        await tab.close()
+    await chat.close()
