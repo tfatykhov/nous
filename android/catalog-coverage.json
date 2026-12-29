@@ -351,6 +351,7 @@
         "version": "handled",
         "summary": "handled",
         "minHeight": "ignored:the page has the whole screen",
+        "asks": "ignored:pending Android page questions",
         "refreshSeconds": "handled",
         "queries": "handled",
         "reads": "handled",

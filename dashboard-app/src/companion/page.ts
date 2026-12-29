@@ -1,3 +1,17 @@
+import { askNous, questionText } from './pageAsk';
+
+export type Question = { text: string; decide: (send: boolean) => void };
+type AskOptions = {
+  surface: string;
+  version: number;
+  available: () => boolean;
+  lastPress: () => number;
+  busy: () => boolean;
+  online: () => boolean;
+  show: (question: Question | null) => void;
+  status: (line: string) => void;
+};
+
 // The inner window is opaque. Trust its WindowProxy for this opening only.
 export interface PageLink { id: string; label: string; url: string }
 export type PageStatus = 'loading' | 'ready' | 'late' | 'stopped' | 'unavailable';
@@ -33,6 +47,7 @@ export function dataAge(meta: unknown, checkedAt = '', failed = false) {
 
 export function connectPage(frame: HTMLIFrameElement, view: {
   reads?: ReadOptions;
+  asks?: AskOptions;
   status: (status: PageStatus) => void;
   height: (value: number) => void;
   link: (id: string) => void;
@@ -44,6 +59,40 @@ export function connectPage(frame: HTMLIFrameElement, view: {
   const inner = () => frame.contentWindow?.frames[0];
   const send = (type: string, fields = {}) => inner()?.postMessage({ type, ...fields }, '*');
   const reads = view.reads && pageReads(view.reads, send);
+  const lifetime = new AbortController();
+  let canAsk = false, asking = false, confirming = false, allowedAt = 0;
+  function ask(id: number, value: unknown) {
+    if (!Number.isInteger(id) || id < 0 || id > 1e9) return;
+    const refuse = (code: string) => send('answer', { id, ok: false, code });
+    const options = view.asks;
+    if (!canAsk || !options?.available()) return refuse('unavailable');
+    const text = questionText(value);
+    // Open and Refresh activate this document too. Canvas input can leave focus outside the frame.
+    const pressed = document.activeElement === frame || performance.now() - options.lastPress() > 5000;
+    if (!text || !navigator.userActivation?.isActive || !pressed) return refuse('refused');
+    if (document.hidden || !ready || asking || options.busy()) return refuse('busy');
+    if (!options.online()) return refuse('failed');
+    if (Date.now() < allowedAt) return refuse('busy');
+    confirming = asking = true;
+    options.status('');
+    options.show({ text, async decide(yes) {
+      if (!confirming || lifetime.signal.aborted) return;
+      confirming = false;
+      options.show(null);
+      if (!yes) {
+        asking = false;
+        allowedAt = Date.now() + 10000;
+        return refuse('cancelled');
+      }
+      options.status('Nous is answering');
+      let rejected = false;
+      const result = await askNous(options.surface, options.version, text, lifetime.signal, () => rejected = true);
+      if (lifetime.signal.aborted) return;
+      asking = false;
+      options.status(result.ok ? '' : rejected ? 'Your message was not sent.' : 'Nous did not answer. Look in the chat.');
+      send('answer', { id, ...result });
+    } });
+  }
   const timeout = setTimeout(() => { if (!ready) view.status('late'); }, 10000);
   const ping = setInterval(() => {
     if (!ready || document.hidden) return;
@@ -55,6 +104,9 @@ export function connectPage(frame: HTMLIFrameElement, view: {
     if (!event.source || event.source !== inner() || event.origin !== 'null') return;
     const m = event.data;
     switch (m?.type) {
+      case 'ask':
+        ask(m.id, m.text);
+        break;
       case 'query':
         if (loaded) reads?.query(m);
         break;
@@ -68,7 +120,7 @@ export function connectPage(frame: HTMLIFrameElement, view: {
         if (Number.isFinite(m.height)) view.height(Math.max(120, Math.min(4000, Math.round(m.height))));
         break;
       case 'link':
-        if (typeof m.id === 'string') view.link(m.id);
+        if (!confirming && typeof m.id === 'string') view.link(m.id);
         break;
       case 'error':
         if (typeof m.message === 'string' && errors++ < 10) view.error(m.message.slice(0, 300));
@@ -91,7 +143,10 @@ export function connectPage(frame: HTMLIFrameElement, view: {
   function init() {
     if (!inner()) return view.status('unavailable');
     loaded = true;
-    send('init', { data: latest, theme: theme(), ...(view.reads?.queries.length ? { can: ['query'] } : {}) });
+    canAsk = !!view.asks?.available();
+    const can = view.reads?.queries.length ? ['query'] : [];
+    if (canAsk) can.push('ask');
+    send('init', { data: latest, theme: theme(), ...(can.length ? { can } : {}) });
     visibility();
   }
   function flush() {
@@ -115,6 +170,8 @@ export function connectPage(frame: HTMLIFrameElement, view: {
       if (loaded && pending === undefined) pending = setTimeout(flush, Math.max(0, next - performance.now()));
     },
     destroy() {
+      lifetime.abort();
+      if (confirming) view.asks?.show(null);
       reads?.destroy();
       clearTimeout(timeout);
       clearTimeout(pending);

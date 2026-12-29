@@ -2430,6 +2430,10 @@ def suggested_step_violation(
         return None
     if tool_name in _HEARTBEAT_MANAGE_ACTIONS and not heartbeat_spawn_violation(tool_name, tool_input):
         return None
+    if tool_name == "publish_page":
+        if tool_input.get("data_sources") or tool_input.get("queries"):
+            return "pass no data_sources and no queries, put fixed data into data_model"
+        return None
     if tool_name == "compose_surface":
         # Both are stored, and run later with the owner's own rights.
         if tool_input.get("agent_actions") or tool_input.get("data_sources"):

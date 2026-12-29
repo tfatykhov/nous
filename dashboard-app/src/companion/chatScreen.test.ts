@@ -443,6 +443,14 @@ describe('what the screen says', () => {
     }
   });
 
+  it('attributes an interrupted page question without offering to resend it as owner text', async () => {
+    const question = message({ role: 'user', client_id: 'next:page:tap',
+      parts: [{ type: 'text', text: 'What remains?', page: { surface: 's', title: 'Greenhouse' } }] });
+    const { container } = await show([question, message({ status: 'interrupted', reply_to: question.id })]);
+    expect(container.textContent).toContain('From the page “Greenhouse”');
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+  });
+
   it('keeps a message that was not sent, to send again or remove', async () => {
     chat.pending = [
       { clientId: 'a', text: 'hello', at: 0, state: 'failed', final: false, error: 'No answer. Send it again.' },

@@ -298,7 +298,7 @@ the text part's `answer` as the label. This also supersedes local expiry.
 A surface of kind `page` starts with a title, summary and Open button. The companion keeps one page open at a time.
 Reloading returns to the summary. Unsupported browsers show the summary and a browser hint. The
 Android app opens the page on its own screen ([F097](../features/F097-android-companion.md), section 7.8).
-The page receives data from its companion. It cannot send chat messages or invoke actions.
+The page receives data from its companion. It can propose a question for the owner to send. It cannot invoke actions.
 
 Both page approval buttons use the ordinary `approval.choose` action. Opening a page sends no chat message.
 The page replaces the approval in the original reply, including when the owner approves it from the card list
@@ -309,6 +309,33 @@ with the stored title if app chat is enabled and the caller has chat permission.
 session or starts a new one. The approval ID identifies the message across retries. A busy chat or a failed
 save leaves the approval open. For background pages and callers without chat, the choice closes the approval
 and reports that the page will stay closed.
+
+### Questions from pages
+
+Show the question capability below the reads when the frame has `asks: true`. Include `ask` in `init.can`
+only for that frame and a caller with chat access. A press in the page can call `nous.ask(text)` and receive
+a promise for `{text, more}`. Queries and questions share an ID counter. The helper normalizes CRLF and CR to LF.
+The companion checks user activation independently and trims only ASCII spaces and LF. Display exactly the
+resulting 1–500 UTF-16 units, at most ten lines. Reject a leading slash, controls other than LF, format
+characters other than ZWJ, line and paragraph separators, private use characters and unpaired surrogates.
+The server rejects a question that would need trimming. See the [shared examples](../../tests/fixtures/a2ui_page_messages.json).
+
+Confirm outside the page. Give Cancel focus. Escape and Back cancel. Keep Send disabled for the first 700 ms
+of uninterrupted visibility. Return `cancelled` on cancellation and `busy` for the next ten seconds.
+Allow only one question through to the answer at a time. A link prompt or pending New chat also blocks a question.
+Queries and refreshes can continue. The other errors are `refused`, `unavailable` and `failed`.
+
+On Send, POST the page surface, version, text and a new client ID to `/conversation/messages` as in the examples.
+Retry a lost acceptance or 5xx with that ID for up to a minute, even if the owner hides the page. A 429 ends the
+send with `busy`. Follow the returned ID at `/conversation/messages/{id}/page-answer` for up to ten minutes
+including time in the background. Pause reads while hidden. Wait 300 ms after `running` and two seconds after
+a lost read or 5xx. A stopped, interrupted or failed reply ends the wait with `failed`. Only a finished reply
+returns Markdown, up to 12,000 characters. A cut or non-text content sets `more`. The page never receives those
+other parts. Closing, hiding, reloading, stopping or replacing the frame drops its pending question or answer.
+
+The chat records a [pressed step](#next-steps) with a reserved `next:page:` prefix on the client ID. Read
+`pages=1` to get the stored `page` with `surface` and `title` on the user text part and show the title above
+the bubble. Leave out Send again and automatic speech for this exchange. Manual speech remains available.
 
 ## Next steps
 
@@ -645,7 +672,7 @@ the clocks change. A conversation that crosses midnight belongs to its first day
   month picker and allow a single date or both endpoints. Invalid dates, month, time zone, reversed
   ranges and invalid numeric parameters return 400 `BAD_REQUEST`.
 - `GET /conversation/messages?session=<id>` reads a snapshot of that session. Send the usual part options
-  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1`) and use `before` and `limit` as above
+  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1&pages=1`) and use `before` and `limit` as above
   for messages. Unknown sessions give an empty page. This read never waits, even with `after` and `seen`.
   Keep it separate from the live loop. Its `start` still describes the current chat, so do not trim this
   snapshot using it or change the live cursor, unread count or pending messages.

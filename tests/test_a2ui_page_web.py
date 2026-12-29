@@ -126,7 +126,7 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 return await route.fulfill(json=dashboard)
             if path == "/autonomy/settings":
                 return await route.fulfill(json=dict(enabled=True, loaded=True, kill_switch=False, settings=rows))
-            if (path.startswith("/a2ui/") and path != "/a2ui/stream") or path == "/conversation/messages":
+            if (path.startswith("/a2ui/") and path != "/a2ui/stream") or path.startswith("/conversation/messages"):
                 response = await client.request(
                     route.request.method,
                     url,
@@ -229,6 +229,7 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 print(f"4,999,999 bytes start {perf_counter() - start:.3f}s")
                 await check_heights(tab)
                 await tab.close()
+                await check_page_questions(browser, app.state.owner_chat, w, serve, base, captures, monkeypatch)
                 await check_chat_page(browser, app.state.owner_chat, w, serve, base, captures, monkeypatch)
                 await check_live_page(browser, w, serve, base, captures)
             finally:
@@ -434,3 +435,152 @@ async def check_live_page(browser, w, serve, base, captures):
         finally:
             w.service.unsubscribe(queue)
             await tab.close()
+
+
+async def check_page_questions(browser, chat, w, serve, base, captures, monkeypatch):
+    import asyncio
+
+    from test_owner_chat import ev
+
+    from nous.api import owner_chat
+
+    ready = asyncio.Event()
+    answer = "The irrigation timer needs a battery. Replace it before the next round."
+
+    async def script(sid, text):
+        await ready.wait()
+        yield ev("text_delta", answer)
+        yield ev("done")
+
+    w.st.companion_chat_enabled = True
+    w.st.a2ui_page_cards_ask_first = False
+    monkeypatch.setattr(owner_chat, "WAIT_SECONDS", 1)
+    w.path.write_text("""<!doctype html><html><style>
+    body{background:var(--bg);color:var(--text);font:16px/1.5 system-ui;padding:20px;margin:0;border-radius:14px}
+    h1{font-size:23px;margin:0} button{font:inherit;padding:10px;border:1px solid var(--border);
+    color:var(--text);background:var(--surface);border-radius:10px;margin:4px}
+    p{margin:10px 0 16px} output{display:block;margin-top:18px}
+    </style><body><h1>Watering system</h1><p>2 of 3 checks complete</p>
+    <button id="long">Review all checks</button><button id="short">What is blocking watering?</button>
+    <canvas width="200" height="40"></canvas>
+    <output></output><script>
+    const canvas=document.querySelector('canvas'), ink=canvas.getContext('2d');
+    ink.fillStyle='#478d6c';ink.fillRect(6,14,124,12);ink.fillRect(136,14,58,12);
+    for (const type of ['mousedown','touchstart','pointerdown'])
+      canvas.addEventListener(type,e=>e.preventDefault(),{passive:false});
+    canvas.addEventListener('pointerup',()=>ask('Which check is left?'));
+    const out=document.querySelector('output');
+    const ask=text=>{out.textContent='Waiting for Nous…';nous.ask(text).then(a=>out.textContent=a.text)
+      .catch(e=>out.textContent=e.code==='cancelled'?'Cancelled':'Open the chat for help.');};
+    document.querySelector('#long').addEventListener('click',()=>ask(
+      ('Please review each of the garden checks. What still needs attention before watering?\\n'+
+       'The first tray has enough water. The second tray is ready to plant. The timer needs a check. '
+         .repeat(5)).slice(0,500)));
+    document.querySelector('#short').addEventListener('click',()=>
+      ask(' \\r\\nWhat is blocking the next watering round?\\r '));
+    nous.ask('Automatic').catch(e=>document.body.dataset.helper=e.code);
+    addEventListener('message',e=>{
+      if(e.data?.type==='init')top.postMessage({type:'ask',id:899,text:'On open'},'*');
+      if(e.data?.id===899)document.body.dataset.open=e.data.code;
+      if(e.data?.id===900)document.body.dataset.raw=e.data.code;
+    });
+    setTimeout(()=>top.postMessage({type:'ask',id:900,text:'No press'},'*'),5600);
+    nous.ready();
+    </script></body></html>""")
+    sid = (
+        await w.send(
+            title="Greenhouse checks",
+            summary="Review watering and ask about unfinished checks.",
+            reason="Group the interactive garden checks.",
+            can_ask=True,
+            dedup_key="garden-ask",
+        )
+    )["surface_id"]
+    monkeypatch.setattr(chat._runner, "script", script)
+    for theme in ("light", "dark"):
+        for width in (390, 1254):
+            ready.clear()
+            await chat.start_new("companion")
+            tab = await browser.new_page(
+                viewport={"width": width, "height": 820},
+                color_scheme=theme,
+                has_touch=width == 390,
+                user_agent="Chrome/156.0",
+                service_workers="block",
+                reduced_motion="reduce",
+            )
+            tab.set_default_timeout(9000)
+            await tab.route("**/*", serve)
+            await tab.add_init_script("""if(window===top){
+              window.EventSource=class extends EventTarget{
+              constructor(){super();setTimeout(()=>this.onopen?.(),20)} close(){} };}""")
+
+            async def shot(name):
+                await tab.wait_for_timeout(220)
+                await tab.screenshot(path=captures / f"ask-{name}-{theme}-{width}.png")
+
+            try:
+                await tab.goto(base + "companion.html#/s/" + sid)
+                await tab.get_by_text("Can ask Nous.", exact=False).first.wait_for()
+                await tab.get_by_role("link", name="Chat", exact=True).first.wait_for()
+                await shot("closed")
+                show = tab.get_by_role("button", name="Open", exact=True).first
+
+                async def press(locator):
+                    await (locator.tap() if width == 390 else locator.click())
+
+                await press(show)
+                frame = tab.frame_locator("iframe").frame_locator("iframe")
+                dialog = tab.get_by_role("dialog", name="Send this to Nous?")
+                await frame.locator('body[data-helper="refused"][data-open="refused"]').wait_for()
+                if theme == "light":
+                    await press(tab.get_by_role("button", name="Refresh", exact=True))
+                    await tab.wait_for_timeout(6200)
+                    await frame.locator('body[data-open="refused"][data-raw="refused"]').wait_for()
+                    await press(frame.locator("canvas"))
+                    await dialog.wait_for()
+                    assert await dialog.locator("p").text_content() == "Which check is left?"
+                    await tab.go_back()
+                    await frame.get_by_text("Cancelled").wait_for()
+                    await press(tab.get_by_role("button", name="Hide", exact=True))
+                    await press(show)
+                await tab.get_by_role("button", name="Full screen", exact=True).click()
+                await press(frame.locator("#long"))
+                await dialog.wait_for()
+                assert len(await dialog.locator("p").text_content()) == 500
+                assert await tab.evaluate("document.activeElement.textContent") == "Cancel"
+                await shot("long")
+                if width == 390:
+                    await tab.set_viewport_size({"width": width, "height": 570})
+                    more = dialog.get_by_text("More below")
+                    await more.wait_for()
+                    await dialog.locator("p").evaluate("p=>p.scrollTop=p.scrollHeight")
+                    await more.wait_for(state="hidden")
+                    await tab.set_viewport_size({"width": width, "height": 820})
+                await tab.keyboard.press("Escape")
+                await frame.get_by_text("Cancelled").wait_for()
+                assert await tab.evaluate("document.activeElement.tagName") == "IFRAME"
+                await tab.get_by_role("button", name="Exit full screen", exact=True).click()
+                await tab.get_by_role("button", name="Hide", exact=True).click()
+                await press(show)
+                await tab.wait_for_timeout(1000)
+                await press(frame.locator("#short"))
+                await dialog.wait_for()
+                assert await dialog.get_by_role("button", name="Send").is_disabled()
+                assert await dialog.locator("p").text_content() == "What is blocking the next watering round?"
+                await tab.wait_for_timeout(850)
+                await shot("short")
+                await dialog.get_by_role("button", name="Send").click()
+                await tab.get_by_text("Nous is answering", exact=True).wait_for()
+                await shot("waiting")
+                ready.set()
+                await frame.get_by_text(answer).wait_for()
+                await shot("answer")
+                await tab.goto(base + "companion.html#/chat")
+                await tab.get_by_text("From the page “Greenhouse checks”", exact=True).last.wait_for()
+                await tab.get_by_text(answer, exact=True).last.wait_for()
+                await shot("chat")
+            finally:
+                ready.set()
+                await tab.close()
+    w.st.a2ui_page_cards_ask_first = True

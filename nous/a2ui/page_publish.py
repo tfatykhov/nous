@@ -34,6 +34,9 @@ DESCRIPTION = (
     "Inputs have type choice (values), number (integer min/max), date (optional min/max) or "
     "text (max_length up to 200 for facts_search.q only). Scripts need describes and take choices as inputs. "
     "Call nous.ready() before awaiting nous.query(id, inputs). Show useful fallback content on failure. "
+    "With can_ask=true, call nous.ask(text) only after a press. Name the question on the button, "
+    "show that Nous is answering, show the answer as text and offer a useful fallback on failure. "
+    "On refused, give a short hint to press again. Approvals and changes stay on cards. "
     "Use nous.openLink(id) for declared HTTPS links. No network, external files, onclick or eval. "
     "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version. "
     "Size the page by its content, not by 100vh. "
@@ -50,6 +53,7 @@ class Publish(BaseModel):
     reason: str = Field(default="", max_length=500, description="One sentence explaining what cards cannot show.")
     data_sources: list[dict] = Field(default_factory=list)
     queries: list[dict] = Field(default_factory=list, max_length=5)
+    can_ask: bool = False
     refresh_seconds: int | None = None
     data_model: dict = Field(default_factory=dict)
     links: list[dict] = Field(default_factory=list, max_length=10, description="Each has an id, label and HTTPS url.")
@@ -144,6 +148,7 @@ def card(content, details):
                 "version": content.version,
                 "summary": details["summary"],
                 "minHeight": 320,
+                "asks": details.get("asks", False),
                 "refreshSeconds": details.get("interval", 0),
                 "queries": [q["id"] for q in details.get("queries", [])],
                 "reads": details.get("reads", []),
@@ -210,7 +215,7 @@ def approval_summary(reads, summary, reason):
     return "\n\n".join(sections)
 
 
-async def publish(service, request: Publish, *, origin: str, session_id=None):
+async def publish(service, request: Publish, *, origin: str, session_id=None, suggested_step=False):
     settings = service._settings
     if not settings.a2ui_page_cards_enabled:
         raise PageError("Pages are disabled.")
@@ -236,6 +241,10 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
                 A2uiSurface.status == "live",
             )
         )
+    if suggested_step:
+        spec = old.app_spec if old and old.app_spec else {}
+        if request.data_sources or request.queries or spec.get("data_sources") or spec.get("queries"):
+            raise PageError("A pressed step cannot add or replace a page with live reads.")
     if old is None and not request.reason:
         raise PageError("Explain in one sentence what ordinary cards cannot show.")
     if bool(request.file_path) == bool(request.restore_version):
@@ -265,6 +274,7 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         model=model,
         key=key,
         sources=request.data_sources,
+        asks=request.can_ask,
         queries=request.queries,
         previous=previous,
         version=version,
@@ -288,7 +298,12 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
     review.mkdir(parents=True, mode=0o700)
     try:
         await page_checks.trial(
-            content, model, document.modules, review, **({"examples": examples} if examples else {})
+            content,
+            model,
+            document.modules,
+            review,
+            **({"examples": examples} if examples else {}),
+            **({"asks": True} if request.can_ask else {}),
         )
     finally:
         try:
@@ -328,14 +343,18 @@ def register_page_tool(dispatcher, service, autonomy):
 
     settings = service._settings
 
-    async def publish_page(*, _is_background=False, _session_id=None, **kwargs):
+    async def publish_page(*, _is_background=False, _session_id=None, _suggested_step=False, **kwargs):
         try:
             request = Publish.model_validate(kwargs)
             if (request.data_sources or request.queries) and not dispatcher.is_registered("compose_surface"):
                 raise PageError("Page reads require compose_surface in this turn.")
             async with asyncio.timeout(settings.a2ui_page_publish_timeout_seconds):
                 result = await publish(
-                    service, request, origin="agent" if _is_background else "chat", session_id=_session_id
+                    service,
+                    request,
+                    origin="agent" if _is_background else "chat",
+                    session_id=_session_id,
+                    suggested_step=_suggested_step,
                 )
         except ValidationError:
             return _tool_error("Check the page fields, title and summary.")
