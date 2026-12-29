@@ -18,14 +18,14 @@ from .page_frame import page_document, page_headers, script_hash, shell_document
 # The shell has no scripts. Only the companion (the top window) talks to this opaque frame.
 HELPER = """
 (() => {
-  let nextId = 0, canQuery;
+  let nextId = 0, capabilities;
   const requests = new Map();
-  function rejectQuery(reject, code) {
+  function rejectRequest(reject, code) {
     reject(Object.assign(new Error(code), {code}));
   }
   function start(id, request) {
-    if (!canQuery) return finish({id, code: 'unavailable'});
-    send('query', {id, query: request.query, inputs: request.inputs});
+    if (!capabilities.includes(request.type)) return finish({id, code: 'unavailable'});
+    send(request.type, {id, ...request.fields});
   }
   function finish({id, ok, data, code}) {
     const request = requests.get(id);
@@ -33,7 +33,7 @@ HELPER = """
     requests.delete(id);
     clearTimeout(request.timer);
     if (ok) request.resolve(data);
-    else rejectQuery(request.reject, code);
+    else rejectRequest(request.reject, code);
   }
   const send = (type, fields = {}) => top.postMessage({type, ...fields}, '*');
   const callbacks = new Set();
@@ -59,8 +59,8 @@ HELPER = """
     if (e.source !== top || !e.data) return;
     const m = e.data;
     if (m.type === 'answer') finish(m);
-    if (m.type === 'init' && canQuery === undefined) {
-      canQuery = Array.isArray(m.can) && m.can.includes('query');
+    if (m.type === 'init' && capabilities === undefined) {
+      capabilities = Array.isArray(m.can) ? m.can : [];
       for (const [id, request] of requests) start(id, request);
     }
     if (m.type === 'ping') send('pong');
@@ -75,16 +75,23 @@ HELPER = """
     }
     if (m.type === 'visible') document.documentElement.dataset.visible = String(m.visible);
   });
+  function request(type, fields) {
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = type === 'query' ? setTimeout(() => finish({id, code: 'timeout'}), 30000) : undefined;
+      const entry = {type, fields, resolve, reject, timer};
+      requests.set(id, entry);
+      if (capabilities !== undefined) start(id, entry);
+    });
+  }
   window.nous = Object.freeze({
     onData(f) { callbacks.add(f); if (data !== undefined) f(data); return () => callbacks.delete(f); },
-    query(query, inputs = {}) {
-      return new Promise((resolve, reject) => {
-        const id = nextId++;
-        const timer = setTimeout(() => finish({id, code: 'timeout'}), 30000);
-        const request = {query, inputs, resolve, reject, timer};
-        requests.set(id, request);
-        if (canQuery !== undefined) start(id, request);
-      });
+    query(query, inputs = {}) { return request('query', {query, inputs}); },
+    ask(text) {
+      if (capabilities && !capabilities.includes('ask')) return request('ask', {});
+      if (!navigator.userActivation?.isActive || typeof text !== 'string')
+        return Promise.reject(Object.assign(new Error('refused'), {code:'refused'}));
+      return request('ask', {text: text.replace(/\\r\\n?/g, '\\n')});
     },
     ready() { send('ready'); height(); },
     openLink(id) { if (typeof id === 'string') send('link', {id}); }

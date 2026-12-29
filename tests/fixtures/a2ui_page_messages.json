@@ -25,5 +25,17 @@
   "timeout": {"type": "answer", "id": 1, "ok": false, "code": "failed"},
   "hidden": {"type": "answer", "id": 1, "ok": false, "code": "busy"},
   "refused": {"type": "answer", "id": 1, "ok": false, "code": "refused"},
-  "unavailable": {"type": "answer", "id": 1, "ok": false, "code": "unavailable"}
+  "unavailable": {"type": "answer", "id": 1, "ok": false, "code": "unavailable"},
+  "askFrame": {"component": "PageFrame", "id": "root", "version": 1, "summary": "This week", "minHeight": 320, "links": [], "refreshSeconds": 30, "queries": ["week"], "reads": ["Your tasks, schedules and alerts", "Your memory"], "asks": true},
+  "askInit": {"type": "init", "theme": {}, "can": ["query", "ask"], "data": {"label": "Monday", "tasks": 1, "alerts": 0, "meta": {"live": true, "composedAt": "2026-12-29T08:10:00Z"}}},
+  "ask": {"type": "ask", "id": 2, "text": "Why is watering blocked?"},
+  "askSend": {"page": {"surface": "sample", "version": 1, "text": "Why is watering blocked?"}, "client_id": "tap-1"},
+  "askAccepted": {"id": 42},
+  "askRunning": {"status": "running"},
+  "askDone": {"status": "done", "text": "**Check the timer.**", "more": true},
+  "askAnswer": {"type": "answer", "id": 2, "ok": true, "data": {"text": "**Check the timer.**", "more": true}},
+  "askCancelled": {"type": "answer", "id": 2, "ok": false, "code": "cancelled"},
+  "askGoodTexts": ["Why is watering blocked?", "Line 1\nLine 2", "A\u00a0", "👩‍🌾", "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱", "a\na\na\na\na\na\na\na\na\na"],
+  "askRefusedTexts": ["", "/new", "/answer yes", "/between", "A\ufeff", "A\tB", "a\rB", "a\u202e", "a\u2028b", "a\u2029b", "a\ue000", "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱", "a\na\na\na\na\na\na\na\na\na\na"],
+  "askTrim": {"input": " \n Test \n ", "text": "Test"}
 }

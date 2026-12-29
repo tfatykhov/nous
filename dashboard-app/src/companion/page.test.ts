@@ -5,17 +5,18 @@ import { tick } from 'svelte';
 import { connectPage, dataAge, pageLink, supportsPage } from './page';
 import { store } from './store.svelte';
 import { transport } from './transport';
+import { chat } from './talk.svelte';
 import Renderer from './Renderer.svelte';
 
 const links = [{ id: 'guide', label: 'Guide', url: 'https://example.invalid/' }];
 
-function seed(id: string) {
+function seed(id: string, asks = false) {
   store.apply(null, {
     version: 'v1.0',
     createSurface: {
       surfaceId: id, catalogId: 'nous-core',
-      components: [{ id: 'root', component: 'PageFrame', summary: 'Test drawing', version: 3, minHeight: 320, links }],
-      dataModel: { meta: { live: true } },
+      components: [{ id: 'root', component: 'PageFrame', asks, summary: 'Test drawing', version: 3, minHeight: 320, links }],
+      dataModel: { meta: { live: !asks } },
       metadata: { extensions: { com_nous_title: 'Sample', com_nous_nonce: 'nonce' } },
     },
   } as never);
@@ -258,4 +259,155 @@ describe('page channel', () => {
     await vi.advanceTimersByTimeAsync(60000);
     expect(call).toHaveBeenCalledTimes(4);
   });
+});
+
+describe('questions from a page', () => {
+  const fetchChat = vi.fn();
+  const activation = { isActive: true };
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function () { this.open = false; };
+
+  beforeEach(() => {
+    Object.assign(chat, { available: true, status: 'live', starting: false });
+    activation.isActive = true;
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: activation });
+    vi.stubGlobal('fetch', fetchChat.mockReset());
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.spyOn(history, 'back').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'userActivation');
+    vi.unstubAllGlobals();
+  });
+
+  async function open() {
+    const card = seed('sample', true);
+    await fireEvent.click(card.getByText('Open'));
+    const frame = card.container.querySelector('iframe')!;
+    const postMessage = vi.fn();
+    const source = { postMessage } as unknown as Window;
+    Object.defineProperty(frame.contentWindow!, '0', { value: source, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    const send = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { source, origin: 'null', data }));
+    return { card, frame, postMessage, send, ask: () => send(messages.ask) };
+  }
+
+  it('silently ignores bad ids and checks capability before the text', async () => {
+    chat.available = false;
+    const { postMessage, send } = await open();
+    expect(postMessage.mock.calls[0][0].can).toBeUndefined();
+    postMessage.mockClear();
+    for (const id of [-1, 1e9 + 1, 0.4, '1']) send({ ...messages.ask, id });
+    expect(postMessage).not.toHaveBeenCalled();
+    send({ ...messages.ask, text: '/new' });
+    expect(postMessage).toHaveBeenLastCalledWith({ ...messages.askCancelled, code: 'unavailable' }, '*');
+  });
+
+  it('checks gesture, readiness, visibility, New chat, link, connectivity and Cancel cooldown in order', async () => {
+    const { card, send, ask, postMessage } = await open();
+    const error = (code: string) => expect(postMessage).toHaveBeenLastCalledWith({ ...messages.askCancelled, code }, '*');
+    activation.isActive = false;
+    ask(); error('refused');
+    activation.isActive = true;
+    send({ ...messages.ask, text: '/new' }); error('refused');
+    ask(); error('busy');
+    send({ type: 'ready' });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    ask(); error('busy');
+    hidden.mockReturnValue(false);
+    chat.starting = true;
+    ask(); error('busy');
+    chat.starting = false;
+    send({ type: 'link', id: 'guide' });
+    ask(); error('busy');
+    await tick();
+    await fireEvent.click(card.getByText('Cancel'));
+    chat.status = 'offline';
+    ask(); error('failed');
+    chat.status = 'live';
+    send({ ...messages.ask, text: messages.askTrim.input });
+    send({ type: 'link', id: 'guide' });
+    ask(); error('busy');
+    await tick();
+    expect(card.getByText('Test')).toBeTruthy();
+    await fireEvent.click(card.getByText('Cancel'));
+    error('cancelled');
+    expect(card.queryByText('Open this link?')).toBeNull();
+    await vi.advanceTimersByTimeAsync(9999);
+    ask(); error('busy');
+    await vi.advanceTimersByTimeAsync(1);
+    ask();
+    await tick();
+    expect(card.getByText(messages.ask.text)).toBeTruthy();
+    expect(fetchChat).not.toHaveBeenCalled();
+  });
+
+  it('delays Send again after hiding, shows failures and preserves the original question', async () => {
+    const { card, send, ask, postMessage } = await open();
+    send({ type: 'ready' });
+    ask();
+    await tick();
+    const button = card.getByText('Send') as HTMLButtonElement;
+    expect(document.activeElement).toBe(card.getByText('Cancel'));
+    await vi.advanceTimersByTimeAsync(699);
+    await fireEvent.click(button);
+    expect(fetchChat).not.toHaveBeenCalled();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(900);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(699);
+    expect(button.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(button.disabled).toBe(false);
+    fetchChat.mockResolvedValueOnce(new Response('{}', { status: 429 }));
+    await fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(JSON.parse(fetchChat.mock.calls[0][1].body).page).toEqual({ ...messages.askSend.page, version: 3 });
+    expect(card.getByText('Your message was not sent.')).toBeTruthy();
+    expect(postMessage).toHaveBeenCalledWith({ ...messages.askCancelled, code: 'busy' }, '*');
+    ask();
+    await tick();
+    await vi.advanceTimersByTimeAsync(800);
+    fetchChat.mockResolvedValueOnce(new Response('{"id":42}', { status: 202 }))
+      .mockResolvedValueOnce(new Response('{"status":"stopped"}'));
+    await fireEvent.click(card.getByText('Send'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(card.getByText('Nous did not answer. Look in the chat.')).toBeTruthy();
+  });
+
+  for (const stage of ['question', 'answer']) {
+    it.each(['Hide', 'Close', 'Refresh', 'version', 'stopped'])('drops the ' + stage + ' on %s', async action => {
+      vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: '' });
+      const { send, ask, card, postMessage } = await open();
+      send({ type: 'ready' });
+      ask();
+      await tick();
+      const button = card.getByText('Send');
+      let finish!: (response: Response) => void;
+      if (stage === 'answer') {
+        fetchChat.mockResolvedValueOnce(new Response('{"id":42}', { status: 202 }))
+          .mockReturnValueOnce(new Promise(resolve => finish = resolve));
+        await vi.advanceTimersByTimeAsync(800);
+        await fireEvent.click(button);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(card.getByText('Nous is answering')).toBeTruthy();
+        ask();
+        expect(postMessage).toHaveBeenCalledWith({ ...messages.askCancelled, code: 'busy' }, '*');
+      }
+      postMessage.mockClear();
+      if (action === 'version') store.surfaces.sample.components.root.version = 4;
+      else if (action === 'stopped') await vi.advanceTimersByTimeAsync(20000);
+      else await fireEvent.click(card.getByText(action));
+      await tick();
+      expect(card.queryByRole('dialog')).toBeNull();
+      if (stage === 'answer') {
+        finish(new Response(JSON.stringify(messages.askDone)));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchChat.mock.calls[1][1].signal.aborted).toBe(true);
+      } else expect(fetchChat).not.toHaveBeenCalled();
+      expect(postMessage.mock.calls.some(([m]) => m.type === 'answer')).toBe(false);
+    });
+  }
 });

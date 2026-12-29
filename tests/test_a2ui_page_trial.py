@@ -12,10 +12,27 @@ from nous.a2ui.page_checks import Document, trial
 from nous.a2ui.pages import PageContent, PageError
 
 
-def run(html, folder, examples=None):
+def run(html, folder, examples=None, asks=False):
     pytest.importorskip("playwright.async_api")
     doc = Document().parse(html)
-    asyncio.run(trial(PageContent(html, 1, doc.hashes), {"value": 42}, doc.modules, folder, examples=examples))
+    asyncio.run(
+        trial(PageContent(html, 1, doc.hashes), {"value": 42}, doc.modules, folder, examples=examples, asks=asks)
+    )
+
+
+def test_trial_answers_page_question_locally(tmp_path):
+    run(
+        """<html><body><script>
+        addEventListener('message', e=>{
+          const m=e.data;
+          if (m.type==='init' && m.can.includes('ask')) top.postMessage({type:'ask',id:7,text:'Example?'},'*');
+          if (m.type==='answer' && m.id===7 && m.ok && m.data.text==='Example answer from Nous.' && !m.data.more)
+            nous.ready();
+        });
+        </script></body></html>""",
+        tmp_path,
+        asks=True,
+    )
 
 
 def test_browser_trial(tmp_path):

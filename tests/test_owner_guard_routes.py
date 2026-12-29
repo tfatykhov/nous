@@ -374,6 +374,7 @@ CHAT_ROUTE_SET = {
     ("POST", "/conversation/files"),
     ("POST", "/conversation/search"),
     ("POST", "/conversation/messages"),
+    ("GET", "/conversation/messages/{id}/page-answer"),
     ("POST", "/conversation/messages/{id}/stop"),
     ("POST", "/conversation/new"),
 }

@@ -215,6 +215,8 @@ async function live(n = 2) {
   return { s, c };
 }
 
+const partFlags = ['tables', 'charts', 'files', 'views', 'updates', 'cards', 'media', 'next', 'pages'];
+
 describe('reading', () => {
   it('follows a reply that grows, and replaces the sent text by the server message once', async () => {
     const { s, c } = await live();
@@ -248,8 +250,8 @@ describe('reading', () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1'], ['cards', '1'], ['media', '1'], ['next', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('cards') === '1' && q.get('media') === '1' && q.get('next') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual(partFlags.map(name => [name, '1']));
+    expect(s.reads.every(q => partFlags.every(name => q.get(name) === '1'))).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -297,7 +299,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 8 && q.get('next') === '1' && q.get('media') === '1' && q.get('cards') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.slice(0, -1).every(q => q.size === partFlags.length && partFlags.every(name => q.get(name) === '1'))).toBe(true);
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {
@@ -1264,7 +1266,7 @@ it('reads an old session with the chat part switches without changing the live s
   await c.conversation('past', new AbortController().signal, 5);
   const query = new URL(fetchImpl.mock.calls[0][0], 'http://x').searchParams;
   expect(Object.fromEntries(query)).toEqual({
-    session: 'past', before: '5', tables: '1', charts: '1', files: '1', views: '1', updates: '1', cards: '1', media: '1', next: '1',
+    session: 'past', before: '5', tables: '1', charts: '1', files: '1', views: '1', updates: '1', cards: '1', media: '1', next: '1', pages: '1',
   });
   expect(c.unread).toBe(4);
   expect(c.updatesRev).toBe('current');

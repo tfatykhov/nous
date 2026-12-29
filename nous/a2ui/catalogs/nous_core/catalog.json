@@ -16,6 +16,7 @@
         "version": {"type": "integer", "minimum": 1},
         "summary": {"type": "string", "minLength": 1},
         "minHeight": {"type": "integer", "minimum": 120, "maximum": 4000},
+        "asks": {"type": "boolean"},
         "refreshSeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
         "queries": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
         "reads": {"type": "array", "items": {"type": "string"}},

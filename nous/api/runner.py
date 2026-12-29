@@ -1357,7 +1357,10 @@ class AgentRunner:
         two functions. A bash call of a task or a workflow step without it while the lineage shell is off is refused
         (``not_allowed``): bash reached that turn's offered set only while its goal could run any command.
         """
-        if tool_name == "publish_page" and (tool_input.get("data_sources") or tool_input.get("queries")):
+        if (
+            tool_name == "publish_page" and not ctx.suggested_step
+            and (tool_input.get("data_sources") or tool_input.get("queries"))
+        ):
             # The trial runs before approval, with exactly the composing turn's read rights.
             reads = {"data_sources": tool_input.get("data_sources") or tool_input["queries"]}
             if not self._dispatcher.is_registered("compose_surface") or self._authorize_tool_call(
@@ -3864,6 +3867,7 @@ class AgentRunner:
         chat_delivery: ChatDelivery | None = None,
         about: OwnerUpdate | None = None,
         suggested_step: bool = False,
+        page_title: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
@@ -3888,8 +3892,10 @@ class AgentRunner:
         )
         _ctx.read_update(about)
         self._pin_effort(_ctx, _ctx.turn_model)
-        asked = pressed_step(user_message) if suggested_step else user_message  # for the model
-        gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
+        asked = pressed_step(user_message, page_title=page_title) if suggested_step else user_message
+        gate_message = (
+            pressed_step(user_message, PRESSED_STEP_GATE, page_title=page_title) if suggested_step else user_message
+        )
 
         # Sync activity refresh before any long-running work. See run_turn
         # for rationale — the bus is queued, so message_received emission

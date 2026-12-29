@@ -44,11 +44,12 @@ from nous.heart.chat_transcript import (
     PRESSED_STEP_GATE,
     STOPPED_REPLY,
     ChatTurn,
+    pressed_step,
     transcript_lines,
 )
 from nous.main import _resume_owner_chat
 from nous.observability.tool_calls import REPLY_TEXT_MAX_CHARS, TRIGGER_TEXT_MAX_CHARS
-from nous.storage.models import AgentTurnLog, ChatMessage, Episode, Fact
+from nous.storage.models import A2uiSurface, AgentTurnLog, ChatMessage, Episode, Fact
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.postgres_only]
 
@@ -1134,6 +1135,46 @@ async def test_the_action_gate_is_not_told_to_do_a_pressed_step_now(world):
     request = prompt.split("USER REQUEST:\n")[1].split("\n\nPROPOSED ACTION")[0]
     assert request == f"Draw the bed\n\n{PRESSED_STEP_GATE}"
     assert "Do it now" in PRESSED_STEP and "Do it now" not in prompt
+
+
+async def test_page_question_is_a_pressed_step_for_model_gate_and_history(world):
+    p = await world()
+    p.settings.a2ui_page_cards_enabled = True
+    async with p.db.session() as s:
+        s.add(
+            A2uiSurface(
+                surface_id="garden",
+                agent_id=p.settings.agent_id,
+                origin="chat",
+                kind="page",
+                catalog_id="nous-core",
+                nonce="test",
+                title="Garden",
+                components=[{"component": "PageFrame", "version": 1, "asks": True}],
+            )
+        )
+        await s.commit()
+    judge = AsyncMock(return_value='{"approved": true, "reason": "asked for"}')
+    p.runner._action_gate = ActionGate(p.settings, call_gate_model=judge)
+    p.runner._dispatcher.available_tools.return_value = [
+        {"name": n, "description": "Sends", "input_schema": {"type": "object"}} for n in ("send_email", "send_file")
+    ]
+    p.runner._dispatcher.dispatch = AsyncMock(return_value=("ok", False))
+    p.model.script = [round_of(tool="send_email"), round_of(tool="send_file"), round_of("Here it is.")]
+    words = "Draw the bed"
+    part = {"type": "text", "text": words, "suggested": True, "page": {"surface": "garden"}}
+    reply = await p.chat.send(words, "next:page:press", answer=part, page_version=1)
+    await p.chat._turns[reply].task
+    assert (await p.chat.page_answer(reply))["text"] == "Here it is."
+    assert [call.args[0] for call in p.runner._dispatcher.dispatch.await_args_list] == ["send_file"]
+    [prompt] = [call.args[0] for call in judge.await_args_list]
+    assert pressed_step(words, PRESSED_STEP_GATE, page_title="Garden") in prompt
+    asked = pressed_step(words, page_title="Garden")
+    assert "Garden" in asked and asked not in prompt
+    assert ("user", asked) in p.model.chats[-1]
+    after = await world()
+    await after.say("Thanks")
+    assert ("user", asked) in after.model.chats[-1]
 
 
 async def test_telegram_shows_no_mark_and_gets_no_steps(world):

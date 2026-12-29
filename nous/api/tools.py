@@ -901,6 +901,8 @@ class ToolDispatcher:
                 # scheduled turn composes origin="agent" apps (F092.1 push
                 # path); a chat turn composes origin="chat".
                 args = {**args, "_is_background": is_background}
+            if name == "publish_page":
+                args = {**args, "_suggested_step": ctx.suggested_step}
             if name == "message_nous":
                 args = {**args, "_ctx": ctx}
             if name == "bash":

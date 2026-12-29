@@ -28,6 +28,7 @@ import os
 import re
 import stat
 import time
+import unicodedata
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -41,6 +42,7 @@ from sqlalchemy import String, case, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -113,6 +115,7 @@ class Turn:
     card_shown: bool = False
     media_shown: int = 0
     pending_preview: dict | None = None
+    page_title: str | None = None
     suggested: bool = False  # the owner chose words suggested by Nous
     next: list[str] = field(default_factory=list)  # the next steps this reply offers
     file_shown: bool = False  # the current send already placed a part in the reply
@@ -342,6 +345,7 @@ class OwnerChat:
         client_id: str | None,
         *,
         origin: str = "companion",
+        page_version: int | None = None,
         answer: dict | None = None,
         files: list[UUID] | None = None,
         update_id: int | None = None,
@@ -355,7 +359,8 @@ class OwnerChat:
         what a reply has done cannot be undone. When it raises, a reply this call has made ends without having run,
         never an earlier one."""
         turn = await self._begin(
-            origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer, step_of=step_of
+            origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer, step_of=step_of,
+            page_version=page_version,
         )
         try:
             if recheck is not None:
@@ -379,6 +384,7 @@ class OwnerChat:
         *,
         files: list[UUID] | None = None,
         telegram: list[Attachment] | None = None,
+        page_version: int | None = None,
         answer: dict | None = None,
         update_id: int | None = None,
         step_of: int | None = None,
@@ -395,6 +401,21 @@ class OwnerChat:
                         and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
                     ):
                         raise Busy
+                    if page_version is not None:
+                        page = answer["page"]
+                        card = await s.scalar(
+                            select(A2uiSurface).where(
+                                A2uiSurface.agent_id == self._settings.agent_id,
+                                A2uiSurface.surface_id == page["surface"],
+                                A2uiSurface.kind == "page",
+                                A2uiSurface.status == "live",
+                            ).with_for_update()
+                        )
+                        frame = card.components[0] if card and card.components else {}
+                        if (not self._settings.a2ui_page_cards_enabled or frame.get("version") != page_version
+                                or frame.get("asks") is not True):
+                            raise CardError(404, "PAGE_UNAVAILABLE", "This page is unavailable.")
+                        page["title"] = " ".join(card.title.split())
                     current = await self._current_session(s)
                     if step_of is not None:
                         await self._check_step(s, step_of, text, current)
@@ -429,6 +450,7 @@ class OwnerChat:
                         device_id=device_id,
                         attachments=attachments,
                         about=about,
+                        page_title=answer["page"]["title"] if page_version is not None else None,
                         suggested=step_of is not None or bool(answer and answer.get("suggested")),
                     )
                     turn.steps.mail = mail_update(about)
@@ -521,6 +543,12 @@ class OwnerChat:
         found = (await s.execute(query)).first()
         if found and found.role != role:
             raise BadId("This client_id was already used for something else.")
+        if found and answer and "page" in answer and len(found.parts) == 1:
+            # A retry can arrive after the card changed. Match the original words and surface.
+            original = found.parts[0]
+            if (original.get("page", {}).get("surface") == answer["page"]["surface"]
+                    and original.get("text") == answer["text"]):
+                return found.id
         if found and answer and found.parts != [answer]:
             if client_id.startswith("next:"):
                 raise CardError(409, "STEP_TAKEN", "You already chose the other step.")
@@ -567,6 +595,7 @@ class OwnerChat:
                 **({"about": turn.about} if turn.about is not None else {}),
                 **({"attachments": turn.attachments} if turn.attachments else {}),
                 **({"suggested_step": True} if turn.suggested else {}),
+                **({"page_title": turn.page_title} if turn.page_title is not None else {}),
                 extra_tools=self._tools(turn),
                 chat_delivery=self.delivery(turn),
                 user_id=self._owner_id or "owner",
@@ -906,6 +935,39 @@ class OwnerChat:
         turn.stopped = self._cut(turn) or turn.stopped
         return True
 
+    async def page_answer(self, reply_id: int) -> dict | None:
+        """Read one finished answer. Never return the live stream or the rest of the conversation."""
+        asked = aliased(ChatMessage)
+        async with self._db.session() as s:
+            source = await s.scalar(
+                select(asked.parts)
+                .join(ChatMessage, ChatMessage.reply_to == asked.id)
+                .where(
+                    self._mine, ChatMessage.id == reply_id, ChatMessage.role == "assistant",
+                    asked.agent_id == self._settings.agent_id, asked.role == "user", asked.status != "deleted",
+                )
+            )
+        if not source or not (page := source[0].get("page")):
+            return None
+        deadline = time.monotonic() + WAIT_SECONDS
+        while reply_id in self._turns:
+            try:
+                await asyncio.wait_for(self._changed.wait(), deadline - time.monotonic())
+            except TimeoutError:
+                return {"status": "running"}
+        async with self._db.session() as s:
+            reply = await s.scalar(select(ChatMessage).where(self._mine, ChatMessage.id == reply_id))
+        if not reply or reply.status == "deleted":
+            return None
+        status = reply.status if reply.status in ("done", "failed", "stopped") else "interrupted"
+        logger.info("page question card=%s reply=%s result=%s", page["surface"], reply_id, status)
+        if status != "done":
+            return {"status": status}
+        parts = _visible(reply.parts)
+        text = "\n\n".join(p["text"] for p in parts if p["type"] == "text")
+        more = len(text) > 12000 or any(p["type"] != "text" for p in parts)
+        return {"status": "done", "text": text[:12000], "more": more}
+
     async def spoken_parts(self, reply_id: int, index: int | None) -> tuple[list[str], bool]:
         """Use the same in-memory turn as messages. Wait without holding a database session."""
         if type(reply_id) is not int or not 0 < reply_id <= ID_MAX:
@@ -1070,6 +1132,7 @@ class OwnerChat:
         cards: bool = False,
         media: bool = False,
         next_steps: bool = False,
+        pages: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -1167,6 +1230,7 @@ class OwnerChat:
                     media,
                     next_steps,
                     live_voice,
+                    pages,
                 )
                 for row in rows
             ],
@@ -1233,6 +1297,7 @@ def _shown_part(
     files: bool,
     answers: dict[str, str] | None = None,
     media: bool = False,
+    pages: bool = False,
 ) -> dict[str, Any]:
     if part["type"] == "web_media" and not media:
         return {"type": "text", "text": chat_media.lines(part)}
@@ -1244,7 +1309,8 @@ def _shown_part(
             return {**part, "state": "answered", "answer": label}
         return {**part, "state": "closed" if chat_card.expired(part) else "open"}
     if role == "user" and "suggested" in part:
-        return {"type": "text", "text": part["text"]}
+        mark = {"page": part["page"]} if pages and "page" in part else {}
+        return {"type": "text", "text": part["text"], **mark}
     if role == "user" and "answer" in part:
         return {"type": "text", "text": part["text"], **({"answer": part["answer"]} if answers is not None else {})}
     if part["type"] in ("file", "image", "video") and not files:
@@ -1291,6 +1357,7 @@ def _message(
     media: bool = False,
     next_steps: bool = False,
     live_voice: bool = False,
+    pages: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -1303,7 +1370,9 @@ def _message(
         steps = with_failures(steps)
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
-    shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in _visible(parts)]
+    shown = [
+        _shown_part(row.role, part, states, tables, charts, files, answers, media, pages) for part in _visible(parts)
+    ]
     if not updates:
         shown = [part for part in shown if part["type"] != "about"]
     if row.role == "user" and not files and len(shown) > 1 and not any(p["type"] == "about" for p in shown):
@@ -1390,6 +1459,17 @@ async def _body(request: Request) -> dict[str, Any]:
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         body = None
     return body if isinstance(body, dict) else {}
+
+
+def page_words(value: Any) -> str:
+    text = value.strip(" \n") if isinstance(value, str) else ""
+    if (
+        not text or text != value or text.startswith("/") or text.count("\n") >= 10
+        or any(c not in "\n\u200d" and unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp", "Co", "Cs"} for c in text)
+        or len(text.encode("utf-16-le")) > 1000
+    ):
+        raise CardError(422, "INVALID_QUESTION", "Check the page question.")
+    return text
 
 
 def _client_id(body: dict[str, Any]) -> str | None:
@@ -1649,6 +1729,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
             cards=request.query_params.get("cards") == "1",
             media=request.query_params.get("media") == "1",
             next_steps=request.query_params.get("next") == "1",
+            pages=request.query_params.get("pages") == "1",
             recheck=lambda: recheck(request, "/conversation/messages"),
         )
         return JSONResponse(page)
@@ -1657,6 +1738,19 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
         """POST /conversation/messages"""
         body = await _body(request)
         await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
+        if "page" in body:
+            page = body["page"]
+            key = _client_id(body)
+            if (not key or not isinstance(page, dict) or body.keys() != {"page", "client_id"}
+                    or page.keys() != {"surface", "version", "text"}):
+                raise BadId("Send only the page question and its client_id.")
+            sid = page["surface"]
+            if (not getattr(chat._settings, "a2ui_page_cards_enabled", False) or not isinstance(sid, str)
+                    or not sid or _clean(sid) != sid or not valid_id(page["version"])):
+                return _refuse(404, "PAGE_UNAVAILABLE", "This page is unavailable.")
+            words = page_words(page["text"])
+            part = {"type": "text", "text": words, "suggested": True, "page": {"surface": sid}}
+            return await submit(request, words, f"next:page:{key}", answer=part, page_version=page["version"])
         if "card" in body:
             card = body["card"]
             if len(body) != 1 or not isinstance(card, dict) or not valid_id(card.get("message")):
@@ -1707,6 +1801,10 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
                 device_id=_phone(request),
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
+            if "page_version" in options:
+                logger.info(
+                    "page question card=%s reply=%s result=accepted", options["answer"]["page"]["surface"], reply
+                )
             return JSONResponse({"id": reply}, status_code=202)
         except Refused as refused:
             # The permission may have been taken back after the check and before the reply was there to be ended. A
@@ -1717,6 +1815,18 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
             raise
         except Busy:
             return _refuse(429, "BUSY", "Nous is still answering your last messages. Try again in a moment.")
+
+    async def page_answer(request: Request) -> JSONResponse:
+        key = request.path_params["id"]
+        missing = _refuse(404, "ANSWER_UNAVAILABLE", "This answer is unavailable.")
+        if (not getattr(chat._settings, "a2ui_page_cards_enabled", False) or not key.isdecimal()
+                or len(key) > 19 or not valid_id(int(key))):
+            return missing
+        answer = await chat.page_answer(int(key))
+        await recheck(request, "/conversation/messages/{id}/page-answer")
+        if not answer or not chat.enabled or not chat._settings.a2ui_page_cards_enabled:
+            return missing
+        return JSONResponse(answer)
 
     async def stop(request: Request) -> JSONResponse:
         """POST /conversation/messages/{id}/stop"""
@@ -1770,6 +1880,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
         guard.chat_route("/conversation/days", reading(days), methods=["GET"]),
         guard.chat_route("/conversation/messages", reading(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
+        guard.chat_route("/conversation/messages/{id}/page-answer", reading(page_answer), methods=["GET"]),
         guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
         guard.chat_route("/conversation/new", while_on(new), methods=["POST"]),
     ]

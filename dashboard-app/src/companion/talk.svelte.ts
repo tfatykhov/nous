@@ -54,6 +54,7 @@ export interface CardAnswer {
 }
 
 export interface Part {
+  page?: { surface: string; title: string };
   update?: number;
   type: string;
   chart?: Chart;
@@ -123,7 +124,7 @@ export interface SearchPage {
   scanned_to: string | null;
 }
 
-const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1';
+const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1&pages=1';
 
 interface Page {
   start?: number;

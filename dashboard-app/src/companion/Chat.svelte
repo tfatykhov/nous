@@ -606,6 +606,9 @@
         <li class="mine">
           <span class="sr">You</span>
           {#if about}<p class="meta">{about}</p>{/if}
+          {#if !('clientId' in m) && m.parts[0]?.page}
+            <p class="meta">From the page &ldquo;{m.parts[0].page.title}&rdquo;</p>
+          {/if}
           {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
           {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
             {#if part.type === 'file' || part.type === 'image'}
