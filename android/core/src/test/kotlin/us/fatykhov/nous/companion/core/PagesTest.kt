@@ -46,17 +46,25 @@ class PagesTest {
         talk.heard("""{"type":"loaded","page":true}""")
         assertEquals("""{"type":"init","data":{"value":1},"theme":{"--bg":"#ffffff"}}""", said[0])
         assertEquals("""{"type":"visible","visible":true}""", said[1])
-        talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"ready"}""")
+        assertEquals("""{"type":"ping"}""", said[2])
+        talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"pong"}"""); talk.heard("""{"type":"pong"}""")
         assertEquals(listOf(PageStatus.READY), states)
     }
 
-    @Test fun `a page that is ready early is not seen without its colours`() = runTest {
+    @Test fun `a page that is ready early is not seen before it has taken its colours`() = runTest {
         val talk = talk()
-        talk.heard("""{"type":"ready"}""")
-        assertEquals(emptyList(), states)
+        talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"pong"}""")
         talk.heard("""{"type":"loaded","page":true}""")
+        assertEquals(listOf("init", "visible", "ping"), types())
+        assertEquals(emptyList(), states, "sent is not taken")
+        talk.heard("""{"type":"pong"}""")
         assertEquals(listOf(PageStatus.READY), states)
-        assertEquals("init", types()[0])
+    }
+
+    @Test fun `a page that is ready and never takes its colours is late`() = runTest {
+        val talk = talk()
+        talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"loaded","page":true}"""); pass(10_500)
+        assertEquals(listOf(PageStatus.LATE), states)
     }
 
     @Test fun `ten seconds that somebody watched, then it is late`() = runTest {
@@ -69,7 +77,7 @@ class PagesTest {
 
     @Test fun `three questions without an answer, and it has stopped`() = runTest {
         val talk = talk()
-        talk.heard("""{"type":"loaded","page":true}"""); talk.heard("""{"type":"ready"}"""); pass(1_000)
+        talk.heard("""{"type":"loaded","page":true}"""); talk.heard("""{"type":"ready"}"""); talk.heard("""{"type":"pong"}"""); pass(1_000); said.clear()
         repeat(6) { pass(5_000); talk.heard("""{"type":"pong"}""") }
         assertEquals(listOf(PageStatus.READY), states)
         talk.see(false); pass(60_000); talk.see(true)

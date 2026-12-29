@@ -52,6 +52,8 @@ class PageTalk(
 ) {
     private var ready = false
     private var loaded = false
+    private var taken = false
+    private var shown = false
     private var visible = true
     private var missed = 0
     private var errors = 0
@@ -61,7 +63,7 @@ class PageTalk(
     private val clock = scope.launch {
         // Time that the page is not seen does not count.
         var seconds = 0
-        while (!ready) { delay(1_000); if (visible && !ready && ++seconds >= 10) { hangs = true; status(PageStatus.LATE); return@launch } }
+        while (!shown) { delay(1_000); if (visible && !shown && ++seconds >= 10) { hangs = true; status(PageStatus.LATE); return@launch } }
         while (true) {
             delay(5_000)
             if (!visible) continue
@@ -83,14 +85,17 @@ class PageTalk(
                 loaded = true
                 tell("init", data() + ("theme" to theme))
                 see(visible)
-                if (ready && !hangs) status(PageStatus.READY)
+                tell("ping")   // its answer says that the page has taken its colours and data
             }
-            "ready" -> if (!ready) { ready = true; if (loaded) status(PageStatus.READY) }   // not seen before it has its colours and data
-            "pong" -> missed = 0
+            "ready" -> { ready = true; show() }
+            "pong" -> { missed = 0; if (loaded) taken = true; show() }
             "link" -> m["id"]?.stringOrNull?.let(link)
             "error" -> m["message"]?.stringOrNull?.let { if (errors++ < 10) error(it.take(300)) }
         }
     }
+
+    /** Not before it says so itself and has its colours and data. */
+    private fun show() { if (!shown && ready && taken) { shown = true; status(PageStatus.READY) } }
 
     private fun data() = latest?.let { mapOf("data" to it) }.orEmpty()
 
@@ -116,7 +121,7 @@ class PageTalk(
     /** It was given up. */
     var hangs = false; private set
     /** Nothing it was asked is open. */
-    val answers get() = ready && missed == 0
+    val answers get() = shown && missed == 0
 
     fun stop() { clock.cancel(); sending?.cancel() }
 }

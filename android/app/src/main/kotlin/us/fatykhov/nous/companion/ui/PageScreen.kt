@@ -172,10 +172,11 @@ private fun OpenPage(graph: AppGraph, id: String, close: () -> Unit) {
                     status == PageStatus.STOPPED -> Said("This page stopped responding") { NousButton(again, kind = ButtonKind.Primary) { Text("Reload") } }
                     status == PageStatus.LATE -> Said("This page did not open.") { NousButton(again, kind = ButtonKind.Primary) { Text("Try again") } }
                     else -> {
-                        if (status == PageStatus.LOADING) Text("Opening page…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted)
                         if (holds == true && version != null) key(version, tries) {
                             Frame(graph, host, Pages.path(id, version), { status = it }, { name -> if (asked == null && SystemClock.elapsedRealtime() >= quiet[0]) asked = pageLink(last["links"], name) }) { problem = it }
                         }
+                        // Over the page, which is see-through and has no colours yet. Hidden itself it might draw nothing and never be ready.
+                        if (status == PageStatus.LOADING) Box(Modifier.fillMaxSize().background(t.bg), Alignment.Center) { Text("Opening page…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted) }
                     }
                 }
             }
@@ -201,7 +202,7 @@ private fun Frame(graph: AppGraph, host: SurfaceHost, path: String, status: (Pag
     val scope = rememberCoroutineScope()
     val tell by rememberUpdatedState(status); val open by rememberUpdatedState(link)
     var web by remember { mutableStateOf<PageWeb?>(null) }
-    val talk = remember { PageTalk(scope, { web?.say(it) }, { tell(it) }, { open(it) }, error) }
+    val talk = remember { PageTalk(scope, { web?.say(it) }, { if (it == PageStatus.READY) web?.drawn { tell(it) } else tell(it) }, { open(it) }, error) }
     val data = rememberShown(host) { host.surface?.dataModel }
     val colors = mapOf("--bg" to t.bg, "--surface" to t.surface, "--text" to t.text, "--muted" to t.muted, "--accent" to t.accent, "--border" to t.border).mapValues { it.value.css() }
     SideEffect { if (data != null) talk.data(data) }

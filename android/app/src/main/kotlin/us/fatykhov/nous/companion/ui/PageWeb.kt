@@ -138,6 +138,11 @@ internal class PageWeb(context: Context, private val origin: String, private val
 
     fun say(words: String) { if (!ended && !dead) port?.postMessage(WebMessage(words)) }
 
+    /** [then] comes when the next drawing shows the page as it is now. A page has taken its colours before the web view has drawn them. */
+    fun drawn(then: () -> Unit) {
+        if (!ended && !dead) web.postVisualStateCallback(0, object : WebView.VisualStateCallback() { override fun onComplete(requestId: Long) { if (!ended) then() } })
+    }
+
     fun see(now: Boolean) { if (!ended && !dead) { if (now) web.onResume() else web.onPause() } }
 
     /** [stuck]: its scripts may never end. Every web view of the app shares their process, so the next page would wait for them. */
