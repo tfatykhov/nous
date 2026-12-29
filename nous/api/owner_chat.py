@@ -116,6 +116,7 @@ class Turn:
     suggested: bool = False  # the owner chose words suggested by Nous
     next: list[str] = field(default_factory=list)  # the next steps this reply offers
     file_shown: bool = False  # the current send already placed a part in the reply
+    saving: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
 
     def write(self, text: str) -> None:
         if not text:
@@ -205,6 +206,7 @@ class OwnerChat:
         self._epoch = uuid4().hex[:8]
         self._count = 0
         self._updates_count = 0
+        self._page_revision = 0
         self._changed = asyncio.Event()
 
     # ---- who and where ---------------------------------------------------------------------------------------------
@@ -382,7 +384,7 @@ class OwnerChat:
         step_of: int | None = None,
     ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
-        self._listen()
+        self.listen()
         async with self._accept:
             try:
                 async with self._db.session() as s:
@@ -806,6 +808,12 @@ class OwnerChat:
         task.add_done_callback(self._closing.discard)
 
     async def _save(self, turn: Turn, status: str, *, file: ChatFile | None = None, seconds: int | None = None) -> bool:
+        async with turn.saving:
+            return await self._save_locked(turn, status, file=file, seconds=seconds)
+
+    async def _save_locked(
+        self, turn: Turn, status: str, *, file: ChatFile | None = None, seconds: int | None = None
+    ) -> bool:
         parts = [{**p, "text": _clean(p["text"])} if p["type"] == "text" else p for p in turn.parts]
         try:
             async with self._db.session() as s:
@@ -825,12 +833,53 @@ class OwnerChat:
             logger.warning("a reply of the owner's chat could not be saved (%s)", type(exc).__name__)
             return False
 
-    def _listen(self) -> None:
+    def listen(self) -> None:
         """Hear of each card and app pushed or closed, once the surface service is there."""
         if not self._listening and self._surfaces:
             self._surfaces.push_listeners.append(self._shown)
             self._surfaces.close_listeners.append(self._note_change)
+            if hasattr(self._surfaces, "page_listeners"):
+                self._surfaces.page_listeners.append(self._page_approved)
             self._listening = True
+
+    async def _page_approved(self, approval: str, surface_id: str, title: str) -> None:
+        """Replace the exact prompt, even before the running reply's first save."""
+        page = {"type": "surface", "surface_id": surface_id, "title": title, "kind": "page"}
+
+        def matches(part: dict) -> bool:
+            return part.get("type") == "surface" and part.get("surface_id") == approval
+
+        for turn in self._turns.values():
+            if any(matches(part) for part in turn.parts):
+                async with turn.saving:
+                    # A final save may be queued behind us, or may just have committed.
+                    turn.parts = [page if matches(p) else p for p in turn.parts]
+                    if not turn.finished:
+                        self._note_change()
+                        await self._save_locked(turn, "running")
+                        return
+                break
+
+        # Keep the original timestamp so an idle session stays idle.
+        async with self._db.session() as s:
+            row = await s.scalar(
+                select(ChatMessage)
+                .where(
+                    self._mine,
+                    ChatMessage.role == "assistant",
+                    ChatMessage.status != "deleted",
+                    ChatMessage.parts.contains([{"type": "surface", "surface_id": approval}]),
+                )
+                .order_by(ChatMessage.id.desc())
+                .limit(1)
+                .with_for_update()
+            )
+            if row is None:
+                return
+            row.parts = [page if matches(p) else p for p in row.parts]
+            await s.commit()
+        self._page_revision += 1
+        self._note_change()
 
     def _shown(self, session_id: str | None, surface_id: str, title: str, kind: str) -> None:
         """A card or app was pushed: it belongs to the reply its session is making (a session makes one at a time)."""
@@ -986,7 +1035,8 @@ class OwnerChat:
 
     @property
     def _rev(self) -> str:
-        return f"{self._epoch}-{self._count}"
+        rev = f"{self._epoch}-{self._count}"
+        return f"{rev}:{self._page_revision}" if self._page_revision else rev
 
     def _note_change(self) -> None:
         self._count += 1
@@ -1024,12 +1074,12 @@ class OwnerChat:
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
         ``rev`` as ``seen``, the answer waits for a change; without ``seen`` it never waits. A ``seen`` of an earlier
-        run of the server never matches, so nothing is waited for: ids survive a restart. ``reset`` is always false for
-        now; true would tell the client to drop what it holds and use this page. ``open_surfaces`` names every card
+        run never matches, so the read returns at once. IDs survive a restart. ``reset`` supplies a fresh page
+        when an approved page has replaced a card in an earlier reply. ``open_surfaces`` names every card
         and app that is open now, so a client learns that one was closed without reading its message again. ``recheck``
         is awaited after any waiting and before the read: a phone whose permission was taken back meanwhile gets
         ``Refused`` from it and no messages."""
-        self._listen()
+        self.listen()
         if session is None and after is not None and seen is not None:
             if seen == self._rev:
                 with contextlib.suppress(TimeoutError):
@@ -1049,13 +1099,23 @@ class OwnerChat:
             query = query.where(ChatMessage.session_id == session)
         if not updates:
             query = query.where(ChatMessage.role != "result")
-        if after is not None:
-            query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
-        else:
-            query = query.order_by(ChatMessage.id.desc())
-            if before is not None:
-                query = query.where(ChatMessage.id < before)
         async with self._accept:
+            # A completed reply can be behind the cursor of a waiting client.
+            reset = bool(
+                session is None
+                and after is not None
+                and seen
+                and self._page_revision
+                and not seen.endswith(f":{self._page_revision}")
+            )
+            if reset:
+                after = None
+            if after is not None:
+                query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
+            else:
+                query = query.order_by(ChatMessage.id.desc())
+                if before is not None:
+                    query = query.where(ChatMessage.id < before)
             updates_rev = f"{self._epoch}-{self._updates_count}"
             rev, running = self._rev, dict(self._turns)  # before the read: what changes during it is the next answer
             async with self._db.session() as s:
@@ -1089,7 +1149,7 @@ class OwnerChat:
             "rev": rev,
             "start": start,
             **({"unread": unread, "updates_rev": updates_rev} if updates else {}),
-            "reset": False,
+            "reset": reset,
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [

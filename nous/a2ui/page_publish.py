@@ -164,9 +164,9 @@ async def choose_page(service, surface, option):
     document = await asyncio.to_thread(page_checks.Document().parse, row.html)
     await check_document(service, row.html, document, details)
     content = PageContent(row.html, 1, row.script_hashes)
-    sid = await service.push_built(
-        card(content, details), dedup_key=details["key"], reserved_key_ok=True, session_id=surface.session_id
-    )
+    built = card(content, details)
+    built.replaces_approval = surface.surface_id
+    sid = await service.push_built(built, dedup_key=details["key"], reserved_key_ok=True, session_id=surface.session_id)
     log.info("publish_page id=%s version=1 hash=%s result=approved", sid, row.sha256)
     return "Opened page"
 

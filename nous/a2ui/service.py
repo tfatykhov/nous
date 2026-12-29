@@ -24,7 +24,7 @@ import asyncio
 import logging
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -146,6 +146,7 @@ class SurfaceService:
         # Called with (session_id, surface_id, title, kind) after each push. A dedup retry re-enters push_built, so
         # one push can call a listener twice.
         self.push_listeners: list[Callable[[str | None, str, str, str], None]] = []
+        self.page_listeners: list[Callable[[str, str, str], Awaitable[None]]] = []
         # Called after each deleteSurface: a card was closed, or is being replaced.
         self.close_listeners: list[Callable[[], None]] = []
         # Per-surface serialization shared by the ActionRouter AND the expiry
@@ -368,11 +369,19 @@ class SurfaceService:
                 _race_retries=_race_retries,
             )
         # Before the cap: the card is there now, whatever happens to the others.
-        for listener in self.push_listeners:
-            try:
-                listener(session_id, surface_id, built.title, built.kind)
-            except Exception as exc:
-                logger.warning("a push listener failed (%s)", type(exc).__name__)
+        if built.replaces_approval:
+            # The session may be answering a different question by now.
+            for replace in self.page_listeners:
+                try:
+                    await replace(built.replaces_approval, surface_id, built.title)
+                except Exception as exc:
+                    logger.warning("approved page could not replace its chat card (%s)", type(exc).__name__)
+        else:
+            for listener in self.push_listeners:
+                try:
+                    listener(session_id, surface_id, built.title, built.kind)
+                except Exception as exc:
+                    logger.warning("a push listener failed (%s)", type(exc).__name__)
         if built.kind in ("micro_app", "page"):
             # Cap enforcement is POST-insert reconciliation (codex round 9):
             # a pre-insert check is a TOCTOU — two concurrent pushes both

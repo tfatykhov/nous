@@ -53,6 +53,7 @@ class BuiltSurface:
     # never shipped to the client.
     app_spec: dict | None = None
     page: PageContent | None = field(default=None, repr=False)
+    replaces_approval: str | None = None  # delivery only, never part of the page
 
     def validate(self) -> None:
         """Schema + structural validation; raises SurfaceValidationError."""
