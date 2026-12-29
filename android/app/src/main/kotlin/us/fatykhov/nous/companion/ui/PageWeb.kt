@@ -54,9 +54,18 @@ private fun hashOf(script: String) = "'sha256-${Base64.getEncoder().encodeToStri
  * It passes on known words of the page's own window, never the channel.
  */
 private const val HOST_SCRIPT = """
-let port, frame, owed = false, readyTold = false, errors = 0, linkAt = -1000;
+let port, frame, owed = false, readyTold = false, errors = 0, linkAt = -1000, second = 0, queries = 0;
 const page = () => frame && frame.contentWindow && frame.contentWindow.frames[0];
 const say = m => port.postMessage(JSON.stringify(m));
+function query(m, to) {
+  if (!Number.isInteger(m.id) || m.id < 0 || m.id > 1e9) return;
+  const now = Math.floor(performance.now() / 1000);
+  if (now !== second) { second = now; queries = 0; }
+  if (queries++ >= 20) return to.postMessage({type: 'answer', id: m.id, ok: false, code: 'busy'}, '*');
+  let inputs = null;
+  try { const text = JSON.stringify(m.inputs); if (text.length <= 2000) inputs = JSON.parse(text); } catch {}
+  say({type: 'query', id: m.id, query: typeof m.query === 'string' && m.query.length <= 200 ? m.query : null, inputs});
+}
 addEventListener('message', e => {
   if (!port) {
     if (e.source || e.origin !== '' || e.ports.length !== 1) return;
@@ -80,6 +89,7 @@ addEventListener('message', e => {
   if (m.type === 'pong' && owed) { owed = false; say({type: 'pong'}); }
   if (m.type === 'ready' && !readyTold) { readyTold = true; say({type: 'ready'}); }
   if (m.type === 'error' && typeof m.message === 'string' && errors++ < 10) say({type: 'error', message: m.message.slice(0, 300)});
+  if (m.type === 'query') query(m, e.source);
   if (m.type === 'link' && typeof m.id === 'string' && performance.now() - linkAt > 500) { linkAt = performance.now(); say({type: 'link', id: m.id.slice(0, 1000)}); }
 });
 """

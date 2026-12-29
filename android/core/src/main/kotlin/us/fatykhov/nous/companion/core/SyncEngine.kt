@@ -43,7 +43,7 @@ interface Http {
 
 /** [refusal] is set when the server refused for the device proof and pairing is the remedy. */
 data class ActionResult(val ok: Boolean, val message: String, val resolved: Boolean? = null, val refusal: Refusal? = null)
-data class CallResult(val ok: Boolean, val value: kotlinx.serialization.json.JsonElement?, val message: String, val refusal: Refusal? = null)
+data class CallResult(val ok: Boolean, val value: kotlinx.serialization.json.JsonElement?, val message: String, val refusal: Refusal? = null, /** Of a refusal that is not about the pairing. */ val status: Int? = null)
 
 /**
  * Port of `transport.ts` (spec §3.2 R1, R2, R5, R8): the hydration-first
@@ -251,7 +251,7 @@ class SyncEngine(
             val err = afr?.get("error") as? JsonObject
             val refusal = if (res.ok) null else Refusal.of(res.status, res.body)
             if (refusal != null) refusedTap(refusal).let { (words, r) -> CallResult(false, null, words, refusal = r) }
-            else if (!res.ok || err != null) CallResult(false, null, err?.get("message")?.stringOrNull ?: "HTTP ${res.status}")
+            else if (!res.ok || err != null) CallResult(false, null, err?.get("message")?.stringOrNull ?: "HTTP ${res.status}", status = res.status)
             else CallResult(true, afr?.get("value"), "")
         } catch (e: Exception) { CallResult(false, null, NO_REPLY) }
     }
