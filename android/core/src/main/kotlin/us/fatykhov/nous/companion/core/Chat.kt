@@ -60,8 +60,10 @@ data class ChatMessage(
     /** Nous has written enough of a running reply to begin reading it aloud. */
     val voiceReady: Boolean = false,
 ) {
-    /** A next step that was pressed: the words are Nous's, and it may do less than a message that the owner writes. */
-    val pressed: Boolean get() = role == "user" && clientId?.startsWith(NEXT) == true
+    /** The page of Nous that wrote this message; the owner has read it and sent it. */
+    val page: ChatPart.Page? get() = parts.firstNotNullOfOrNull { (it as? ChatPart.Text)?.page }
+    /** A next step that was pressed, a message of a page, or "Use a card instead": the words are Nous's, and it may do less than a message that the owner writes. */
+    val pressed: Boolean get() = role == "user" && (clientId?.startsWith(NEXT) == true || clientId?.startsWith("card:page:") == true || page != null)
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
 
@@ -93,8 +95,9 @@ data class ChatMessage(
 
 /** A part of a message. Its place in the message is its identity. */
 sealed interface ChatPart {
-    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. On their answer to a card, [answer] is the button. */
-    data class Text(val text: String, val blocks: List<Block>, val answer: String? = null) : ChatPart
+    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. On their answer to a card, [answer] is the button. [page] wrote it for them. */
+    data class Text(val text: String, val blocks: List<Block>, val answer: String? = null, val page: Page? = null) : ChatPart
+    data class Page(val surface: String, val title: String)
     /** The update that the owner's question is about; [text] names it. */
     data class About(val text: String, val update: Long) : ChatPart
     /** A task of the owner has ended; [update] is its result. */
@@ -288,7 +291,9 @@ class Chat(
     val answering: Boolean get() = forms.values.any { it.sending != null }
     private var answerJob: Job? = null
     /** Cards can be answered now. Not while a New chat is on its way: the answer could land on the wrong side of it. */
-    val takesAnswers: Boolean get() = state == ChatState.LIVE && !answering && entries.none { it.text == null && it.waits }
+    val takesAnswers: Boolean get() = state == ChatState.LIVE && !answering && !beginning
+    /** A New chat was tapped and has not reached Nous. */
+    val beginning: Boolean get() = entries.any { it.text == null && it.waits }
     /** The last press on a next step. */
     var step: StepPress? = null; private set
     private var stepJob: Job? = null
@@ -843,7 +848,7 @@ class Chat(
 }
 
 /** With these the server sends tables and charts as they are; without, it makes lists and tables of them. */
-internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1"
+internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1&pages=1"
 /** With these Nous itself says that there is no chat, or none for this device. */
 private val CLOSING = mapOf("DEVICE_CHAT_NOT_ALLOWED" to 403, "OWNER_PROOF_REQUIRED" to 403, "DEVICE_TOKEN_REJECTED" to 403, "CHAT_OFF" to 404)
 private const val FIRST_PAUSE_MS = 1_000L
@@ -852,7 +857,7 @@ private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
-/** Begins the `client_id` of a next step that was pressed. */
+/** Begins the `client_id` of what the owner pressed and Nous wrote: a next step, or a message of a page. */
 private const val NEXT = "next:"
 /** Begins the `client_id` of the owner's answer to a card. */
 private const val CARD = "card:"
@@ -961,7 +966,8 @@ private fun linked(role: String, o: JsonObject): ChatPart? {
 internal fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
-        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) }, o["answer"]?.stringOrNull)
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) }, o["answer"]?.stringOrNull,
+            (o["page"] as? JsonObject)?.let { ChatPart.Page(it["surface"]?.stringOrNull ?: return@let null, it["title"]?.stringOrNull ?: return@let null) })
     }
     "card" -> QuickCard.of(o)?.let(ChatPart::Card) ?: ChatPart.Unknown(type)
     "web_media" -> o["kind"]?.stringOrNull?.takeIf { it == "picture" || it == "video" }

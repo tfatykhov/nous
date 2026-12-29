@@ -46,7 +46,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     }
     val log: List<String> get() = http.log.map(::asked)
     /** Every read asks for tables and charts, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(67).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1", line) }
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(75).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1&pages=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1&pages=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -484,6 +484,17 @@ class ChatTest {
         assertEquals(listOf(12L, 13L), chat.ids)
         assertFalse(chat.offers(12) { false })
         assertEquals("half a thought", chat.draft)
+    }
+
+    @Test fun a_message_that_a_page_wrote() = runTest {
+        fun of(clientId: String, page: String) = """{"id":13,"role":"user","origin":"companion","status":"done","client_id":"$clientId","at":"2030-01-02T10:01:00+00:00","parts":[{"type":"text","text":"What is late?"$page}]}"""
+        val chat = chat(ChatServer(LIST to res(200, """{"rev":"r1","reset":true,"more":false,"messages":[${of("next:page:c-1", ""","page":{"surface":"garden","title":"Garden this week"}""")}]}""")))
+        chat.onScreen(true); runCurrent()
+        assertEquals(ChatPart.Page("garden", "Garden this week"), chat.messages.single().page); assertTrue(chat.messages.single().pressed)
+        for (odd in listOf("7", "null", "[]", "{}", """{"surface":"garden"}""", """{"surface":7,"title":"a"}""")) {
+            val message = Page(Json.parseToJsonElement("""{"rev":"r1","reset":true,"more":false,"messages":[${of("next:page:c-1", ""","page":$odd""")}]}""") as JsonObject, emptyMap(), 0).messages.single()
+            assertNull(message.page, odd); assertTrue(message.pressed, "it is still not the owner's own")
+        }
     }
 
     @Test fun a_late_answer_to_one_press_does_not_meet_another() = runTest {
