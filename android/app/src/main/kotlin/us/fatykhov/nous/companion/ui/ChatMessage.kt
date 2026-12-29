@@ -241,9 +241,10 @@ internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Com
 
 /** What the owner sent: the words, then the files, as on the web. [below] is what is said about it. */
 @Composable
-internal fun YourMessage(words: String, files: List<ChatPart.File>, graph: AppGraph, modifier: Modifier = Modifier, about: ChatPart.About? = null, below: (@Composable () -> Unit)? = null) {
+internal fun YourMessage(words: String, files: List<ChatPart.File>, graph: AppGraph, modifier: Modifier = Modifier, about: ChatPart.About? = null, below: (@Composable () -> Unit)? = null, page: ChatPart.Page? = null) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         if (about != null) AboutLine(about)
+        if (page != null) PageLine(page, graph)
         if (files.isEmpty()) YourWords(words, modifier, below ?: {})
         else Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.End) {
             if (words.isNotEmpty()) YourWords(words)
@@ -268,7 +269,7 @@ private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: 
             kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
         ) { Text("Send again") }
     }
-    YourMessage(words, files, graph, about = about, below = said.takeIf { odd || row.status != null || row.again })
+    YourMessage(words, files, graph, about = about, page = message.page, below = said.takeIf { odd || row.status != null || row.again })
 }
 
 internal const val NEWER_APP = "This needs a newer app."
@@ -334,12 +335,22 @@ private fun NextSteps(message: ChatMessage, chat: () -> Chat, place: ChatPlace) 
 @Composable
 private fun AboutLine(about: ChatPart.About) {
     val open = LocalOpenUpdate.current
-    Box(
-        Modifier.fillMaxWidth(0.84f).wrapContentWidth(Alignment.End).clip(RoundedCornerShape(Dimens.tile)).clickable(onClickLabel = "open the update", role = Role.Button) { open(about.update) }
-            .heightIn(min = Dimens.touch).padding(horizontal = 8.dp),
-        contentAlignment = Alignment.CenterEnd,
-    ) { Text(about.text, style = NousType.small, color = LocalNousTheme.current.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End) }
+    LineAbove(about.text, "open the update") { open(about.update) }
 }
+
+/** The page that wrote the message: opens it while it is still there. */
+@Composable
+private fun PageLine(page: ChatPart.Page, graph: AppGraph) {
+    val there = rememberShown(graph, page) { graph.store.surfaces[page.surface] != null }
+    LineAbove("From the page “${page.title}”", "open the page", if (there) ({ graph.page = page.surface }) else null)
+}
+
+@Composable
+private fun LineAbove(text: String, does: String, open: (() -> Unit)?) = Box(
+    Modifier.fillMaxWidth(0.84f).wrapContentWidth(Alignment.End).clip(RoundedCornerShape(Dimens.tile)).then(if (open == null) Modifier else Modifier.clickable(onClickLabel = does, role = Role.Button, onClick = open))
+        .heightIn(min = Dimens.touch).padding(horizontal = 8.dp),
+    contentAlignment = Alignment.CenterEnd,
+) { Text(text, style = NousType.small, color = LocalNousTheme.current.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End) }
 
 /** A task of the owner has ended: one line that opens its result. */
 @Composable

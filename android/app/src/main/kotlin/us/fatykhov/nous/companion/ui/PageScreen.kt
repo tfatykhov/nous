@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,11 +32,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -44,9 +48,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -59,7 +66,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import us.fatykhov.nous.companion.core.ActionResult
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.JsRegex
+import us.fatykhov.nous.companion.core.PageAsking
 import us.fatykhov.nous.companion.core.PageNews
+import us.fatykhov.nous.companion.core.PageNote
 import us.fatykhov.nous.companion.core.PageStatus
 import us.fatykhov.nous.companion.core.PageTalk
 import us.fatykhov.nous.companion.core.PageUpdates
@@ -83,6 +93,7 @@ fun PageFrameView(node: Node.Render) {
         }
         host.text(node.props["summary"], node.scope).let { if (it.isNotEmpty()) Text(it, style = NousType.body, color = t.text) }
         Pages.words(node.props["reads"]).let { if (it.isNotEmpty()) Text("Reads: " + it.joinToString("; "), style = NousType.small, color = t.muted) }
+        if (asks(node.props)) Text("Can ask Nous. You see each message before it is sent.", style = NousType.small, color = t.muted)
         FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             if (remember(graph.page) { PageCheck.known(graph.appContext) } == false) InChrome(graph, host.surfaceId)
             else NousButton({ graph.page = host.surfaceId }, Modifier.semantics { contentDescription = "Open, $title" }) { Text("Open") }
@@ -95,7 +106,10 @@ fun PageFrameView(node: Node.Render) {
 @Composable
 private fun InChrome(graph: AppGraph, id: String) = NousButton({ UrlOpener.open(graph.appContext, graph.webBaseUrl() + "/companion/a/" + encodeURIComponent(id), first = "com.android.chrome") }) { Text("Open this in Chrome") }
 
-private fun titleOf(host: SurfaceHost) = host.surface?.title.orEmpty().ifBlank { "Page" }
+private fun asks(card: Map<String, JsonElement>) = (card["asks"] as? JsonPrimitive)?.booleanOrNull == true
+
+/** In one line: Nous may have written it in several. */
+private fun titleOf(host: SurfaceHost) = host.surface?.title.orEmpty().replace(JsRegex.compile("\\s+"), " ").trim().ifEmpty { "Page" }
 
 /** The address of a link that the card declares, if it may be opened. The page only knows its name. */
 internal fun pageLink(links: JsonElement?, id: String): String? =
@@ -143,6 +157,7 @@ private fun OpenPage(graph: AppGraph, id: String, close: () -> Unit) {
     val again: () -> Unit = { fresh(); tries++ }
     val version = (last?.get("version") as? JsonPrimitive)?.intOrNull
     var news by remember(version, tries) { mutableStateOf(PageNews()) }
+    var asking by remember(version, tries) { mutableStateOf<PageNote?>(null) }
     val updates = remember(version, tries) {
         PageUpdates(scope, (last?.get("refreshSeconds") as? JsonPrimitive)?.longOrNull ?: 0,
             { Pages.composedAt((host.surface?.dataModel as? JsonObject)?.get("meta"))?.let { System.currentTimeMillis() - it } }, SystemClock::elapsedRealtime,
@@ -152,6 +167,7 @@ private fun OpenPage(graph: AppGraph, id: String, close: () -> Unit) {
     val running = holds == true && !gone && (status == PageStatus.LOADING || status == PageStatus.READY)
     LaunchedEffect(updates, live, running, status) { updates.see(running && status == PageStatus.READY, live) }
     val refresh: () -> Unit = {
+        if (asking != PageNote.ANSWERING) asking = null
         if (!isLive) again() else {
             busy = true; refused = null; updates.pressed()
             refreshing = scope.launch {
@@ -170,7 +186,11 @@ private fun OpenPage(graph: AppGraph, id: String, close: () -> Unit) {
             Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                     Text(title, Modifier.semantics { heading() }, style = NousType.rowValue, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (!gone) Text(if (live) Pages.age(meta, zone, news) else "Offline", style = NousType.small, color = if (live && !(isLive && news.failed)) t.muted else t.warn)
+                    val said = asking.takeIf { running }
+                    if (!gone) Text(
+                        if (live) said?.words ?: Pages.age(meta, zone, news) else "Offline", Modifier.semantics { if (said != null) liveRegion = LiveRegionMode.Polite }, style = NousType.small,
+                        color = if (live && (said == PageNote.ANSWERING || said == null && !(isLive && news.failed))) t.muted else t.warn,
+                    )
                 }
                 if (beside) Actions()
             }
@@ -186,7 +206,7 @@ private fun OpenPage(graph: AppGraph, id: String, close: () -> Unit) {
                     status == PageStatus.LATE -> Said("This page did not open.") { NousButton(again, kind = ButtonKind.Primary) { Text("Try again") } }
                     else -> {
                         if (holds == true && version != null) key(version, tries) {
-                            Frame(graph, host, Pages.path(id, version), live, Pages.words(last["queries"]), { status = it }, { name -> if (asked == null && SystemClock.elapsedRealtime() >= quiet[0]) asked = pageLink(last["links"], name) }) { problem = it }
+                            Frame(graph, host, version, live, last, title, { asked == null }, { quiet[0] = SystemClock.elapsedRealtime() + 3_000 }, { asking = it }, { status = it }, { name -> if (asked == null && SystemClock.elapsedRealtime() >= quiet[0]) asked = pageLink(last["links"], name) }) { problem = it }
                         }
                         // Over the page, which is see-through and has no colours yet. Hidden itself it might draw nothing and never be ready.
                         if (status == PageStatus.LOADING) Box(Modifier.fillMaxSize().background(t.bg), Alignment.Center) { Text("Opening page…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted) }
@@ -207,14 +227,61 @@ private fun Said(words: String, action: @Composable () -> Unit = {}) = Column(Mo
     action()
 }
 
-/** The page itself. It goes with this place, and with it all that it kept. */
+/**
+ * What the page wrote for Nous, all of it, before it goes. Send rests until this has been in full view for 0.7 seconds, so that a tap which was
+ * meant for the page sends nothing; for the same reason a tap beside it does nothing.
+ */
 @Composable
-private fun Frame(graph: AppGraph, host: SurfaceHost, path: String, live: Boolean, queries: List<String>, status: (PageStatus) -> Unit, link: (String) -> Unit, error: (String) -> Unit) {
+private fun SendThis(title: String, text: String, send: () -> Unit, cancel: () -> Unit) {
+    val t = LocalNousTheme.current
+    // A long title must not push the message out of sight.
+    val name = if (title.length <= 60) title else title.take(60).trimEnd { it.isHighSurrogate() || it == ' ' } + "…"
+    var rests by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = cancel, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text("Send this to Nous?", style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() }) },
+        text = {
+            val inFront = LocalWindowInfo.current.isWindowFocused
+            LaunchedEffect(inFront) { rests = true; if (inFront) { delay(COMES_MS + 700); rests = false } }
+            val scroll = rememberScrollState()
+            var read by remember { mutableStateOf(false) }
+            LaunchedEffect(scroll) { snapshotFlow { scroll.maxValue < Int.MAX_VALUE && !scroll.canScrollForward }.first { it }; read = true }   // Int.MAX_VALUE: not measured yet
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), Arrangement.spacedBy(12.dp)) {
+                    Text("Written by the page “$name”. It goes into your chat.", style = NousType.small, color = t.muted)
+                    Text(text, Modifier.background(t.mine, RoundedCornerShape(Dimens.card)).padding(horizontal = 16.dp, vertical = 10.dp), style = NousType.body, color = t.text)
+                }
+                if (!read && scroll.maxValue in 1 until Int.MAX_VALUE) Text("More below", style = NousType.small, color = t.muted)
+            }
+        },
+        confirmButton = { NousButton(send, enabled = !rests, kind = ButtonKind.Primary) { Text("Send") } },
+        dismissButton = { NousButton(cancel, kind = ButtonKind.Borderless) { Text("Cancel") } },
+        containerColor = t.surface, shape = RoundedCornerShape(Dimens.card),
+    )
+}
+
+/** One message of a page. Two with the same words are two. */
+private class Written(val text: String)
+
+/** Android fades a dialog in. */
+private const val COMES_MS = 200L
+
+/** The page itself. It goes with this place, and with it all that it kept, also a message that stands there unsent. */
+@Composable
+private fun Frame(graph: AppGraph, host: SurfaceHost, version: Int, live: Boolean, card: Map<String, JsonElement>, title: String, free: () -> Boolean, hush: () -> Unit, note: (PageNote?) -> Unit, status: (PageStatus) -> Unit, link: (String) -> Unit, error: (String) -> Unit) {
     val t = LocalNousTheme.current
     val scope = rememberCoroutineScope()
     val tell by rememberUpdatedState(status); val open by rememberUpdatedState(link)
     var web by remember { mutableStateOf<PageWeb?>(null) }
-    val talk = remember { PageTalk(scope, { web?.say(it) }, { if (it == PageStatus.READY) web?.drawn { tell(it) } else tell(it) }, { open(it) }, error, queries) { query, inputs -> graph.engine.callAgentFunction(host.surfaceId, "app.query", Pages.question(query, inputs)) } }
+    val path = Pages.path(host.surfaceId, version)
+    var message by remember { mutableStateOf<Written?>(null) }
+    val nous = remember {
+        // The chat may not have been read yet. Then Nous says after Send whether there is one.
+        if (!asks(card) || !graph.chat.state.open) null else PageAsking({ free() && !graph.chat.beginning }, { message = it?.let(::Written) }, note) { text, front -> graph.pageAsk.ask(host.surfaceId, version, text, front) }
+    }
+    val talk = remember { PageTalk(scope, { web?.say(it) }, { if (it == PageStatus.READY) web?.drawn { tell(it) } else tell(it) }, { if (message == null) open(it) }, error, Pages.words(card["queries"]), nous) { query, inputs -> graph.engine.callAgentFunction(host.surfaceId, "app.query", Pages.question(query, inputs)) } }
+    // Each question is a new one: a press meant for the last counts nothing here, and Send rests anew.
+    message?.let { now -> key(now) { SendThis(title, now.text, { if (message === now) { hush(); talk.send() } }) { if (message === now) { hush(); talk.cancel() } } } }
     val data = rememberShown(host) { host.surface?.dataModel }
     val colors = mapOf("--bg" to t.bg, "--surface" to t.surface, "--text" to t.text, "--muted" to t.muted, "--accent" to t.accent, "--border" to t.border).mapValues { it.value.css() }
     SideEffect { talk.online(live); if (data != null) talk.data(data) }

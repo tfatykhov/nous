@@ -26,6 +26,7 @@ import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Earlier
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.core.PageAsk
 import us.fatykhov.nous.companion.core.ReadReplies
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.FileView
@@ -104,6 +105,8 @@ class AppGraph(
     var watching by mutableStateOf<Watching?>(null)
     /** The card whose page lies over the screen. */
     var page by mutableStateOf<String?>(null)
+    /** What pages say to this person's Nous. */
+    val pageAsk = PageAsk(http, mainScope, ::tokenSent, SystemClock::elapsedRealtime) { chat.heard(it) }
     /** The file that is read beside the chat or over it. */
     var reading by mutableStateOf<Reading?>(null)
     /** The steps that stand beside the chat or over it, in the place of the file: what was asked for last is shown. */
@@ -208,6 +211,7 @@ class AppGraph(
         uploads.clear()
         downloads.clear()
         sounds.clear()
+        pageAsk.clear()
         view(null)
         seeing = null
         watching = null

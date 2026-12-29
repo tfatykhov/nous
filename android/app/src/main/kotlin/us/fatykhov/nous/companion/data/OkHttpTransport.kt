@@ -29,7 +29,7 @@ import kotlin.coroutines.resumeWithException
  * `:core.Http` over OkHttp (spec §7.3). Five clients: the stream (45 s read
  * = 3× the 15 s keepalive, no call timeout), `/a2ui/call` (200 s: refine
  * runs up to three 60 s compose rounds), a read of the chat that waits for
- * news (30 s: with `seen` the server answers after 22 s at the latest), an
+ * news, or for the answer to a page (30 s: the server answers after 22 s at the latest), an
  * upload (60 s) and everything else (15 s). The stream never sends `Last-Event-ID` (R2) and
  * returns on any failure.
  *
@@ -65,7 +65,7 @@ class OkHttpTransport(
     private fun url(path: String) = settings.baseUrl + path
 
     override suspend fun get(path: String): Http.Response {
-        val client = if (path.startsWith("/conversation/messages?") && "&seen=" in path) news else plain
+        val client = if (path.startsWith("/conversation/messages?") && "&seen=" in path || path.endsWith("/page-answer")) news else plain
         return client.newCall(Request.Builder().url(url(path)).get().build()).await()
     }
 
