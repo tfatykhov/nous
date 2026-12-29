@@ -273,6 +273,7 @@ def test_large_results_are_scrubbed_before_selecting_fields(structured):
 
 async def test_empty_page_continuation_and_full_thread_metadata(box):
     b = box
+    since = b.clock[0]
     await b.check.save_options(b.account, {"enabled": True, "every": True})
     b.message("ordinary")
     b.message("before", -30)
@@ -288,7 +289,7 @@ async def test_empty_page_continuation_and_full_thread_metadata(box):
 
     async def read(account, tool, args):
         if tool == "search_threads":
-            assert "after:2025/12/31" in args["query"] and args["view"] == "THREAD_VIEW_MINIMAL"
+            assert f"after:{int(since.timestamp())}" in args["query"] and args["view"] == "THREAD_VIEW_MINIMAL"
             return next(pages)
         assert tool == "get_thread" and args == {"threadId": "thread", "messageFormat": "MINIMAL"}
         return {"messages": b.messages}
@@ -355,3 +356,13 @@ def test_an_http_error_is_named_with_its_status_and_no_address():
     request = httpx.Request("POST", "https://private.example/mcp")
     error = httpx.HTTPStatusError("private", request=request, response=httpx.Response(504, request=request))
     assert error_class(ExceptionGroup("group", [error])) == "HTTPStatusError 504"
+
+
+async def test_one_check_stays_within_ten_searches(box):
+    b = box
+    await b.check.save_options(b.account, {"enabled": True})
+    b.manager.gmail_read = AsyncMock(side_effect=({"nextPageToken": str(n)} for n in range(99)))
+    b.clock[0] += timedelta(hours=1)
+    await b.check.tick()
+    assert b.manager.gmail_read.await_count == 10
+    assert not (await b.check.status(b.account))["error"]
