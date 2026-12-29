@@ -670,7 +670,7 @@ def _register_default_handlers(router: ActionRouter) -> None:
         key = getattr(ctx.surface, "dedup_key", None) or ""
         if key.startswith("page-ask:"):
             from .page_publish import choose_page
-            from .pages import PageError
+            from .pages import PageClosed, PageError
 
             try:
                 request = (ctx.surface.app_spec or {}).get("page_request", {})
@@ -681,6 +681,8 @@ def _register_default_handlers(router: ActionRouter) -> None:
                     result = "Sent to chat"
                 else:
                     result = await choose_page(router._service, ctx.surface, option)
+            except PageClosed as exc:
+                return ActionResult(message=str(exc), resolve_surface=True)
             except PageError as exc:
                 return ActionResult(ok=False, message=str(exc))
             return ActionResult(

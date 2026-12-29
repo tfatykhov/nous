@@ -97,6 +97,10 @@ class PageError(ValueError):
     """Only fixed, user-facing explanations may cross the tool boundary."""
 
 
+class PageClosed(PageError):
+    """The original page closed during a replacement."""
+
+
 def validate_links(links: list) -> None:
     if not isinstance(links, list) or len(links) > 10:
         raise PageError("Give at most ten HTTPS links.")

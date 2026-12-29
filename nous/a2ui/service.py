@@ -43,6 +43,7 @@ from .actions import EXPIRED_UNANSWERED
 from .builders.heartbeat_findings import fully_triaged
 from .dsl import BuiltSurface, SurfaceValidationError
 from .grammar import lint_micro_app
+from .pages import PageClosed
 
 
 class ReservedDedupKeyError(ValueError):
@@ -528,7 +529,20 @@ class SurfaceService:
                     raise ValueError("This page is already awaiting approval")
                 version = existing.components[0]["version"] + 1 if existing else 1
                 if built.page.previous and (existing is None or existing.surface_id != built.page.previous):
-                    raise ValueError("The original page is no longer open")
+                    raise PageClosed("This page was closed.")
+                # Serialize a new replacement question with closing the original.
+                if built.kind == "approval_gate":
+                    previous = built.app_spec["page_request"].get("previous")
+                    if previous and not await session.scalar(
+                        select(A2uiSurface.surface_id)
+                        .where(
+                            A2uiSurface.agent_id == agent_id,
+                            A2uiSurface.surface_id == previous,
+                            A2uiSurface.status == "live",
+                        )
+                        .with_for_update()
+                    ):
+                        raise PageClosed("This page was closed.")
                 if version != built.page.version:
                     raise ValueError("The page changed during publishing. Try again.")
                 if built.kind == "page" and built.components[0]["version"] != version:
@@ -1064,6 +1078,7 @@ class SurfaceService:
         """Terminal transition + teardown envelope."""
         envelope = {"version": "v1.0", "deleteSurface": {"surfaceId": surface_id}}
         cancel_sub: uuid.UUID | None = None
+        retired = None
         async with self._db.session() as session:
             surface = await self._get_own(session, surface_id)
             if surface is None:
@@ -1090,6 +1105,27 @@ class SurfaceService:
             self.page_checks.pop(surface_id, None)
             surface.status = status
             surface.resolved_at = datetime.now(UTC)
+            if surface.kind == "page":
+                # Allow holds the question lock while waiting for the page lock.
+                # Retire the matching draft in this transaction without taking that lock.
+                await session.flush()
+                retired = (await session.execute(
+                    update(A2uiSurface)
+                    .where(
+                        A2uiSurface.agent_id == surface.agent_id,
+                        A2uiSurface.kind == "approval_gate",
+                        A2uiSurface.status == "live",
+                        A2uiSurface.dedup_key == "page-ask:" + surface.dedup_key.removeprefix("page:"),
+                        A2uiSurface.app_spec["page_request"]["previous"].astext == surface_id,
+                    )
+                    .values(status="expired", resolved_at=surface.resolved_at, app_spec=None)
+                    .returning(A2uiSurface.surface_id, A2uiSurface.push_notified_at)
+                )).one_or_none()
+                if retired:
+                    await session.execute(delete(A2uiPage).where(A2uiPage.surface_id == retired.surface_id))
+                    removal = {"version": "v1.0", "deleteSurface": {"surfaceId": retired.surface_id}}
+                    draft = A2uiOutbox(agent_id=surface.agent_id, surface_id=retired.surface_id, envelope=removal)
+                    session.add(draft)
             # F097 dismiss site 1 of 3. Read BEFORE the commit (the attribute
             # is expired afterwards) and acted on AFTER it — a dismiss for a
             # transition that then rolled back would cancel a live card's
@@ -1099,6 +1135,10 @@ class SurfaceService:
             session.add(row)
             await session.commit()
             seq = row.seq
+        if retired:
+            self._broadcast(draft.seq, removal)
+            if retired.push_notified_at is not None:
+                self._schedule_dismiss([retired.surface_id])
         self._broadcast(seq, envelope)
         if was_pushed:
             self._schedule_dismiss([surface_id])

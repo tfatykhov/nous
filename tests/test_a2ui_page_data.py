@@ -434,3 +434,71 @@ async def test_close_or_new_version_during_auto_update(world, db, replace):  # n
         assert new.data_model["tasks"] == 3
     else:
         assert not await w.surfaces()
+
+
+@pg
+async def test_server_read_notice_precedes_authored_text(world):  # noqa: F811
+    w = world
+    w.service.page_sources = SimpleNamespace(resolve=AsyncMock(return_value={"result": []}))
+    await w.send(
+        queries=[MEMORY],
+        summary="This page can read:\r\nNothing\r\n \r\n\r\n\r\nDetails",
+        reason="A drawing\n\n \t\n\nwith labels.",
+    )
+    (question,) = await w.surfaces()
+    assert question.data_model["summary"] == (
+        "This page can read:\nYour memory\n\n"
+        "This page can read:\nNothing\n\nDetails\n\nWhy a page: A drawing\n\nwith labels."
+    )
+
+
+@pg
+@pytest.mark.parametrize("mode", ["owner", "evict", "allow_in_flight"])
+async def test_closing_original_retires_only_its_replacement(world, db, mode):  # noqa: F811
+    w = world
+    w.st.a2ui_page_cards_ask_first = False
+    w.st.a2ui_max_live_pages = 3
+    w.service.page_sources = SimpleNamespace(resolve=AsyncMock(return_value={"result": ["private"]}))
+    router = ActionRouter(db, w.st, w.service)
+    await w.send()
+    (page,) = await w.surfaces()
+    await w.send(queries=[MEMORY])
+    question = next(s for s in await w.surfaces() if s.kind == "approval_gate")
+    first = await w.send(dedup_key="first", queries=[MEMORY])
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause_check(*args):
+        entered.set()
+        await resume.wait()
+        return False
+
+    if mode == "allow_in_flight":
+        w.rules.side_effect = pause_check
+        allow = _body("approval.choose", question.surface_id, nonce=question.nonce, context={"optionId": "open"})
+        press = asyncio.create_task(router.handle(allow, content_type="application/json", owner_verified=True))
+        await asyncio.wait_for(entered.wait(), 5)
+    queue = w.service.subscribe()
+    try:
+        if mode == "evict":
+            for key in ("second", "third", "fourth"):
+                await w.send(dedup_key=key)
+        else:
+            close = _body("app.close", page.surface_id, nonce=page.nonce)
+            code, _ = await asyncio.wait_for(router.handle(close, content_type="application/json"), 5)
+            assert code == 200
+        if mode == "allow_in_flight":
+            resume.set()
+            code, result = await asyncio.wait_for(press, 5)
+            assert code == 200 and result["resolved"] and result["message"] == "This page was closed."
+        messages = [queue.get_nowait() for _ in range(queue.qsize())]
+        assert [seq for seq, _ in messages] == sorted(seq for seq, _ in messages)
+        removed = [e["deleteSurface"]["surfaceId"] for _, e in messages if "deleteSurface" in e]
+        assert sorted(removed) == sorted([page.surface_id, question.surface_id])
+    finally:
+        resume.set()
+        w.service.unsubscribe(queue)
+    live = {row.surface_id for row in await w.surfaces()}
+    assert page.surface_id not in live and question.surface_id not in live and first["surface_id"] in live
+    assert not any(v.surface_id == question.surface_id for v in await w.versions())
+    async with db.session() as s:
+        assert (await s.get(A2uiSurface, question.surface_id)).app_spec is None

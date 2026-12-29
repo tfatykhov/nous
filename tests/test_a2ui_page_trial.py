@@ -58,9 +58,16 @@ def test_invalid_module(tmp_path):
 
 
 def test_before_init_with_and_without_query_support(tmp_path):
-    run("""<html><script>nous.query('week').catch(e=>{
+    run(
+        """<html><script>nous.query('week').catch(e=>{
         if(e instanceof Error && e.code==='unavailable') nous.ready()
-    })</script></html>""", tmp_path)
-    run("""<html><script>nous.query('week').then(data=>{
+    })</script></html>""",
+        tmp_path,
+    )
+    run(
+        """<html><script>nous.query('week').then(data=>{
         if(data.count===3) nous.ready()
-    })</script></html>""", tmp_path, {"week": {"count": 3}})
+    })</script></html>""",
+        tmp_path,
+        {"week": {"count": 3}},
+    )

@@ -19,7 +19,7 @@ from . import page_checks
 from .builders.approval import approval_gate
 from .dsl import BuiltSurface
 from .page_data import SOURCES, declarations, query_data
-from .pages import PageContent, PageError, read_version, validate_links
+from .pages import PageClosed, PageContent, PageError, read_version, validate_links
 
 log = logging.getLogger(__name__)
 
@@ -166,10 +166,12 @@ async def choose_page(service, surface, option):
         return "Noted. Nous will not open this page."
     if option != "open" or not service._settings.a2ui_page_cards_enabled:
         raise PageError("Pages are unavailable.")
+    details = surface.app_spec["page_request"]
     row = await read_version(service, surface.surface_id, 1, kind="approval_gate")
+    if row is None and details.get("previous"):
+        raise PageClosed("This page was closed.")
     if row is None or row.size_bytes > service._settings.a2ui_page_max_bytes:
         raise PageError("This page is no longer available.")
-    details = surface.app_spec["page_request"]
     # Approval can arrive after the owner has changed the stop rules.
     document = await asyncio.to_thread(page_checks.Document().parse, row.html)
     await check_document(service, row.html, document, details)
@@ -195,6 +197,17 @@ def prune_reviews(root: Path):
             (folder / name).unlink(missing_ok=True)
         if not any(folder.iterdir()):
             folder.rmdir()
+
+
+def approval_summary(reads, summary, reason):
+    def compact(text):
+        return re.sub(r"\n(?:[^\S\n]*\n)+", "\n\n", "\n".join(text.splitlines()))
+
+    sections = []
+    if reads:
+        sections.append("This page can read:\n" + "\n".join(reads))
+    sections.extend([compact(summary), "Why a page: " + compact(reason)])
+    return "\n\n".join(sections)
 
 
 async def publish(service, request: Publish, *, origin: str, session_id=None):
@@ -291,13 +304,10 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
     granted = (old.app_spec or {}).get("grants", []) if old else []
     added = set(scope["grants"]).difference(granted)
     if added or (old is None and settings.a2ui_page_cards_ask_first):
-        summary = f"{request.summary}\n\nWhy a page: {reason}"
-        if scope["reads"]:
-            summary += "\n\nThis page can read:\n" + "\n".join(scope["reads"])
         built = approval_gate(
             {
                 "title": request.title,
-                "summary": summary,
+                "summary": approval_summary(scope["reads"], request.summary, reason),
                 "owner_draft": True,
                 "recommend_first": False,
                 "options": [
