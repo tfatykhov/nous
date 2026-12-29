@@ -19,6 +19,7 @@ import ButtonView from './ButtonView.svelte';
 import TextFieldView from './TextFieldView.svelte';
 import ImageView from './ImageView.svelte';
 import VideoView from './VideoView.svelte';
+import PageFrameView from './PageFrameView.svelte';
 import IconView from './IconView.svelte';
 import CheckBoxView from './CheckBoxView.svelte';
 import ChoicePickerView from './ChoicePickerView.svelte';
@@ -54,6 +55,7 @@ export const registry: Record<string, Component<any>> = {
   Text,
   Image: ImageView,
   Video: VideoView,
+  PageFrame: PageFrameView,
   Icon: IconView,
   Row,
   Column,

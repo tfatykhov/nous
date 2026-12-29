@@ -611,7 +611,12 @@ export class Chat {
     return this.answer({ next: { message, text } });
   }
 
-  private async answer(body: { card: CardAnswer } | { next: { message: number; text: string } }): Promise<void> {
+  useCardInstead(message: number, surfaceId: string, nonce: string): Promise<void> {
+    return this.answer({ page: { message, surfaceId, nonce } });
+  }
+
+  private async answer(body: { card: CardAnswer } | { next: { message: number; text: string } }
+    | { page: { message: number; surfaceId: string; nonce: string } }): Promise<void> {
     const send = this.reader.sent();
     try {
       const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', body);

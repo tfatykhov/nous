@@ -322,6 +322,7 @@ class OwnerChat:
         files: list[UUID] | None = None,
         update_id: int | None = None,
         step_of: int | None = None,
+        page_session: str | None = None,
         device_id: Any = None,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
@@ -331,7 +332,8 @@ class OwnerChat:
         what a reply has done cannot be undone. When it raises, a reply this call has made ends without having run,
         never an earlier one."""
         turn = await self._begin(
-            origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer, step_of=step_of
+            origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer, step_of=step_of,
+            page_session=page_session,
         )
         try:
             if recheck is not None:
@@ -358,6 +360,7 @@ class OwnerChat:
         answer: dict | None = None,
         update_id: int | None = None,
         step_of: int | None = None,
+        page_session: str | None = None,
     ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
         self._listen()
@@ -372,6 +375,8 @@ class OwnerChat:
                     ):
                         raise Busy
                     current = await self._current_session(s)
+                    if page_session is not None and page_session != current:
+                        raise CardError(409, "CARD_CLOSED", "No longer open.")
                     if step_of is not None:
                         await self._check_step(s, step_of, text, current)
                     session_id = current or str(uuid4())
@@ -1327,7 +1332,9 @@ def _phone(request: Request) -> Any:
     return caller.device.id if caller is not None and caller.proof == "device" and caller.device is not None else None
 
 
-def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = None) -> list[Route]:
+def build_owner_chat_routes(
+    chat: OwnerChat, guard: OwnerGuard, autonomy: Any = None, action_router: Any = None
+) -> list[Route]:
     def origin(request: Request) -> str:
         return "phone" if _phone(request) is not None else "companion"
 
@@ -1571,10 +1578,71 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
         )
         return JSONResponse(page)
 
+    async def use_card(request: Request, page: dict) -> JSONResponse:
+        """Only a chat-authorized request for a page in this app reply can start a new turn."""
+        message, sid, nonce = page.get("message"), page.get("surfaceId"), page.get("nonce")
+        if not valid_id(message) or not isinstance(sid, str) or not isinstance(nonce, str):
+            raise BadId("Send the page approval with its message id.")
+        if not action_router:
+            raise CardError(404, "NO_CARD", "This card is unavailable.")
+        key = f"card:page:{message}:{sid}"
+        response = None
+
+        async def answer(surface) -> bool:
+            nonlocal response
+            turn = chat._turns.get(message)
+            if not turn:
+                async with chat._db.session() as s:
+                    turn = await s.scalar(select(ChatMessage).where(
+                        chat._mine, ChatMessage.id == message, ChatMessage.role == "assistant",
+                        ChatMessage.status != "deleted",
+                    ))
+            if not (
+                turn and turn.origin in ("companion", "phone") and surface.session_id
+                and turn.session_id == surface.session_id
+                and any(p.get("surface_id") == sid and p.get("type") == "surface" for p in turn.parts)
+            ):
+                response = _refuse(404, "NO_CARD", "This card is unavailable.")
+                return False
+            try:
+                response = await submit(
+                    request, f"Use a card instead of the page '{surface.title}'.",
+                    key, page_session=surface.session_id,
+                )
+            except (Refused, CardError, NotSaved) as exc:
+                response = exc
+                return False
+            return response.status_code == 202
+
+        # The chat route has already checked the chat grant. The ordinary approval router
+        # still owns the nonce, surface lock, offered choice, expiry and action audit.
+        action = {
+            "surfaceId": sid, "name": "approval.choose", "context": {"optionId": "card"},
+            "metadata": {"extensions": {"com_nous_nonce": nonce}},
+        }
+        status, _ = await action_router.handle(
+            {"action": action}, content_type="application/json", owner_verified=True,
+            caller=request.state.caller.key, page_reply=answer,
+        )
+        if isinstance(response, Exception):
+            raise response
+        if response is not None:
+            return response
+        if status == 404:
+            # The first tap may have closed the card before the caller got its reply.
+            async with chat._db.session() as s:
+                if (existing := await chat._reply(s, key, None)) is not None:
+                    return JSONResponse({"id": existing}, status_code=202)
+        raise CardError(status, "CARD_CLOSED", "No longer open.")
+
     async def send(request: Request) -> JSONResponse:
         """POST /conversation/messages"""
         body = await _body(request)
         await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
+        if "page" in body:
+            if len(body) != 1 or not isinstance(body["page"], dict):
+                raise BadId("Send only the page answer.")
+            return await use_card(request, body["page"])
         if "card" in body:
             card = body["card"]
             if len(body) != 1 or not isinstance(card, dict) or not valid_id(card.get("message")):

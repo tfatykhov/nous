@@ -293,6 +293,20 @@ as for `closed`. For `answered`, show “Answered” followed by the button labe
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
 
+## Offline pages
+
+A surface of kind `page` starts with a title, summary and Open button. The companion keeps one page open at a time.
+Reloading returns to the summary. The Android app and unsupported browsers show the summary and a browser hint.
+The page receives data from its companion. It cannot send chat messages or invoke actions.
+
+For a new page, the owner may see an approval card. Open page uses the normal `approval.choose` action.
+In an app reply with `pageAlternative` set to true, Use a card instead sends
+`{"page":{"message":42,"surfaceId":"…","nonce":"…"}}` to `POST /conversation/messages`.
+The app sends no title or message text. The server checks the current session, the original reply, the open
+approval and the chat permission. It submits a single owner message using the saved title.
+An identical retry returns the existing reply id. A closed session or a busy chat leaves the approval unanswered.
+Outside chat and for background pages, the choice closes the card without starting a turn.
+
 ## Next steps
 
 A finished reply can offer up to two things to say next, in its own language: "Set a monitor for new updates". With

@@ -460,3 +460,151 @@ async def test_browser_through_companion_routes(world, db, brain, heart, cogniti
                 assert visited == [(path + "/shell", 200), (path, 200)]
             finally:
                 await browser.close()
+
+
+@pg
+@pytest.mark.parametrize("origin", ["chat", "agent"])
+async def test_chat_decline_uses_the_offered_page_only(
+    world,
+    db,
+    brain,  # noqa: F811
+    heart,
+    cognitive,  # noqa: F811
+    origin,
+    monkeypatch,
+):
+    from test_owner_chat import FakeRunner, until
+
+    from nous.api import owner_chat
+    from nous.storage.models import ChatMessage
+
+    w = world
+    w.st.companion_chat_enabled = True
+    runner = FakeRunner()
+    app = create_app(
+        runner,
+        brain,
+        heart,
+        cognitive,
+        db,
+        w.st,
+        surface_service=w.service,
+        action_router=ActionRouter(db, w.st, w.service),
+    )
+    sid = (await publish(w.service, Publish(**ARGS), origin=origin, session_id="example"))["surface_id"]
+    (surface,) = await w.surfaces()
+    async with db.session() as s:
+        row = ChatMessage(
+            agent_id=w.st.agent_id,
+            role="assistant",
+            origin="companion",
+            session_id="example",
+            status="done",
+            parts=[{"type": "surface", "surface_id": sid}],
+        )
+        s.add(row)
+        await s.commit()
+        message = row.id
+    answer = {"message": message, "surfaceId": sid, "nonce": surface.nonce}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.invalid") as c:
+
+        async def send(**kwargs):
+            return await c.post("/conversation/messages", json={"page": answer | kwargs})
+
+        assert (await send()).status_code in (401, 403)
+        c.headers.update(OWNER_HEADERS)
+        assert (await send(nonce="bad")).status_code >= 400
+        assert (await send(message=message + 5)).status_code >= 400
+        if origin == "agent":
+            assert (await send()).status_code >= 400
+            assert not runner.calls
+            response = await c.post(
+                "/a2ui/action", json=_body("approval.choose", sid, nonce=surface.nonce, context={"optionId": "card"})
+            )
+            assert response.json()["message"] == "Noted. Nous will not open this page."
+        else:
+            with monkeypatch.context() as m:
+                m.setattr(app.state.owner_chat, "_current_session", AsyncMock(return_value="another"))
+                assert (await send()).status_code == 409
+            with monkeypatch.context() as m:
+                m.setattr(owner_chat, "WAITING_MAX", 0)
+                assert (await send()).status_code == 429
+            assert not runner.calls and len(await w.surfaces()) == 1
+            response = await send()
+            assert response.status_code == 202, response.text
+            await until(lambda: runner.calls)
+            assert runner.calls[0][:2] == ("example", "Use a card instead of the page 'Report'.")
+            assert (await send()).json() == response.json()
+            assert len(runner.calls) == 1
+    assert not await w.surfaces()
+    await app.state.owner_chat.close()
+
+
+@pg
+async def test_semantic_check_includes_only_display_text_from_model_and_sources(world):
+    w = world
+    w.service.page_sources = SimpleNamespace(resolve=AsyncMock(return_value={"series": [{"caption": "Forecast"}]}))
+    await w.send(
+        data_model={
+            "secretKey": [{"taskId": "not prose", "id": "token", "value": "Evening"}],
+            "count": 314159,
+            "ids": ["opaque"],
+            "ref": str(uuid.uuid4()),
+        },
+        data_sources=[{"key": "series", "source": "subtasks"}],
+        dry_run=True,
+    )
+    all_text, meaning = w.rules.await_args.args
+    assert "Forecast" in meaning and "Evening" in meaning and "Example" in meaning
+    for value in ("secretKey", "not prose", "token", "314159", "opaque", "caption", "subtasks"):
+        assert value in all_text and value not in meaning
+    with pytest.raises(PageError, match="too much text data"):
+        await w.send(data_model={"words": "x" * 47999})
+    assert w.trial.await_count == 1
+
+
+@pg
+async def test_approval_checks_the_saved_data_text_again(world, db):
+    w = world
+    await w.send(data_model={"text": "Check this saved value"})
+    (prompt,) = await w.surfaces()
+    w.rules.side_effect = lambda source, meaning: "Check this saved value" in meaning
+    body = _body("approval.choose", prompt.surface_id, nonce=prompt.nonce, context={"optionId": "open"})
+    code, _ = await ActionRouter(db, w.st, w.service).handle(body, content_type="application/json", owner_verified=True)
+    assert code == 422
+    assert [s.kind for s in await w.surfaces()] == ["approval_gate"]
+
+
+@pg
+async def test_refresh_checks_new_text_with_fixed_content_before_patching(world, db):
+    w = world
+    w.st.a2ui_page_cards_ask_first = False
+    w.service.page_sources = SimpleNamespace(
+        resolve=AsyncMock(
+            side_effect=[
+                {"reports": ["Initial"]},
+                {"reports": [{"name": "Updated"}]},
+                {"reports": ["x" * 47990]},
+            ]
+        )
+    )
+    await w.send(data_model={"label": "Fixed"}, data_sources=[{"key": "reports", "source": "subtasks"}])
+    (page,) = await w.surfaces()
+    router = ActionRouter(db, w.st, w.service)
+    w.rules.side_effect = lambda source, meaning: "Updated" in meaning
+    body = {
+        "callAgentFunction": {
+            "surfaceId": page.surface_id,
+            "functionCallId": "live",
+            "callFunction": {"call": "app.refresh"},
+        },
+        "metadata": {"extensions": {"com_nous_nonce": page.nonce}},
+    }
+    code, _ = await router.handle_call(body, content_type="application/json")
+    assert code >= 400
+    _, meaning = w.rules.await_args.args
+    assert all(word in meaning for word in ["Example", "Fixed", "Updated"]) and "Initial" not in meaning
+    code, result = await router.handle_call(body, content_type="application/json")
+    assert code >= 400 and "too much text data" in str(result)
+    (same,) = await w.surfaces()
+    assert same.data_model["reports"] == ["Initial"]

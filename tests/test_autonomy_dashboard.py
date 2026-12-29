@@ -30,6 +30,7 @@ SHAPE = {
     "taps",
     "triage_taps",
     "approval_cards_asked",
+    "companion_views",
     "decision_grades",
     "task_scores",
     "inventory",
@@ -194,6 +195,26 @@ async def test_approval_cards_asked_counts_only_approval_surfaces_in_the_window(
     )
     assert (await data(db, agent))["approval_cards_asked"] == 2
     assert (await data(db, agent, days=30))["approval_cards_asked"] == 3
+
+
+async def test_companion_views_only_count_new_cards_and_completed_declines_in_thirty_days(db, agent):
+    page = surface(agent, "page", 28)
+    page.app_spec = {"reason": "Draw shapes"}
+    app = surface(agent, "micro_app")
+    app.app_spec = {"intent": "Show totals"}
+    prompt = surface(agent, "approval_gate", 31)
+    prompt.dedup_key = "page-ask:test"
+    prompt.app_spec = {"page_request": {"reason": "Free layout", "model": {"private": "hidden"}}}
+    await add(db, page, app, prompt, surface(agent, "page", 31), surface(agent + "-other", "page"))
+    for option, status in [("card", "completed"), ("open", "completed"), ("card", "rejected")]:
+        answer = tap(agent, "approval.choose", status=status)
+        answer.surface_id = prompt.surface_id
+        answer.context = {"optionId": option}
+        await add(db, answer)
+    views = (await data(db, agent, days=1))["companion_views"]
+    assert views["counts"] == {"page": 1, "micro_app": 1, "card": 1}
+    assert {item["reason"] for item in views["items"]} == {"Free layout", "Show totals", "Draw shapes"}
+    assert "hidden" not in str(views)
 
 
 async def test_decision_grades_by_reviewer_and_outcome(db, agent):

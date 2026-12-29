@@ -65,6 +65,7 @@ async def test_the_route_answers_with_the_scoreboard_shape(app):
         "taps",
         "triage_taps",
         "approval_cards_asked",
+        "companion_views",
         "decision_grades",
         "task_scores",
         "inventory",

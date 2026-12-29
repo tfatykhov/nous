@@ -64,6 +64,7 @@ function loadTyped(): Record<string, Typed> {
 }
 
 export class SurfaceStore {
+  pageNotice = $state('');
   surfaces = $state<Record<string, SurfaceState>>({});
   connection = $state<Connection>('connecting');
   /** Cards the last load could not fetch (not counting a gone card). */
@@ -514,6 +515,7 @@ export class SurfaceStore {
 
   /** Everything, including transient activity — a fresh start (tests). */
   reset(): void {
+    this.pageNotice = '';
     this.resync();
     this.movedAt = -Infinity;
     this.activity = {};

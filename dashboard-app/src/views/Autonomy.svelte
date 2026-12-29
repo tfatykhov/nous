@@ -322,6 +322,34 @@
     </div>
   </section>
 
+  {#if d.companion_views}
+    {@const views = d.companion_views}
+    {@const labels = { page: 'Page', micro_app: 'Micro app', card: 'Use a card instead' }}
+    <section class="panel" aria-labelledby="views-title">
+      <div class="panel-head">
+        <h2 id="views-title">Companion views</h2>
+        <span class="small muted">Last 30 days</span>
+      </div>
+      <dl class="tiles">
+        <div><dt>New pages</dt><dd>{views.counts.page ?? 0}</dd></div>
+        <div><dt>New micro apps</dt><dd>{views.counts.micro_app ?? 0}</dd></div>
+        <div><dt>Use a card instead</dt><dd>{views.counts.card ?? 0}</dd></div>
+      </dl>
+      {#if views.items.length}
+        <details class="reasons">
+          <summary>View reasons</summary>
+          {#each views.items as item}
+            <div>
+              <strong>{item.title}</strong>
+              <div class="small muted">{labels[item.kind]} · {fmtWhen(item.at)}</div>
+              {#if item.reason}<p>{item.reason}</p>{/if}
+            </div>
+          {/each}
+        </details>
+      {/if}
+    </section>
+  {/if}
+
   <section class="panel" aria-labelledby="attention-title">
     <div class="panel-head">
       <h2 id="attention-title">Your attention</h2>
@@ -699,6 +727,10 @@
   .big { font-size: 2rem; font-weight: 700; line-height: 1.1; }
   .triple { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0; }
   .triple dd, .tiles dd { margin: 0.125rem 0 0; font-size: 1.5rem; font-weight: 700; }
+  .reasons summary { cursor: pointer; font-size: 0.875rem; font-weight: 600; }
+  .reasons > div { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border);
+    font-size: 0.875rem; overflow-wrap: anywhere; }
+  .reasons p { margin-top: 0.25rem; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
   .split > * { min-width: 0; }
   .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 1.25rem 2rem; align-items: start; }

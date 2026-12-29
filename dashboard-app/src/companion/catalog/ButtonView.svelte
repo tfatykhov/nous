@@ -3,7 +3,7 @@
   // actions resolve their context bindings against the CURRENT data model at
   // click time and POST through the transport; a rejection paints inline and
   // the surface stays interactive (never a silent no-op).
-  import { setContext } from 'svelte';
+  import { getContext, setContext } from 'svelte';
   import Renderer from '../Renderer.svelte';
   import { store } from '../store.svelte';
   import { transport } from '../transport';
@@ -25,6 +25,7 @@
     ancestors?: readonly string[];
   } = $props();
 
+  const pageAnswer = getContext<(id: string, nonce: string) => Promise<void>>('pageAnswer');
   setContext('inButton', true); // MarkdownInline draws no link in the label
 
   let busy = $state(false);
@@ -69,7 +70,18 @@
     const token = store.beginActivity(id, 'send', comp.id, event.currentTarget.textContent?.trim());
     let problem = '';
     try {
+      const alternative = action.event.name === 'approval.choose' && resolved.optionId === 'card'
+        && typeof ctx.dataModel.pageAlternative === 'boolean';
+      if (alternative && ctx.dataModel.pageAlternative && pageAnswer) {
+        try {
+          await pageAnswer(id, store.surfaces[id].nonce);
+        } catch (e) {
+          error = e instanceof Error ? e.message : 'The chat could not take this answer.';
+        }
+        return;
+      }
       const result = await transport.postAction(id, action.event.name, comp.id, resolved);
+      if (alternative && result.ok) store.pageNotice = 'Noted. Nous will not open this page.';
       if (surfaceId !== id || store.activity[id]?.token !== token) return;
       if (result.ok) {
         // The response confirms the press. The card tracks its own updates.
