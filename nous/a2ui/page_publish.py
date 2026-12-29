@@ -18,17 +18,22 @@ from nous.storage.models import A2uiSurface
 from . import page_checks
 from .builders.approval import approval_gate
 from .dsl import BuiltSurface
-from .pages import PageContent, PageError, read_version, validate_links
+from .page_data import SOURCES, declarations, query_data
+from .pages import PageClosed, PageContent, PageError, read_version, validate_links
 
 log = logging.getLogger(__name__)
 
-SOURCES = {"dag", "dag_throughput_series", "heartbeat_findings", "subtasks", "schedules"}
 DESCRIPTION = (
     "Use text for plain information. Questions, approvals and actions always need a card. "
     "For tables, numbers or simple charts use a micro app. When unsure use a card. "
     "Use publish_page only for a free layout, drawing, animation, simulation or WebAssembly. "
     "Write a complete inline HTML document in the workspace. Put heavy work in a worker. "
     "Call nous.onData(callback) for the model and nous.ready() within ten seconds. "
+    "Declare data_sources (source, key, params) for live updates. Use refresh_seconds=0 for manual only. "
+    "Declare up to five queries with id, source, fixed params, inputs and a valid example. "
+    "Inputs have type choice (values), number (integer min/max), date (optional min/max) or "
+    "text (max_length up to 200 for facts_search.q only). Scripts need describes and take choices as inputs. "
+    "Call nous.ready() before awaiting nous.query(id, inputs). Show useful fallback content on failure. "
     "Use nous.openLink(id) for declared HTTPS links. No network, external files, onclick or eval. "
     "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version. "
     "Size the page by its content, not by 100vh. "
@@ -44,6 +49,8 @@ class Publish(BaseModel):
     summary: str = Field(min_length=1, max_length=2000)
     reason: str = Field(default="", max_length=500, description="One sentence explaining what cards cannot show.")
     data_sources: list[dict] = Field(default_factory=list)
+    queries: list[dict] = Field(default_factory=list, max_length=5)
+    refresh_seconds: int | None = None
     data_model: dict = Field(default_factory=dict)
     links: list[dict] = Field(default_factory=list, max_length=10, description="Each has an id, label and HTTPS url.")
     dedup_key: str | None = Field(default=None, min_length=1, max_length=200)
@@ -54,13 +61,15 @@ class Publish(BaseModel):
 def text_values(value):
     """Displayed strings, without object keys, identifiers or numbers."""
     if isinstance(value, dict):
-        for key, child in value.items():
+        for key, child in sorted(value.items()):
             if not re.search(r"(?:^|[_-])(?:uu)?ids?$|(?:Id|ID|Uuid|UUID)s?$", key):
                 yield from text_values(child)
     elif isinstance(value, list):
         for child in value:
             yield from text_values(child)
     elif isinstance(value, str) and value.strip():
+        if re.fullmatch(r"\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]+)?|\d\d?:\d\d(?::\d\d)?", value.strip()):
+            return
         if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?|[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}", value.strip(), re.I):
             yield value.strip()
 
@@ -75,14 +84,21 @@ async def check_text(service, source, visible, data):
         raise PageError("Page blocked by a stop rule or the checks are unavailable.")
 
 
-async def check_document(service, html, document, details):
+async def check_document(service, html, document, details, *, patterns_only=False):
     visible = [
         details["title"],
         details["summary"],
         *(v for link in details["links"] for v in link.values()),
+        *details.get("reads", []),
         *document.visible,
     ]
-    await check_text(service, html, visible, {key: details[key] for key in ("model", "sources", "reason")})
+    data = {key: details.get(key) for key in ("model", "sources", "reason", "queries")}
+    if patterns_only:
+        raw = "\n".join([*visible, html, json.dumps(data, ensure_ascii=False, allow_nan=False)])
+        if not service._heart or await service._heart.censors.page_blocked(raw, ""):
+            raise PageError("Page blocked by a stop rule or the checks are unavailable.")
+        return
+    await check_text(service, html, visible, data)
 
 
 async def check_refresh(service, surface, patches):
@@ -101,29 +117,15 @@ async def check_refresh(service, surface, patches):
             "links": frame["links"],
             "model": surface.data_model | patches,
             "sources": surface.app_spec["data_sources"],
+            "queries": surface.app_spec.get("queries", []),
+            "reads": frame.get("reads", []),
             "reason": surface.app_spec.get("reason", ""),
         },
     )
 
 
 async def resolve_data(service, declarations):
-    keys = set()
-    for item in declarations:
-        if item.get("source") not in SOURCES:
-            raise PageError(
-                "Memory, health and money sources are unavailable for pages. Choose a listed operational source."
-            )
-        key = item.get("key")
-        if (
-            not isinstance(key, str)
-            or not re.fullmatch(r"[\w-]+", key)
-            or key in keys
-            or key == "meta"
-            or not isinstance(item.get("params", {}), dict)
-        ):
-            raise PageError("Each source needs a unique simple key, other than meta, and object params.")
-        keys.add(key)
-    values = await service.page_sources.resolve(declarations, for_compose=False) if declarations else {}
+    values = await service.page_sources.resolve(declarations, for_compose=False, page=True) if declarations else {}
     values["meta"] = {"composedAt": datetime.now(UTC).isoformat(timespec="seconds"), "live": bool(declarations)}
     return values
 
@@ -142,11 +144,19 @@ def card(content, details):
                 "version": content.version,
                 "summary": details["summary"],
                 "minHeight": 320,
+                "refreshSeconds": details.get("interval", 0),
+                "queries": [q["id"] for q in details.get("queries", [])],
+                "reads": details.get("reads", []),
                 "links": details["links"],
             }
         ],
         data_model=details["model"],
-        app_spec={"data_sources": details["sources"], "reason": details["reason"]},
+        app_spec={
+            "data_sources": details["sources"],
+            "reason": details["reason"],
+            "queries": details.get("queries", []),
+            "grants": details.get("grants", []),
+        },
         page=content,
     )
 
@@ -156,18 +166,20 @@ async def choose_page(service, surface, option):
         return "Noted. Nous will not open this page."
     if option != "open" or not service._settings.a2ui_page_cards_enabled:
         raise PageError("Pages are unavailable.")
+    details = surface.app_spec["page_request"]
     row = await read_version(service, surface.surface_id, 1, kind="approval_gate")
+    if row is None and details.get("previous"):
+        raise PageClosed("This page was closed.")
     if row is None or row.size_bytes > service._settings.a2ui_page_max_bytes:
         raise PageError("This page is no longer available.")
-    details = surface.app_spec["page_request"]
     # Approval can arrive after the owner has changed the stop rules.
     document = await asyncio.to_thread(page_checks.Document().parse, row.html)
     await check_document(service, row.html, document, details)
-    content = PageContent(row.html, 1, row.script_hashes)
+    content = PageContent(row.html, details.get("version", 1), row.script_hashes, details.get("previous"))
     built = card(content, details)
     built.replaces_approval = surface.surface_id
     sid = await service.push_built(built, dedup_key=details["key"], reserved_key_ok=True, session_id=surface.session_id)
-    log.info("publish_page id=%s version=1 hash=%s result=approved", sid, row.sha256)
+    log.info("publish_page id=%s version=%s hash=%s result=approved", sid, content.version, row.sha256)
     return "Opened page"
 
 
@@ -185,6 +197,17 @@ def prune_reviews(root: Path):
             (folder / name).unlink(missing_ok=True)
         if not any(folder.iterdir()):
             folder.rmdir()
+
+
+def approval_summary(reads, summary, reason):
+    def compact(text):
+        return re.sub(r"\n(?:[^\S\n]*\n)+", "\n\n", "\n".join(text.splitlines()))
+
+    sections = []
+    if reads:
+        sections.append("This page can read:\n" + "\n".join(reads))
+    sections.extend([compact(summary), "Why a page: " + compact(reason)])
+    return "\n\n".join(sections)
 
 
 async def publish(service, request: Publish, *, origin: str, session_id=None):
@@ -228,8 +251,10 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         )
     document = await asyncio.to_thread(page_checks.Document().parse, html)
     version = old.components[0]["version"] + 1 if old else 1
-    content = PageContent(html, version, document.hashes)
-    model = request.data_model | await resolve_data(service, request.data_sources)
+    previous = old.surface_id if old else None
+    content = PageContent(html, version, document.hashes, previous)
+    scope = declarations(request.data_sources, request.queries, request.refresh_seconds)
+    model = request.data_model.copy()
     reason = request.reason or (old.app_spec or {}).get("reason", "")
     details = dict(
         title=request.title,
@@ -240,8 +265,20 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         model=model,
         key=key,
         sources=request.data_sources,
+        queries=request.queries,
+        previous=previous,
+        version=version,
+        **scope,
     )
+    examples = {}
+    if request.data_sources or request.queries:
+        await check_document(service, html, document, details, patterns_only=True)
+    model.update(await resolve_data(service, request.data_sources))
     await check_document(service, html, document, details)
+    for query in request.queries:
+        result = await query_data(service, query, query["example"])
+        await check_text(service, "", [], {"model": {"result": result}})
+        examples[query["id"]] = result
     built = card(content, details)
     built.validate()
     workspace = Path(settings.workspace_dir).resolve()
@@ -250,7 +287,9 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         raise PageError("Keep the page review directory inside the workspace.")
     review.mkdir(parents=True, mode=0o700)
     try:
-        await page_checks.trial(content, model, document.modules, review)
+        await page_checks.trial(
+            content, model, document.modules, review, **({"examples": examples} if examples else {})
+        )
     finally:
         try:
             (review / ".nous-page-review").touch()
@@ -262,18 +301,23 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
         return dict(result, status="dry_run")
     if not request.dedup_key:
         result["dedup_key"] = key.removeprefix("page:")
-    if old is None and settings.a2ui_page_cards_ask_first:
+    granted = (old.app_spec or {}).get("grants", []) if old else []
+    added = set(scope["grants"]).difference(granted)
+    if added or (old is None and settings.a2ui_page_cards_ask_first):
         built = approval_gate(
             {
                 "title": request.title,
-                "summary": f"{request.summary}\n\nWhy a page: {request.reason}",
+                "summary": approval_summary(scope["reads"], request.summary, reason),
                 "owner_draft": True,
                 "recommend_first": False,
-                "options": [{"id": "open", "label": "Open page"}, {"id": "card", "label": "Use a card instead"}],
+                "options": [
+                    {"id": "open", "label": "Allow" if added else "Open page"},
+                    {"id": "card", "label": "Keep the current page" if old else "Use a card instead"},
+                ],
             }
         )
         built.app_spec = {"page_request": details}
-        built.page = content
+        built.page = PageContent(html, 1, document.hashes)
         key = ask_key
     sid = await service.push_built(built, dedup_key=key, reserved_key_ok=True, session_id=session_id)
     return dict(result, status="published" if built.kind == "page" else "awaiting_approval", surface_id=sid)
@@ -287,6 +331,8 @@ def register_page_tool(dispatcher, service, autonomy):
     async def publish_page(*, _is_background=False, _session_id=None, **kwargs):
         try:
             request = Publish.model_validate(kwargs)
+            if (request.data_sources or request.queries) and not dispatcher.is_registered("compose_surface"):
+                raise PageError("Page reads require compose_surface in this turn.")
             async with asyncio.timeout(settings.a2ui_page_publish_timeout_seconds):
                 result = await publish(
                     service, request, origin="agent" if _is_background else "chat", session_id=_session_id
@@ -325,6 +371,19 @@ def register_page_tool(dispatcher, service, autonomy):
                 "key": {"type": "string"},
                 "source": {"type": "string", "enum": sorted(SOURCES)},
                 "params": {"type": "object"},
+                "describes": {"type": "string", "maxLength": 80},
+            },
+        }
+        props = schema["properties"]["data_sources"]["items"]["properties"].copy()
+        del props["key"]
+        schema["properties"]["queries"]["items"] = {
+            "type": "object",
+            "required": ["id", "source", "example"],
+            "properties": {
+                **props,
+                "id": {"type": "string"},
+                "inputs": {"type": "object"},
+                "example": {"type": "object"},
             },
         }
         dispatcher.register("publish_page", publish_page, schema)

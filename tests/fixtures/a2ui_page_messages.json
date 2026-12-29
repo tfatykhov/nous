@@ -1,0 +1,29 @@
+{
+  "frame": {
+    "component": "PageFrame", "id": "root", "version": 1, "summary": "This week",
+    "minHeight": 320, "links": [], "refreshSeconds": 30,
+    "queries": ["week"], "reads": ["Your tasks, schedules and alerts", "Your memory"]
+  },
+  "closed": "Reads: Your tasks, schedules and alerts; Your memory",
+  "init": {
+    "type": "init", "theme": {}, "can": ["query"],
+    "data": {"label": "Monday", "tasks": 1, "alerts": 0, "meta": {"live": true, "composedAt": "2026-12-29T08:10:00Z"}}
+  },
+  "refresh": {"call": "app.refresh", "args": {"auto": true}},
+  "manual": {"call": "app.refresh", "args": {}},
+  "changed": {"refreshed": ["alerts", "tasks"], "seq": 23, "checkedAt": "2026-12-29T08:10:30Z"},
+  "unchanged": {"refreshed": [], "seq": 0, "checkedAt": "2026-12-29T08:11:00Z"},
+  "update": {"version": "v1.0", "updateDataModel": {
+    "surfaceId": "sample",
+    "value": {"label": "Monday", "tasks": 3, "alerts": 1, "meta": {"live": true, "composedAt": "2026-12-29T08:10:30Z"}}
+  }},
+  "query": {"type": "query", "id": 1, "query": "week", "inputs": {"days": 3}},
+  "call": {"call": "app.query", "args": {"query": "week", "inputs": {"days": 3}}},
+  "value": {"data": ["garden"]},
+  "answer": {"type": "answer", "id": 1, "ok": true, "data": ["garden"]},
+  "offline": {"type": "answer", "id": 1, "ok": false, "code": "failed"},
+  "timeout": {"type": "answer", "id": 1, "ok": false, "code": "failed"},
+  "hidden": {"type": "answer", "id": 1, "ok": false, "code": "busy"},
+  "refused": {"type": "answer", "id": 1, "ok": false, "code": "refused"},
+  "unavailable": {"type": "answer", "id": 1, "ok": false, "code": "unavailable"}
+}

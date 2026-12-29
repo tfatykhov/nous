@@ -31,18 +31,19 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from nous.a2ui.intention_keys import INTENTION_DEDUP_PREFIX as _INTENTION_PREFIX
 from nous.dag.approval import DEDUP_PREFIX as _DAG_APPROVAL_PREFIX
 from nous.storage.database import Database
-from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface
+from nous.storage.models import A2uiAction, A2uiOutbox, A2uiPage, A2uiSurface
 
 from .actions import EXPIRED_UNANSWERED
 from .builders.heartbeat_findings import fully_triaged
 from .dsl import BuiltSurface, SurfaceValidationError
 from .grammar import lint_micro_app
+from .pages import PageClosed
 
 
 class ReservedDedupKeyError(ValueError):
@@ -154,6 +155,7 @@ class SurfaceService:
         # mid-handler when the sweep claimed the surface, recording both a
         # completed action and a contradictory expired-unanswered row. One lock
         # registry means expiry waits for in-flight actions and vice versa.
+        self.page_checks: dict[str, tuple[str, float, dict]] = {}
         self._surface_locks: dict[str, _LockEntry] = {}
         # F092.2: session_id -> monotonic deadline. app.close on a surface
         # with a running agent action cancels the subtask, but a mid-flight
@@ -526,6 +528,21 @@ class SurfaceService:
                 if existing is not None and (existing.kind != "page" or built.kind != "page"):
                     raise ValueError("This page is already awaiting approval")
                 version = existing.components[0]["version"] + 1 if existing else 1
+                if built.page.previous and (existing is None or existing.surface_id != built.page.previous):
+                    raise PageClosed("This page was closed.")
+                # Serialize a new replacement question with closing the original.
+                if built.kind == "approval_gate":
+                    previous = built.app_spec["page_request"].get("previous")
+                    if previous and not await session.scalar(
+                        select(A2uiSurface.surface_id)
+                        .where(
+                            A2uiSurface.agent_id == agent_id,
+                            A2uiSurface.surface_id == previous,
+                            A2uiSurface.status == "live",
+                        )
+                        .with_for_update()
+                    ):
+                        raise PageClosed("This page was closed.")
                 if version != built.page.version:
                     raise ValueError("The page changed during publishing. Try again.")
                 if built.kind == "page" and built.components[0]["version"] != version:
@@ -1015,19 +1032,25 @@ class SurfaceService:
         and reconcile to a no-op."""
         agent_id = self._settings.agent_id
         cap = self._settings.a2ui_max_live_pages if kind == "page" else self._settings.a2ui_max_live_apps
+
+        def over_cap():
+            # Successful unchanged page checks don't write the row. Include their
+            # recency only for eviction, leaving feed order and outbox untouched.
+            recent = A2uiSurface.updated_at
+            if kind == "page" and self.page_checks:
+                checks = {
+                    sid: datetime.fromisoformat(answer["checkedAt"]) for sid, (_, _, answer) in self.page_checks.items()
+                }
+                recent = func.greatest(recent, case(checks, value=A2uiSurface.surface_id))
+            return (
+                select(A2uiSurface.surface_id, A2uiSurface.title)
+                .where(A2uiSurface.agent_id == agent_id, A2uiSurface.kind == kind, A2uiSurface.status == "live")
+                .order_by(recent.desc(), A2uiSurface.surface_id.desc())
+                .offset(cap)
+            )
+
         async with self._db.session() as session:
-            victims = (
-                await session.execute(
-                    select(A2uiSurface.surface_id, A2uiSurface.title)
-                    .where(
-                        A2uiSurface.agent_id == agent_id,
-                        A2uiSurface.kind == kind,
-                        A2uiSurface.status == "live",
-                    )
-                    .order_by(A2uiSurface.updated_at.desc(), A2uiSurface.surface_id.desc())
-                    .offset(cap)
-                )
-            ).all()
+            victims = (await session.execute(over_cap())).all()
         for surface_id, title in victims:
             # Same discipline as the expiry sweep: the victim's surface lock
             # serializes eviction against an in-flight action/refine on it.
@@ -1041,29 +1064,10 @@ class SurfaceService:
                 # reconciles again), over-eviction is data the user watched
                 # disappear. Tiebreak mirrors the selection ordering.
                 async with self._db.session() as session:
-                    row = await self._get_own(session, surface_id)
-                    if row is None or row.status != "live":
+                    remaining = over_cap().subquery()
+                    check = select(remaining.c.surface_id).where(remaining.c.surface_id == surface_id)
+                    if not await session.scalar(check):
                         continue
-                    newer = (
-                        await session.execute(
-                            select(func.count())
-                            .select_from(A2uiSurface)
-                            .where(
-                                A2uiSurface.agent_id == agent_id,
-                                A2uiSurface.kind == kind,
-                                A2uiSurface.status == "live",
-                                or_(
-                                    A2uiSurface.updated_at > row.updated_at,
-                                    and_(
-                                        A2uiSurface.updated_at == row.updated_at,
-                                        A2uiSurface.surface_id > row.surface_id,
-                                    ),
-                                ),
-                            )
-                        )
-                    ).scalar_one()
-                if newer < cap:
-                    continue
                 logger.info("Evicting %s %s over cap %d", kind, surface_id, cap)
                 try:
                     await self.resolve(surface_id, status="expired")
@@ -1074,6 +1078,7 @@ class SurfaceService:
         """Terminal transition + teardown envelope."""
         envelope = {"version": "v1.0", "deleteSurface": {"surfaceId": surface_id}}
         cancel_sub: uuid.UUID | None = None
+        retired = None
         async with self._db.session() as session:
             surface = await self._get_own(session, surface_id)
             if surface is None:
@@ -1094,8 +1099,33 @@ class SurfaceService:
             # waiting for another — 15 concurrent closes could starve the
             # whole pool).
             cancel_sub = self._block_pending_action(surface)
+            if (surface.dedup_key or "").startswith("page-ask:"):
+                surface.app_spec = None
+                await session.execute(delete(A2uiPage).where(A2uiPage.surface_id == surface_id))
+            self.page_checks.pop(surface_id, None)
             surface.status = status
             surface.resolved_at = datetime.now(UTC)
+            if surface.kind == "page":
+                # Allow holds the question lock while waiting for the page lock.
+                # Retire the matching draft in this transaction without taking that lock.
+                await session.flush()
+                retired = (await session.execute(
+                    update(A2uiSurface)
+                    .where(
+                        A2uiSurface.agent_id == surface.agent_id,
+                        A2uiSurface.kind == "approval_gate",
+                        A2uiSurface.status == "live",
+                        A2uiSurface.dedup_key == "page-ask:" + surface.dedup_key.removeprefix("page:"),
+                        A2uiSurface.app_spec["page_request"]["previous"].astext == surface_id,
+                    )
+                    .values(status="expired", resolved_at=surface.resolved_at, app_spec=None)
+                    .returning(A2uiSurface.surface_id, A2uiSurface.push_notified_at)
+                )).one_or_none()
+                if retired:
+                    await session.execute(delete(A2uiPage).where(A2uiPage.surface_id == retired.surface_id))
+                    removal = {"version": "v1.0", "deleteSurface": {"surfaceId": retired.surface_id}}
+                    draft = A2uiOutbox(agent_id=surface.agent_id, surface_id=retired.surface_id, envelope=removal)
+                    session.add(draft)
             # F097 dismiss site 1 of 3. Read BEFORE the commit (the attribute
             # is expired afterwards) and acted on AFTER it — a dismiss for a
             # transition that then rolled back would cancel a live card's
@@ -1105,6 +1135,10 @@ class SurfaceService:
             session.add(row)
             await session.commit()
             seq = row.seq
+        if retired:
+            self._broadcast(draft.seq, removal)
+            if retired.push_notified_at is not None:
+                self._schedule_dismiss([retired.surface_id])
         self._broadcast(seq, envelope)
         if was_pushed:
             self._schedule_dismiss([surface_id])
@@ -1355,6 +1389,11 @@ class SurfaceService:
                     )
                     if not claimed:
                         continue
+                    if (claimed[0][1] or "").startswith("page-ask:"):
+                        await session.execute(
+                            update(A2uiSurface).where(A2uiSurface.surface_id == surface_id).values(app_spec=None)
+                        )
+                        await session.execute(delete(A2uiPage).where(A2uiPage.surface_id == surface_id))
                     was_pushed = claimed[0][2] is not None
                     # Harness Phase 3 §3.7: a DAG approval card's node is the
                     # record of what happened; after an outage longer than

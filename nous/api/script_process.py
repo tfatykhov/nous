@@ -113,6 +113,8 @@ def _run(job: dict[str, Any], memory: _Memory) -> dict[str, Any]:
         "functools": functools,
         "statistics": statistics,
     }
+    if job.get("inputs") is not None:
+        namespace["inputs"] = job["inputs"]
     try:
         exec(compile(job["code"], "<nous_script>", "exec"), namespace)  # noqa: S102 - the purpose of this process
         result = namespace.get("result")

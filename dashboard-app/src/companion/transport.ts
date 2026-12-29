@@ -337,7 +337,8 @@ export class Transport {
     surfaceId: string,
     call: string,
     args: Record<string, unknown>,
-  ): Promise<{ ok: boolean; value?: unknown; message: string }> {
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; value?: unknown; message: string; status?: number }> {
     if (store.connection !== 'live') return { ok: false, message: NOT_CONNECTED };
     const surface = store.surfaces[surfaceId];
     const body = {
@@ -351,10 +352,12 @@ export class Transport {
     };
     try {
       const res = await this.fetchImpl('/a2ui/call', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      if (call === 'app.query' && !res.ok) return { ok: false, status: res.status, message: 'Query failed' };
       const payload = (await res.json()) as {
         agentFunctionResponse?: { value?: unknown; error?: { message?: string } };
       };

@@ -1855,3 +1855,9 @@ async def test_structured_run_normalizes_datetimes_and_reports_size(run_script_s
     assert out["ok"] is True
     assert isinstance(out["result"][0]["t"], str)
     assert out["result_chars"] == len(json.dumps(out["result"]))
+
+
+async def test_structured_inputs_are_values(run_script_structured):
+    values = {"selection": "April's notes\nMay"}
+    out = await run_script_structured("result = [inputs]", inputs=values)
+    assert out["ok"] and out["result"] == [values]

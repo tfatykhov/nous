@@ -326,3 +326,18 @@ async def test_an_approved_action_runs_a_denied_tool_and_not_a_locked_one(runner
     tool_guard.install(ToolGuard(locked=frozenset({"web_search"})))
     result = await env.runner.execute_single_call(ctx, "web_search", {"query": "rain"})
     assert calls == [{"query": "snow"}] and result.is_error and "locked by the server" in result.text
+
+
+@pytest.mark.parametrize("kind", ["interactive", "scheduled"])
+async def test_page_reads_require_this_turn_to_have_compose_sources(env_factory, kind):  # noqa: F811
+    _, runner = await _runner(env_factory, **ENFORCE)
+    for tool in ("publish_page", "compose_surface"):
+        runner._dispatcher.register(tool, MagicMock(), SCHEMA)
+    offered = frozenset({"publish_page", "compose_surface"})
+    ctx = _ctx(kind)
+    for field in ("data_sources", "queries"):
+        args = {field: [{"source": "recent_episodes"}]}
+        assert runner._authorize_tool_call(ctx, "publish_page", offered, "s", args) is None
+        refused = runner._authorize_tool_call(ctx, "publish_page", frozenset({"publish_page"}), "s", args)
+        assert refused and refused.code in REFUSAL_CODES
+    assert runner._authorize_tool_call(ctx, "publish_page", frozenset({"publish_page"}), "s", {}) is None
