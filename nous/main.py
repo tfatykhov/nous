@@ -2508,6 +2508,13 @@ async def create_components(settings: Settings) -> dict:
             snapshot_store=_snap_store,
             compensation_registry=_comp_registry,
         )
+        from nous.a2ui.page_publish import register_page_tool
+
+        surface_service.page_sources = composer._sources if composer else build_default_registry(
+            heart=heart, brain=brain, dag_store=dag_store, heartbeat_runner=heartbeat_runner,
+            database=database, settings=settings,
+        )
+        register_page_tool(dispatcher, surface_service, autonomy)
         if settings.compensation_auto_review_enabled and _snap_store is not None:
             from nous.a2ui.tools import make_action_review_pusher
 

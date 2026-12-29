@@ -258,6 +258,8 @@ class ActionRouter:
         if not await self._rate_ok(caller):
             return 429, _fn_err(function_call_id, "RATE_LIMITED", "too many calls; slow down")
 
+        if surface.kind == "page" and (name != "app.refresh" or not self._settings.a2ui_page_cards_enabled):
+            return 404, _fn_err(function_call_id, "UNKNOWN_FUNCTION", "Unavailable for this page")
         meta = self._functions.get(name)
         if meta is None:
             return 404, _fn_err(function_call_id, "UNKNOWN_FUNCTION", f"no agent function {name!r}")
@@ -633,6 +635,15 @@ def _register_default_handlers(router: ActionRouter) -> None:
         if option not in offered:
             return ActionResult(ok=False, message=f"option {option!r} was not offered by this surface")
         key = getattr(ctx.surface, "dedup_key", None) or ""
+        if key.startswith("page-ask:"):
+            from .page_publish import choose_page
+            from .pages import PageError
+
+            try:
+                result = await choose_page(router._service, ctx.surface, option)
+            except PageError as exc:
+                return ActionResult(ok=False, message=str(exc))
+            return ActionResult(message=result, resolve_surface=True)
         if key.startswith("between:"):
             from nous.peers import decisions
             from nous.peers.transport import Refused
@@ -1942,19 +1953,32 @@ def _register_micro_app_functions(router: ActionRouter) -> None:
             raise ValueError("the previous agent action is still finishing — try again in a moment")
 
     async def app_refresh(ctx: ActionContext) -> Any:
-        if router._composer is None:
+        if router._composer is None and ctx.surface.kind != "page":
             raise ValueError("micro-app composer unavailable")
         await _gate_pending_action(ctx)
         spec = ctx.surface.app_spec or {}
         # Re-runs the DECLARED sources only — no LLM. With model-supplied
         # data, "refresh" would replay whatever the model said last time;
         # with sources it is a real re-read (F092.1 §3.6).
-        patches = await router._composer.refresh_data(spec)
+        if ctx.surface.kind == "page":
+            from .page_publish import resolve_data
+
+            if not spec.get("data_sources"):
+                raise ValueError("Fixed pages have no live sources to refresh")
+            patches = await resolve_data(router._service, spec["data_sources"])
+        else:
+            patches = await router._composer.refresh_data(spec)
         # Censor the fresh content BEFORE it reaches a client (rev-arch P1:
         # refreshed source data is bulk memory content — facts, findings,
         # episode summaries — exactly the class the push gate was written
         # for, and update_data has no gate of its own).
-        reason = await router._service.censor_prose(json.dumps(patches, default=str), where="refresh")
+        if ctx.surface.kind == "page":
+            from .page_publish import check_text
+
+            await check_text(router._service, "", [], patches)
+            reason = None
+        else:
+            reason = await router._service.censor_prose(json.dumps(patches, default=str), where="refresh")
         if reason is not None:
             raise ValueError(f"refresh blocked by censor: {reason}")
         # handle_call is lockless because most functions are read-only —

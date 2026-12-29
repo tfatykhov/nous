@@ -114,6 +114,7 @@ def test_the_denylist_names_only_classified_tools_and_is_the_specs():
             "dag_manage",
             "push_surface",
             "compose_surface",
+            "publish_page",
             "bash",
             "run_python",
             "spawn_sync",

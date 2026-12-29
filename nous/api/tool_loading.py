@@ -93,6 +93,7 @@ PROMPT_TOOLS: frozenset[str] = frozenset(
         "cache_retrieve",
         "commitment_close",
         "compose_surface",
+        "publish_page",
         "create_censor",
         "dag_manage",
         "get_procedure",

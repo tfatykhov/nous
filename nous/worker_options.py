@@ -127,6 +127,7 @@ NOT_LISTABLE: frozenset[str] = frozenset(
     {
         "complete_initiation",
         "compose_surface",
+        "publish_page",
         "create_censor",
         "dag_manage",
         "heartbeat_check_create",

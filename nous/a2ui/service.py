@@ -247,7 +247,8 @@ class SurfaceService:
         :class:`FallbackOverwriteRefused` instead, evaluated under the same
         per-surface lock as the replacement it protects.
         """
-        if dedup_key and dedup_key.startswith(("goal-draft:", "goal-resume:", "between:")) and not reserved_key_ok:
+        reserved = ("goal-draft:", "goal-resume:", "between:", "page:", "page-ask:")
+        if dedup_key and dedup_key.startswith(reserved) and not reserved_key_ok:
             raise ReservedDedupKeyError("This key is reserved for owner drafts")
         if dedup_key and dedup_key.startswith(_DAG_APPROVAL_PREFIX) and not reserved_key_ok:
             # Harness Phase 3 §3.14: a push under this prefix would replace a
@@ -272,6 +273,12 @@ class SurfaceService:
                 "do not recreate it; end the task without pushing"
             )
         built.validate()
+        if built.kind == "page" and built.page is None:
+            raise ValueError("A page must be published with its document")
+        if built.page is not None:
+            prefix = {"page": "page:", "approval_gate": "page-ask:"}.get(built.kind)
+            if not (reserved_key_ok and prefix and dedup_key and dedup_key.startswith(prefix)):
+                raise ValueError("Only the page publisher can attach a document")
         if built.kind == "micro_app":
             # F092.1 fail-closed at creation, deliberately a fixed subset
             # check rather than a handler-metadata predicate: the action
@@ -297,7 +304,9 @@ class SurfaceService:
             )
             if lint:
                 raise SurfaceValidationError(lint)
-        await self._censor_gate(built)
+        # The page publisher checks all text and only embeds visible prose before the trial.
+        if built.page is None:
+            await self._censor_gate(built)
 
         agent_id = self._settings.agent_id
         now = datetime.now(UTC)
@@ -364,7 +373,7 @@ class SurfaceService:
                 listener(session_id, surface_id, built.title, built.kind)
             except Exception as exc:
                 logger.warning("a push listener failed (%s)", type(exc).__name__)
-        if built.kind == "micro_app":
+        if built.kind in ("micro_app", "page"):
             # Cap enforcement is POST-insert reconciliation (codex round 9):
             # a pre-insert check is a TOCTOU — two concurrent pushes both
             # count against the same snapshot, both admit, and the cap is
@@ -376,7 +385,7 @@ class SurfaceService:
             # so the ordering protects it by construction. Runs OUTSIDE the
             # dedup lock: victims take their own locks, and nesting them
             # under another surface's lock is an ordering hazard.
-            await self._reconcile_cap()
+            await self._reconcile_cap(built.kind)
         return surface_id
 
     async def _push_transaction(
@@ -500,6 +509,18 @@ class SurfaceService:
                 # push_built's locked path.
                 raise _DedupRaceRetry
 
+            if built.page is not None:
+                if not self._settings.a2ui_page_cards_enabled:
+                    raise ValueError("Pages are disabled")
+                if len(built.page.html.encode()) > self._settings.a2ui_page_max_bytes:
+                    raise ValueError("Page exceeds the current size limit")
+                if existing is not None and (existing.kind != "page" or built.kind != "page"):
+                    raise ValueError("This page is already awaiting approval")
+                version = existing.components[0]["version"] + 1 if existing else 1
+                if version != built.page.version:
+                    raise ValueError("The page changed during publishing. Try again.")
+                if built.kind == "page" and built.components[0]["version"] != version:
+                    raise ValueError("Wrong page version")
             if existing is not None:
                 if refuse_fallback_overwrite:
                     # F092.3 (codex P2): evaluated HERE — same lock, same
@@ -624,6 +645,8 @@ class SurfaceService:
             # here (observed FK violation with add() + add_all() unflushed).
             try:
                 await session.flush()
+                if built.page is not None:
+                    await built.page.save(session, agent_id, surface_id)
                 rows = [A2uiOutbox(agent_id=agent_id, surface_id=surface_id, envelope=env) for env in envelopes]
                 session.add_all(rows)
                 # Second flush allocates outbox seq values (BIGSERIAL/RETURNING)
@@ -945,6 +968,8 @@ class SurfaceService:
             surface = await self._get_own(session, surface_id)
             if surface is None or surface.status != "live":
                 raise KeyError(surface_id)
+            if surface.kind == "page" or any(c.get("component") == "PageFrame" for c in components):
+                raise ValueError("Publish a new page version to change a PageFrame")
             if surface.kind == "micro_app":
                 # Same fail-closed grammar as push_built: a recomposition is
                 # a creation as far as the renderer is concerned. (The
@@ -972,7 +997,7 @@ class SurfaceService:
             seq = row.seq
         self._broadcast(seq, envelope)
 
-    async def _reconcile_cap(self) -> None:
+    async def _reconcile_cap(self, kind: str = "micro_app") -> None:
         """F092.1 §6.3: concurrency cap, not a TTL — enforced by POST-push
         reconciliation down to the cap. Touch = updated_at (refresh/refine/
         patch bump it) — the server never learns about views, so recency-of-
@@ -980,14 +1005,14 @@ class SurfaceService:
         it is never its own victim. Dedup replacements don't grow the count
         and reconcile to a no-op."""
         agent_id = self._settings.agent_id
-        cap = self._settings.a2ui_max_live_apps
+        cap = self._settings.a2ui_max_live_pages if kind == "page" else self._settings.a2ui_max_live_apps
         async with self._db.session() as session:
             victims = (
                 await session.execute(
                     select(A2uiSurface.surface_id, A2uiSurface.title)
                     .where(
                         A2uiSurface.agent_id == agent_id,
-                        A2uiSurface.kind == "micro_app",
+                        A2uiSurface.kind == kind,
                         A2uiSurface.status == "live",
                     )
                     .order_by(A2uiSurface.updated_at.desc(), A2uiSurface.surface_id.desc())
@@ -1016,7 +1041,7 @@ class SurfaceService:
                             .select_from(A2uiSurface)
                             .where(
                                 A2uiSurface.agent_id == agent_id,
-                                A2uiSurface.kind == "micro_app",
+                                A2uiSurface.kind == kind,
                                 A2uiSurface.status == "live",
                                 or_(
                                     A2uiSurface.updated_at > row.updated_at,
@@ -1030,7 +1055,7 @@ class SurfaceService:
                     ).scalar_one()
                 if newer < cap:
                     continue
-                logger.info("F092.1: LRU-evicting micro-app %s (%r) over cap %d", surface_id, title, cap)
+                logger.info("Evicting %s %s over cap %d", kind, surface_id, cap)
                 try:
                     await self.resolve(surface_id, status="expired")
                 except KeyError:

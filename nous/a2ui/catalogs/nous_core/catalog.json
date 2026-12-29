@@ -7,6 +7,32 @@
   "catalogId": "https://nous.fatykhov.us/a2ui/v1.0/nous-core/catalog.json",
   "instructions": "Use ApprovalPanel for pre-execution escalations and ActionReviewCard for post-hoc action review. Pair them with basic-catalog Buttons for the verbs. Bind long prose through the data model, not literals, so updates can patch it.",
   "components": {
+    "PageFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"const": "root"},
+        "component": {"const": "PageFrame"},
+        "version": {"type": "integer", "minimum": 1},
+        "summary": {"type": "string", "minLength": 1},
+        "minHeight": {"type": "integer", "minimum": 120, "maximum": 4000},
+        "links": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "label": {"type": "string", "minLength": 1},
+              "url": {"type": "string", "pattern": "^https://[^/ ]+"}
+            },
+            "required": ["id", "label", "url"]
+          }
+        }
+      },
+      "required": ["id", "component", "version", "summary", "minHeight", "links"]
+    },
     "ApprovalPanel": {
       "type": "object",
       "description": "Escalation panel: what is being asked, the risk, and the recommendation. Options render as separate basic-catalog Buttons below the panel.",
@@ -854,6 +880,7 @@
   "$defs": {
     "anyComponent": {
       "oneOf": [
+        {"$ref": "#/components/PageFrame"},
         {
           "$ref": "#/components/ApprovalPanel"
         },

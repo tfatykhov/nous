@@ -513,6 +513,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "ingest_document",
         "push_surface",
         "compose_surface",
+        "publish_page",
     ],
     "question": [
         "recall_deep",
@@ -560,6 +561,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "dag_manage",
         "push_surface",
         "compose_surface",
+        "publish_page",
     ],
     "creative": [
         "learn_fact",
@@ -601,6 +603,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "ingest_document",
         "push_surface",
         "compose_surface",
+        "publish_page",
     ],
     "initiation": ["store_identity", "complete_initiation"],
 }
@@ -7717,6 +7720,8 @@ Rules:
         """
         interval = self._settings.keepalive_interval
         timeout = self._settings.tool_timeout
+        if name == "publish_page":
+            timeout = self._settings.a2ui_page_publish_timeout_seconds + 1
         self._note_ingress(session_id, name, args)
 
         # As in the non-streaming loop, a per-turn tool has no global dispatcher registration.

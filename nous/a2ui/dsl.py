@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .validator import (
     NOUS_CORE_CATALOG_ID,
@@ -28,6 +28,10 @@ class SurfaceValidationError(ValueError):
     def __init__(self, errors: list[dict[str, Any]]):
         self.errors = errors
         super().__init__(f"invalid A2UI surface: {errors[:3]}")
+
+
+if TYPE_CHECKING:
+    from .pages import PageContent
 
 
 @dataclass
@@ -48,6 +52,7 @@ class BuiltSurface:
     # sources, provenance, compose metadata). Persisted to the surface row;
     # never shipped to the client.
     app_spec: dict | None = None
+    page: PageContent | None = field(default=None, repr=False)
 
     def validate(self) -> None:
         """Schema + structural validation; raises SurfaceValidationError."""
@@ -62,6 +67,22 @@ class BuiltSurface:
         }
         errors = validate_envelope(probe)
         errors += validate_structure(self.components, self.allowed_actions)
+        frames = [c for c in self.components if c.get("component") == "PageFrame"]
+        if self.kind == "page":
+            if (
+                len(frames) != 1 or len(self.components) != 1
+                or self.allowed_actions != ["app.close"] or self.priority not in (0, 1)
+            ):
+                errors.append({"message": "A page requires one PageFrame, app.close and priority 0 or 1"})
+            elif not errors:
+                from .pages import PageError, validate_links
+
+                try:
+                    validate_links(frames[0]["links"])
+                except PageError as exc:
+                    errors.append({"message": str(exc)})
+        elif frames:
+            errors.append({"message": "Only a page can have a PageFrame"})
         if errors:
             raise SurfaceValidationError(errors)
 
