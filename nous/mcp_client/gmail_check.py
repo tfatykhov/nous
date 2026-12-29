@@ -19,6 +19,7 @@ from nous.storage.models import MailReceipt, McpServer, McpServerSecret
 
 log = logging.getLogger(__name__)
 DEFAULT = dict(enabled=False, minutes=60, every=False, remember=False, zone="UTC")
+PAGES = 10  # newest first, and a check reviews at most 100 messages
 FAILED = "Could not finish the check. Will retry."
 PERMISSION = "Allow search_threads, get_thread and get_message in Gmail before checking automatically."
 BUDGET = "The daily background token budget is used up. Mail will be checked after it resets."
@@ -222,18 +223,19 @@ class GmailCheck:
 
     async def inbox(self, account, since, start, revision):
         # Gmail searches threads. A matching thread can include older messages and other folders.
-        # SearchThreads documents day precision. Allow for the provider's midnight, then filter exactly below.
-        day = (since - timedelta(days=1)).date()
-        query = f"in:inbox -in:spam -category:promotions after:{day:%Y/%m/%d}"
-        args = {"query": query, "pageSize": 20, "view": "THREAD_VIEW_MINIMAL"}  # Gmail's default: 50 failed after 20 s
+        # Seconds, not a day: Google allows 15,000 cost units a minute and one search costs 700.
+        query = f"in:inbox -in:spam -category:promotions after:{int(since.timestamp())}"
+        args = {"query": query, "pageSize": 20, "view": "THREAD_VIEW_MINIMAL"}
         found = {}
         pages = set()
+        long = 0
         while True:
             self.active(account, revision)
             page = await self.manager.gmail_read(account, "search_threads", args)
             for thread in page.get("threads", []):
                 rows = thread.get("messages", [])
                 if thread.get("messageCount", len(rows)) > len(rows):
+                    long += 1
                     self.active(account, revision)
                     detail = await self.manager.gmail_read(
                         account,
@@ -250,7 +252,8 @@ class GmailCheck:
                         continue
                     if since <= timestamp(m) < start:
                         found[m["id"]] = m
-            if not page.get("nextPageToken"):
+            log.info("Gmail check: %d searches, %d long conversations, %d messages", len(pages) + 1, long, len(found))
+            if not page.get("nextPageToken") or len(pages) == PAGES - 1:
                 break
             token = page["nextPageToken"]
             if token in pages:
