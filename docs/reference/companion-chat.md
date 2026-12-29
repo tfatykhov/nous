@@ -299,13 +299,12 @@ A surface of kind `page` starts with a title, summary and Open button. The compa
 Reloading returns to the summary. The Android app and unsupported browsers show the summary and a browser hint.
 The page receives data from its companion. It cannot send chat messages or invoke actions.
 
-For a new page, the owner may see an approval card. Open page uses the normal `approval.choose` action.
-In an app reply with `pageAlternative` set to true, Use a card instead sends
-`{"page":{"message":42,"surfaceId":"…","nonce":"…"}}` to `POST /conversation/messages`.
-The app sends no title or message text. The server checks the current session, the original reply, the open
-approval and the chat permission. It submits a single owner message using the saved title.
-An identical retry returns the existing reply id. A closed session or a busy chat leaves the approval unanswered.
-Outside chat and for background pages, the choice closes the card without starting a turn.
+Both page approval buttons use the ordinary `approval.choose` action. Opening a page sends no chat message.
+For a page proposed in chat, including Telegram, choosing a card instead sends a suggested owner message
+with the stored title if app chat is enabled and the caller has chat permission. The server uses the current
+session or starts a new one. The approval ID identifies the message across retries. A busy chat or a failed
+save leaves the approval open. For background pages and callers without chat, the choice closes the approval
+and reports that the page will stay closed.
 
 ## Next steps
 

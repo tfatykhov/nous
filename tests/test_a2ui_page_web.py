@@ -204,7 +204,9 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                     await tab.goto(base + "#/autonomy")
                     await tab.locator("#views-title").scroll_into_view_if_needed()
                     await tab.get_by_text("View reasons", exact=True).click()
-                    await tab.locator("#views-title").evaluate("e=>e.closest('section').scrollIntoView({block:'center'})")
+                    await tab.locator("#views-title").evaluate(
+                        "e=>e.closest('section').scrollIntoView({block:'center'})"
+                    )
                     await shot("dashboard")
                     await tab.close()
                 tab = await browser.new_page(user_agent="Chrome/156.0", service_workers="block")
@@ -218,6 +220,33 @@ async def test_page_in_companion(world, db, brain, heart, cognitive, monkeypatch
                 await tab.frame_locator("iframe").frame_locator("iframe").get_by_text("Large page").wait_for()
                 await tab.get_by_text("Opening page…").wait_for(state="hidden")
                 print(f"4,999,999 bytes start {perf_counter() - start:.3f}s")
+                await check_heights(tab)
             finally:
                 await browser.close()
                 await store.close()
+
+
+async def check_heights(tab):
+    """Use the live helper, nested frames and real companion layout, including the 320 px minimum."""
+    body = tab.frame_locator("iframe").frame_locator("iframe").locator("body")
+    outer = tab.locator("iframe")
+
+    async def size():
+        return await outer.evaluate("frame => frame.clientHeight")
+
+    async def style(css, expected):
+        await body.evaluate("(body, css) => body.style.cssText = css", css)
+        await tab.wait_for_function("h => document.querySelector('iframe').clientHeight === h", arg=expected)
+        await tab.wait_for_timeout(350)
+        assert await size() == expected
+
+    await style("min-height:100vh", 336)
+    await style("margin:0; padding:20px; min-height:100vh", 376)
+    await style("margin:0; height:900px", 900)
+    await style("margin:0; height:470px", 470)
+    await tab.get_by_role("button", name="Full screen", exact=True).click()
+    assert await size() != 470
+    await tab.get_by_role("button", name="Exit full screen").click()
+    await tab.wait_for_timeout(350)
+    assert await size() == 470
+    await style("margin:0; height:50px", 320)

@@ -70,7 +70,7 @@ from nous.api.intention_routes import build_intention_routes
 from nous.api.judge_second_routes import build_judge_second_routes
 from nous.api.models import Attachment
 from nous.api.owner_chat import OwnerChat, build_owner_chat_routes
-from nous.api.owner_guard import Caller, OwnerGuard, device_caller_key
+from nous.api.owner_guard import CHAT, Caller, OwnerGuard, device_caller_key
 from nous.api.runner import AgentRunner
 from nous.api.tool_loading_routes import build_tool_loading_routes
 from nous.brain import Brain, continuation, intentions
@@ -4293,8 +4293,16 @@ def create_app(
         caller, refused = await companion.admit(request, "/a2ui/action")
         if refused is not None:
             return refused
+        action = body.get("action") if isinstance(body, dict) else None
+        options = {}
+        if (
+            isinstance(action, dict) and action.get("name") == "approval.choose"
+            and owner_chat.enabled and await owner_guard.grants(request, CHAT)
+        ):
+            options["page_reply"] = lambda surface: owner_chat.page_reply(request, caller, surface)
         status_code, payload = await router.handle(
             body,
+            **options,
             content_type=request.headers.get("content-type", ""),
             actor=actor,
             owner_verified=caller.granted,
@@ -4708,7 +4716,7 @@ def create_app(
         build_tool_loading_routes(database=database, settings=settings, dispatcher=dispatcher, guard=owner_guard)
     )
     # F127: the owner's one chat. Always mounted: with companion_chat_enabled off the routes answer 404.
-    routes.extend(build_owner_chat_routes(owner_chat, owner_guard, autonomy, action_router))
+    routes.extend(build_owner_chat_routes(owner_chat, owner_guard, autonomy))
     # Picture keys match the stricter chat route first. The card route accepts only video keys.
     routes.append(Route("/companion/previews/{key}", video_preview))
     # F111: the owner's /drop and /done of a commitment.

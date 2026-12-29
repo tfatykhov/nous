@@ -463,23 +463,26 @@ async def test_browser_through_companion_routes(world, db, brain, heart, cogniti
 
 
 @pg
-@pytest.mark.parametrize("origin", ["chat", "agent"])
-async def test_chat_decline_uses_the_offered_page_only(
+@pytest.mark.parametrize(
+    "case", ["list", "telegram", "ended", "busy", "unsaved", "phone", "no_chat", "off", "agent", "open"]
+)
+async def test_page_approval_from_any_client(
     world,
     db,
     brain,  # noqa: F811
     heart,
     cognitive,  # noqa: F811
-    origin,
+    case,
     monkeypatch,
 ):
     from test_owner_chat import FakeRunner, until
 
     from nous.api import owner_chat
+    from nous.api.owner_guard import DEVICE_TOKEN_HEADER, DEVICE_TOKEN_PREFIX
     from nous.storage.models import ChatMessage
 
     w = world
-    w.st.companion_chat_enabled = True
+    w.st.companion_chat_enabled = case != "off"
     runner = FakeRunner()
     app = create_app(
         runner,
@@ -491,53 +494,72 @@ async def test_chat_decline_uses_the_offered_page_only(
         surface_service=w.service,
         action_router=ActionRouter(db, w.st, w.service),
     )
+    chat = app.state.owner_chat
+    origin = "agent" if case == "agent" else "chat"
     sid = (await publish(w.service, Publish(**ARGS), origin=origin, session_id="example"))["surface_id"]
     (surface,) = await w.surfaces()
-    async with db.session() as s:
-        row = ChatMessage(
-            agent_id=w.st.agent_id,
-            role="assistant",
-            origin="companion",
-            session_id="example",
-            status="done",
-            parts=[{"type": "surface", "surface_id": sid}],
-        )
-        s.add(row)
-        await s.commit()
-        message = row.id
-    answer = {"message": message, "surfaceId": sid, "nonce": surface.nonce}
+    if case in ("telegram", "ended"):
+        async with db.session() as s:
+            s.add(
+                ChatMessage(
+                    agent_id=w.st.agent_id,
+                    role="assistant",
+                    origin="telegram",
+                    session_id="example",
+                    status="done",
+                    parts=[{"type": "surface", "surface_id": sid}],
+                )
+            )
+            await s.commit()
+        if case == "ended":
+            await chat.start_new("companion", None)
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.invalid") as c:
 
-        async def send(**kwargs):
-            return await c.post("/conversation/messages", json={"page": answer | kwargs})
+        async def press(nonce=surface.nonce):
+            option = "open" if case == "open" else "card"
+            body = _body("approval.choose", sid, nonce=nonce, context={"optionId": option})
+            return await c.post("/a2ui/action", json=body)
 
-        assert (await send()).status_code in (401, 403)
-        c.headers.update(OWNER_HEADERS)
-        assert (await send(nonce="bad")).status_code >= 400
-        assert (await send(message=message + 5)).status_code >= 400
-        if origin == "agent":
-            assert (await send()).status_code >= 400
-            assert not runner.calls
-            response = await c.post(
-                "/a2ui/action", json=_body("approval.choose", sid, nonce=surface.nonce, context={"optionId": "card"})
-            )
-            assert response.json()["message"] == "Noted. Nous will not open this page."
+        assert (await press()).status_code in (401, 403)
+        if case in ("no_chat", "phone"):
+            device = SimpleNamespace(id=uuid.uuid4(), chat_allowed=case == "phone")
+            monkeypatch.setattr(chat._guard, "_devices", SimpleNamespace(verify=AsyncMock(return_value=device)))
+            c.headers.update({DEVICE_TOKEN_HEADER: DEVICE_TOKEN_PREFIX + "a" * 43})
         else:
+            c.headers.update(OWNER_HEADERS)
+        assert (await press("bad")).status_code >= 400
+        if case in ("busy", "unsaved"):
             with monkeypatch.context() as m:
-                m.setattr(app.state.owner_chat, "_current_session", AsyncMock(return_value="another"))
-                assert (await send()).status_code == 409
-            with monkeypatch.context() as m:
-                m.setattr(owner_chat, "WAITING_MAX", 0)
-                assert (await send()).status_code == 429
-            assert not runner.calls and len(await w.surfaces()) == 1
-            response = await send()
-            assert response.status_code == 202, response.text
+                if case == "busy":
+                    m.setattr(owner_chat, "WAITING_MAX", 0)
+                else:
+                    m.setattr(chat, "send", AsyncMock(side_effect=owner_chat.NotSaved))
+                failed = await press()
+                assert failed.status_code == 422
+                assert failed.json()["error"]["message"] == "Nous is still answering. Try again in a moment."
+                assert not runner.calls and len(await w.surfaces()) == 1
+
+        response = await press()
+        assert response.status_code == 200, response.text
+        assert (await press()).status_code == 404
+        if case in ("agent", "off", "no_chat"):
+            assert response.json()["message"] == "Noted. Nous will not open this page."
+            assert not runner.calls
+        elif case == "open":
+            assert not runner.calls
+            assert [s.kind for s in await w.surfaces()] == ["page"]
+        else:
             await until(lambda: runner.calls)
-            assert runner.calls[0][:2] == ("example", "Use a card instead of the page 'Report'.")
-            assert (await send()).json() == response.json()
-            assert len(runner.calls) == 1
-    assert not await w.surfaces()
-    await app.state.owner_chat.close()
+            (call,) = runner.calls
+            assert (call[0] == "example") == (case == "telegram")
+            assert call[1] == "Use a card instead of the page 'Report'."
+            assert call[2]["suggested_step"] is True
+            async with db.session() as s:
+                asked = await s.scalar(select(ChatMessage).where(ChatMessage.client_key == f"card:page:{sid}"))
+                assert asked.origin == ("phone" if case == "phone" else "companion")
+                assert asked.parts == [{"type": "text", "text": call[1], "suggested": True}]
+    await chat.close()
 
 
 @pg

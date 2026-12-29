@@ -2586,10 +2586,9 @@ it.each([403, 404])('drops Earlier search on a %i refusal without waiting for th
   expect(chat.status).toBe(status === 403 ? 'signin' : 'off');
 });
 
-it('answers a page request from its chat message and uses the normal card action for Open', async () => {
+it('uses ordinary approval actions for both page choices and shows the server reply', async () => {
   const surfaceId = 'nous:escalation:approval_gate:abc';
-  const answer = vi.spyOn(chat, 'useCardInstead').mockResolvedValue();
-  const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: 'Opened' });
+  const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: 'Sent to chat' });
   const buttonFor = (id: string, text: string) => [
     { id, component: 'Button', child: id + 'label', action: { event: { name: 'approval.choose', context: { optionId: id } } } },
     { id: id + 'label', component: 'Text', text },
@@ -2598,14 +2597,14 @@ it('answers a page request from its chat message and uses the normal card action
     surfaceId, catalogId: 'nous-core', metadata: { extensions: { com_nous_nonce: 'n' } },
     components: [{ id: 'root', component: 'Column', children: ['card', 'open'] },
       ...buttonFor('card', 'Use a card instead'), ...buttonFor('open', 'Open page')],
-    dataModel: { pageAlternative: true },
+    dataModel: {},
   } } as never);
   const reply = message({ parts: [surface({ surface_id: surfaceId, kind: 'approval_gate' })] });
   await show([reply]);
   await fireEvent.click(button('Use a card instead'));
-  expect(answer).toHaveBeenCalledWith(reply.id, surfaceId, 'n');
-  expect(post).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledWith(surfaceId, 'approval.choose', 'card', { optionId: 'card' });
+  expect(store.pageNotice).toBe('Sent to chat');
   await fireEvent.click(button('Open page'));
   expect(post).toHaveBeenCalledWith(surfaceId, 'approval.choose', 'open', { optionId: 'open' });
-  expect(answer).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledTimes(2);
 });

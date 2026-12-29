@@ -18,6 +18,7 @@
   const shell = $derived('/a2ui/pages/' + encodeURIComponent(surfaceId) + '/' + Number(comp.version) + '/shell');
   let status = $state<PageStatus>('loading');
   let full = $state(false);
+  const minimum = $derived(Number(comp.minHeight) || 320);
   let height = $state(320);
   let error = $state('');
   let busy = $state(false);
@@ -36,14 +37,14 @@
   function attach(frame: HTMLIFrameElement) {
     status = 'loading';
     error = '';
-    height = Number(comp.minHeight) || 320;
+    height = minimum;
     link = null;
     const channel = connectPage(frame, {
       status: value => {
         if (value === 'stopped') error = '';
         status = value;
       },
-      height: value => height = value,
+      height: value => { if (!full) height = Math.max(minimum, value); },
       link: id => { if (!link) link = pageLink(comp.links, id); },
       error: message => error = message,
     });

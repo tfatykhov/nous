@@ -31,7 +31,8 @@ DESCRIPTION = (
     "Call nous.onData(callback) for the model and nous.ready() within ten seconds. "
     "Use nous.openLink(id) for declared HTTPS links. No network, external files, onclick or eval. "
     "Give a reason for a new page. Reuse dedup_key to update it or restore a saved version. "
-    "In app chat, Use a card instead sends a new message. Other choices do not resume you. Do not wait for it."
+    "Size the page by its content, not by 100vh. "
+    "For a chat page, Use a card instead sends a suggested message if chat is allowed. Do not wait for it."
 )
 
 
@@ -271,7 +272,6 @@ async def publish(service, request: Publish, *, origin: str, session_id=None):
                 "options": [{"id": "open", "label": "Open page"}, {"id": "card", "label": "Use a card instead"}],
             }
         )
-        built.data_model["pageAlternative"] = origin == "chat"
         built.app_spec = {"page_request": details}
         built.page = content
         key = ask_key

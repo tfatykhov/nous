@@ -406,13 +406,6 @@ class ActionRouter:
         if surface is None or surface.status != "live":
             return 404, _err("SURFACE_NOT_LIVE", surface_id, "surface not found or not live")
 
-        if page_reply and not (
-            name == "approval.choose" and context.get("optionId") == "card"
-            and (surface.dedup_key or "").startswith("page-ask:")
-            and (surface.app_spec or {}).get("page_request", {}).get("origin") == "chat"
-        ):
-            return 404, _err("NO_CARD", surface_id, "This card is unavailable.")
-
         # Rate limit FIRST (codex P2): every rejection below commits an audit
         # row, so a hostile client replaying bad names/nonces at a live
         # surface id could otherwise grow the audit table without bound —
@@ -652,9 +645,10 @@ def _register_default_handlers(router: ActionRouter) -> None:
             from .pages import PageError
 
             try:
-                if ctx.page_reply:
+                request = (ctx.surface.app_spec or {}).get("page_request", {})
+                if option == "card" and request.get("origin") == "chat" and ctx.page_reply:
                     if not await ctx.page_reply(ctx.surface):
-                        return ActionResult(ok=False, message="The chat could not take this answer.")
+                        return ActionResult(ok=False, message="Nous is still answering. Try again in a moment.")
                     result = "Sent to chat"
                 else:
                     result = await choose_page(router._service, ctx.surface, option)

@@ -6,7 +6,7 @@
 <script lang="ts">
   // F127: the owner's chat, one conversation with the private Telegram chat. Reading and sending are in
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
-  import { onMount, setContext, tick, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Earlier from './Earlier.svelte';
   import Text from './catalog/Text.svelte';
   import WebMedia, { type MediaPart } from './WebMedia.svelte';
@@ -288,9 +288,6 @@
     for (const m of chat.messages) for (const p of m.parts) if (p.type === 'surface') at[String(p.surface_id)] = m.id;
     return at;
   });
-
-  setContext('pageAnswer', (surfaceId: string, nonce: string) =>
-    chat.useCardInstead(newest[surfaceId], surfaceId, nonce));
 
   /** The reply whose next steps can be pressed: the newest of all, with nothing on its way and no question in it. */
   const offering = $derived.by(() => {

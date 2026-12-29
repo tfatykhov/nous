@@ -1029,8 +1029,8 @@
     border: var(--card-border);
     border-radius: var(--radius);
     box-shadow: var(--card-shadow);
-    padding-top: 2.75rem;
   }
+  .surface.linked:has(> .permalink) { padding-top: 2.75rem; }
   /* A 44px-tall target across the strip's corner. */
   .permalink {
     position: absolute;

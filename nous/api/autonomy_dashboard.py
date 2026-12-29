@@ -304,9 +304,14 @@ async def _companion_views(session: AsyncSession, agent_id: str, now: datetime) 
         select(a.created_at, s.title, s.app_spec["page_request"]["reason"].as_string())
         .join(s, s.surface_id == a.surface_id)
         .where(
-            s.agent_id == agent_id, a.agent_id == agent_id, s.kind == "approval_gate",
-            s.dedup_key.startswith("page-ask:"), a.action_name == "approval.choose",
-            a.status == "completed", a.context["optionId"].as_string() == "card", a.created_at >= since,
+            s.agent_id == agent_id,
+            a.agent_id == agent_id,
+            s.kind == "approval_gate",
+            s.dedup_key.startswith("page-ask:"),
+            a.action_name == "approval.choose",
+            a.status == "completed",
+            a.context["optionId"].as_string() == "card",
+            a.created_at >= since,
         )
     )
     rows = [
