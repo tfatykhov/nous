@@ -206,6 +206,14 @@ class PageScreenTest {
         card(); wait { web() != null }
     }
 
+    @Test fun the_card_says_what_the_page_reads_before_it_is_opened() {
+        receive("""{"createSurface":{"surfaceId":"$ID","catalogId":"nous","components":[{"id":"root","component":"PageFrame","version":3,"summary":"Water and beds.","refreshSeconds":30,"queries":["week"],"reads":["Your tasks, schedules and alerts","Data from a script: rain"],"links":[]}],
+            "dataModel":{"meta":{"composedAt":"2026-12-29T14:05:00Z","live":true}},"metadata":{"extensions":{"com_nous_nonce":"n","com_nous_priority":1,"com_nous_title":"Garden this week"}}}}""")
+        rule.setContent { CompanionApp(graph, Route.Inbox) {} }; rule.waitForIdle()
+        rule.onNodeWithText("Reads: Your tasks, schedules and alerts; Data from a script: rain").assertExists(); assertEquals(0, nous.requestCount)
+        rule.runOnIdle { card() }; rule.waitForIdle(); assertFalse(said("Reads:"))
+    }
+
     @Test fun closing_a_page_for_good_is_asked_first() {
         show()
         rule.onNodeWithText("Close for good").performClick(); rule.waitForIdle()
