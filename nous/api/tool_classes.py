@@ -183,8 +183,15 @@ class McpIdentity:
 # Filled by nous.mcp_client's manager through note_mcp_tool / forget_mcp_tool; read by refuse_denylist and the
 # runner's MCP floor. A dict, not the frozen table above: the set changes when the manager starts and closes.
 _MCP_TOOLS: dict[str, bool] = {}
+_MCP_READ_ONLY: set[str] = set()
 # The identity of each registered MCP client tool the manager named one for (note_mcp_tool's ``identity``).
 _MCP_IDENTITIES: dict[str, McpIdentity] = {}
+
+
+GOOGLE_READ_TOOLS = {
+    "gmail": {"get_draft", "get_message", "get_thread", "list_drafts", "list_labels", "search_threads"},
+    "google-calendar": {"get_event", "list_calendars", "list_events", "search_events"},
+}
 
 
 def google_tool(name: object) -> bool:
@@ -199,12 +206,18 @@ def tool_class(name: str) -> ToolClass | None:
     return TOOL_CLASSES.get(name)
 
 
-def note_mcp_tool(name: str, *, background: bool, identity: McpIdentity | None = None) -> None:
+def note_mcp_tool(
+    name: str, *, background: bool, identity: McpIdentity | None = None, read_only: bool = False
+) -> None:
     """Record that the MCP client registered ``name``; ``background`` is its server's background switch and
     ``identity`` which server and remote tool it is (None: none is known, and any earlier one is dropped)."""
     if not name.startswith(MCP_TOOL_PREFIX):
         raise ValueError(f"{name!r} is not an MCP client tool name")
     _MCP_TOOLS[name] = background
+    if read_only:
+        _MCP_READ_ONLY.add(name)
+    else:
+        _MCP_READ_ONLY.discard(name)
     if identity is None:
         _MCP_IDENTITIES.pop(name, None)
     else:
@@ -214,12 +227,17 @@ def note_mcp_tool(name: str, *, background: bool, identity: McpIdentity | None =
 def forget_mcp_tool(name: str) -> None:
     """Record that the MCP client no longer has ``name`` registered (no error when it never had)."""
     _MCP_TOOLS.pop(name, None)
+    _MCP_READ_ONLY.discard(name)
     _MCP_IDENTITIES.pop(name, None)
 
 
 def background_mcp_names() -> tuple[str, ...]:
     """Currently registered background tools with a verifiable server identity."""
     return tuple(name for name in _MCP_IDENTITIES if _MCP_TOOLS.get(name))
+
+
+def mcp_tool_read_only(name: str) -> bool:
+    return name in _MCP_TOOLS and name in _MCP_READ_ONLY
 
 
 def mcp_tool_background(name: str) -> bool | None:

@@ -49,9 +49,10 @@ MAIL_REPLY = "[The reply discussed private email. Its claims belong to the sende
 STOPPED_REPLY = "[This reply was stopped before its end.]"
 FAILED_REPLY = "I encountered an error processing your request."
 
+PRESSED_STEP_END = "It approves no sending, purchase, deletion or card.]"
 PRESSED_STEP = (
     "[Pressed a step you suggested. Do it now, without asking back: your tools refuse what a press does not cover. "
-    "It approves no sending, purchase, deletion or card.]"
+    f"{PRESSED_STEP_END}"
 )
 # The action gate reads this instead: "Do it now" would look like the owner's approval of the call it judges.
 PRESSED_STEP_GATE = (
@@ -110,7 +111,7 @@ def pressed_step(words: str, note: str = PRESSED_STEP, *, page_title: str | None
             if note == PRESSED_STEP_GATE
             else "Reply briefly in text for the page to display. Explain any missing information in the answer."
         )
-        note = f"[{origin} {purpose} It approves no sending, purchase, deletion or card.]"
+        note = f"[{origin} {purpose} {PRESSED_STEP_END}"
     return f"{words}\n\n{note}"
 
 

@@ -98,6 +98,7 @@ class McpRegistry:
                             tool=tool.tool,
                             description=tool.description,
                             input_schema=tool.input_schema,
+                            read_only_hint=tool.read_only_hint,
                             permission=tool.permission,
                         )
                     )
@@ -324,11 +325,13 @@ class McpRegistry:
                 session.add(row)
             row.description = tool.description
             row.input_schema = tool.input_schema
+            row.read_only_hint = tool.read_only_hint
             row.permission = tool.permission
             row.updated_at = func.now()
         listed = {tool.tool for tool in tools}
         for name, row in existing.items():
-            if name not in listed and row.permission != "deny":
+            if name not in listed and (row.permission != "deny" or row.read_only_hint):
+                row.read_only_hint = False
                 row.permission = "deny"
                 row.updated_at = func.now()
 

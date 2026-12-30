@@ -111,6 +111,7 @@ from nous.mcp_client.config import (
     parse_host_list,
     parse_pins,
     pin_host,
+    read_only_hint,
     url_problem,
 )
 from nous.mcp_client.images import OutsideImage
@@ -424,6 +425,7 @@ class ToolVerdict:
     ceiling: bool
     operation: FileOperation | None = None
     identity: McpIdentity | None = None
+    read_only_hint: bool = False
 
 
 @dataclass(frozen=True)
@@ -454,6 +456,7 @@ class ProbedTool:
     description: str
     input_schema: dict[str, Any]
     prepared: PreparedTool
+    read_only_hint: bool = False
 
 
 async def _unless_ended(ended: asyncio.Event, make_call: Callable[[], Awaitable[Any]]) -> Any:
@@ -899,6 +902,7 @@ class McpClientManager:
                     ToolVerdict(
                         tool=tool.tool,
                         permission=tool.permission,
+                        read_only_hint=tool.read_only_hint,
                         prepared=prepared_of[(config.name, tool.tool)],
                         reason=skip_reason[1] if skip_reason else None,
                         skip=skip_reason[0] if skip_reason else None,
@@ -1084,7 +1088,10 @@ class McpClientManager:
                     if not self._registrar.is_registered(name):
                         continue
                     note_mcp_tool(
-                        name, background=server.background, identity=tool.identity or _identity(server.config, raw)
+                        name,
+                        background=server.background,
+                        identity=tool.identity or _identity(server.config, raw),
+                        read_only=tool.read_only_hint,
                     )
                     self._registered[name] = server_name
                     self._sources[name] = raw
@@ -1186,7 +1193,7 @@ class McpClientManager:
             prepared = prepare_tool(
                 server, tool.name, description, tool.inputSchema, limit=self._settings.mcp_client_schema_max_chars
             )
-            out.append(ProbedTool(tool.name, description, dict(tool.inputSchema), prepared))
+            out.append(ProbedTool(tool.name, description, dict(tool.inputSchema), prepared, read_only_hint(tool)))
         if _repeats(out, credential_needles([*sent.values(), *withheld])):
             logger.warning("MCP client: the probe for server %r: its tool list repeats a credential", server)
             raise ProbeCredentials(LISTING_REPEATS)

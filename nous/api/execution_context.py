@@ -147,6 +147,20 @@ class MailTurn:
     offsets: dict[str, int | None] = field(default_factory=dict)
     google: set[str] = field(default_factory=set)
     draft_recipients: set[str] = field(default_factory=set, repr=False)
+    lookup_urls: set[str] = field(default_factory=set, repr=False)
+
+    def remember_links(self, text: str, *, private: bool = False) -> None:
+        from nous.integrations.mail_privacy import lookup_links, screened
+
+        if "://" not in text:
+            return
+        if private:
+            # Provider results can be JSON text with escaped line breaks.
+            text = text.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+        links = lookup_links(text)
+        if private and links:
+            links.intersection_update(lookup_links(screened(text)))
+        self.lookup_urls.update(links)
 
     def draft_note(self, reply: str) -> str:
         missing = [address for address in sorted(self.draft_recipients) if address not in reply]
@@ -283,6 +297,10 @@ class ExecutionContext:
                                                        or self.outside or self.intention_id)):
             return self.chat_delivery.owner_turn
         return None
+
+    @property
+    def mail_lookups(self) -> bool:
+        return self.kind == "interactive" and not self.suggested_step and self.box is None and self.mail.allowed is None
 
     def read_update(self, about) -> None:
         if mail_update(about):

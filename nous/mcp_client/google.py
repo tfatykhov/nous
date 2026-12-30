@@ -2,6 +2,8 @@
 
 from urllib.parse import urlsplit
 
+from nous.api.tool_classes import GOOGLE_READ_TOOLS as READ_TOOLS
+
 ISSUER = "https://accounts.google.com"
 TOKEN = "https://oauth2.googleapis.com/token"
 SERVICES = {
@@ -16,10 +18,6 @@ READ = {
 WRITE = {
     "gmail": READ["gmail"] + " " + AUTH + "gmail.drafts.create",
     "google-calendar": READ["google-calendar"].removesuffix(".readonly"),
-}
-READ_TOOLS = {
-    "gmail": {"get_draft", "get_message", "get_thread", "list_drafts", "list_labels", "search_threads"},
-    "google-calendar": {"get_event", "list_calendars", "list_events", "search_events"},
 }
 WRITE_TOOLS = {"gmail": {"create_draft"}, "google-calendar": {"create_event", "update_event"}}
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from nous.security.secrets import SECRET_PATTERNS
 
@@ -200,3 +200,36 @@ def screened(text: str, *, subject: str = "") -> str:
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[credential hidden]", text)
     return text
+
+
+def lookup_url(value: object) -> str | None:
+    """Compare whole addresses without resolving them. Fetch and display still apply their own checks."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip()
+    if not address.isprintable() or " " in address or "\\" in address:
+        return None
+    try:
+        parts = urlsplit(address)
+        if parts.scheme not in ("https", "http") or not parts.hostname or parts.username is not None:
+            return None
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
+            host += f":{parts.port}"
+        return parts._replace(netloc=host, path=parts.path or "/").geturl()
+    except ValueError:
+        return None
+
+
+def lookup_links(text: str) -> set[str]:
+    """Addresses in prose or tool output. Keep query order, path case and escaping intact."""
+    links = set()
+    for match in _LINK.finditer(text):
+        address = match[0].rstrip(".,;:!")
+        if address.endswith(")") and address.count(")") > address.count("("):
+            address = address[:-1]
+        if url := lookup_url(address):
+            links.add(url)
+    return links

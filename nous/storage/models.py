@@ -3525,6 +3525,7 @@ class McpServerTool(Base):
     tool: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     input_schema: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    read_only_hint: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     permission: Mapped[str] = mapped_column(Text, nullable=False, default="deny", server_default="deny")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

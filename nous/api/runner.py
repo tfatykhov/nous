@@ -109,7 +109,15 @@ from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import FAILED_REPLY, MAIL_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
+from nous.heart.chat_transcript import (
+    FAILED_REPLY,
+    MAIL_REPLY,
+    PRESSED_STEP_END,
+    PRESSED_STEP_GATE,
+    ChatTurn,
+    pressed_step,
+    whole_reply,
+)
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -901,6 +909,22 @@ class AgentRunner:
         except Exception as exc:  # noqa: BLE001 -- recording must not change a turn
             # The type only: an exception message can echo the call's arguments.
             logger.warning("F108: tool-call record for %s not written (%s)", name, type(exc).__name__)
+
+    @staticmethod
+    def _owner_links(ctx: ExecutionContext, conversation: Conversation, user_message: str) -> None:
+        if not ctx.mail_lookups:
+            return
+        ctx.mail.remember_links(user_message)
+        for message in conversation.messages:
+            if message.role != "user":
+                continue
+            # Pressed steps and page questions have a harness note appended to their words.
+            if isinstance(message.content, str):
+                if message.content.endswith(PRESSED_STEP_END):
+                    continue
+                ctx.mail.remember_links(message.text_content or message.content)
+            elif message.text_content:
+                ctx.mail.remember_links(message.text_content)
 
     def _note_turn(
         self,
@@ -2662,6 +2686,7 @@ class AgentRunner:
         async with self._get_session_lock(session_id), goal_scope(_ctx.root_intention_id):
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: the turn row's start
             conversation = await self._get_or_create_conversation(session_id)
+            self._owner_links(_ctx, conversation, user_message)
 
             # 2. Pre-turn (F4: plumb conversation_messages for dedup)
             # Filter to user messages first, then take last 8 (D7: window = user turns)
@@ -3916,6 +3941,7 @@ class AgentRunner:
                 yield StreamEvent(type="work_start")  # after the queue, before pre-turn and the first model byte
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: see run_turn
             conversation = await self._get_or_create_conversation(session_id)
+            self._owner_links(_ctx, conversation, user_message)
 
             # Pre-turn with conversation dedup (F4)
             # F024 F6: content may be a multimodal list — use text_content.
