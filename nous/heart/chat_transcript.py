@@ -115,6 +115,16 @@ def pressed_step(words: str, note: str = PRESSED_STEP, *, page_title: str | None
     return f"{words}\n\n{note}"
 
 
+_HISTORY_LABELS = ("[Attached ", *(f"[{label}: " for label in _LABELS.values()))
+
+
+def owner_words(text: str) -> str:
+    """Keep update titles, attachment warnings and file labels out of owner link matching."""
+    if text.startswith(("About: ", "📎 ")):
+        text = text.partition("\n\n")[2]
+    return "\n\n".join(part for part in text.split("\n\n") if not part.startswith(_HISTORY_LABELS))
+
+
 def said(parts: Iterable[dict[str, Any]]) -> str:
     return "\n\n".join(filter(None, map(_part_text, parts))).strip()
 

@@ -150,13 +150,12 @@ class MailTurn:
     lookup_urls: set[str] = field(default_factory=set, repr=False)
 
     def remember_links(self, text: str, *, private: bool = False) -> None:
-        from nous.integrations.mail_privacy import lookup_links, screened
+        from nous.integrations.mail_privacy import decode_mail_text, lookup_links, screened
 
+        if private:
+            text = decode_mail_text(text)
         if "://" not in text:
             return
-        if private:
-            # Provider results can be JSON text with escaped line breaks.
-            text = text.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
         links = lookup_links(text)
         if private and links:
             links.intersection_update(lookup_links(screened(text)))

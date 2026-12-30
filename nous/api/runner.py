@@ -45,7 +45,7 @@ from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
 from nous.api.chat_steps import failure_code
-from nous.api.compaction import ConversationCompactor
+from nous.api.compaction import SUMMARY_MESSAGE_PREFIX, ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import (
     FOREGROUND_KINDS,
@@ -115,6 +115,7 @@ from nous.heart.chat_transcript import (
     PRESSED_STEP_END,
     PRESSED_STEP_GATE,
     ChatTurn,
+    owner_words,
     pressed_step,
     whole_reply,
 )
@@ -918,13 +919,14 @@ class AgentRunner:
         for message in conversation.messages:
             if message.role != "user":
                 continue
-            # Pressed steps and page questions have a harness note appended to their words.
+            text = message.text_content
             if isinstance(message.content, str):
-                if message.content.endswith(PRESSED_STEP_END):
+                # Compaction and pressed steps have the user role even after a restart.
+                if message.content.startswith(SUMMARY_MESSAGE_PREFIX) or message.content.endswith(PRESSED_STEP_END):
                     continue
-                ctx.mail.remember_links(message.text_content or message.content)
-            elif message.text_content:
-                ctx.mail.remember_links(message.text_content)
+                text = text or message.content
+            if "://" in text:
+                ctx.mail.remember_links(owner_words(text))
 
     def _note_turn(
         self,

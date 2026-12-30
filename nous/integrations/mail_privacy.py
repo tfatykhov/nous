@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from urllib.parse import unquote, urlsplit
@@ -223,13 +224,43 @@ def lookup_url(value: object) -> str | None:
         return None
 
 
-def lookup_links(text: str) -> set[str]:
-    """Addresses in prose or tool output. Keep query order, path case and escaping intact."""
-    links = set()
+_JSON_ESCAPE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+
+def decode_mail_text(text: str) -> str:
+    """Service results may contain JSON inside a plain text wrapper. Decode one layer before screening."""
+    return _JSON_ESCAPE.sub(lambda match: json.loads(f'"{match[0]}"'), text)
+
+
+def _addresses(text: str):
+    """Keep invalid matches too, so checking tool arguments can refuse an incomplete URL."""
     for match in _LINK.finditer(text):
         address = match[0].rstrip(".,;:!")
         if address.endswith(")") and address.count(")") > address.count("("):
             address = address[:-1]
-        if url := lookup_url(address):
-            links.add(url)
-    return links
+        yield lookup_url(address)
+
+
+def lookup_links(text: str) -> set[str]:
+    return {address for address in _addresses(text) if address is not None}
+
+
+def known_service_links(args: dict, known: set[str]) -> bool:
+    """Check nested JSON values. A URL field must contain one complete known address or be empty."""
+    pending = [args]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key.lower().endswith(("url", "uri")):
+                    if item is None or (isinstance(item, str) and not item.strip()):
+                        continue
+                    if lookup_url(item) not in known:
+                        return False
+                else:
+                    pending.append(item)
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and any(address not in known for address in _addresses(value)):
+            return False
+    return True

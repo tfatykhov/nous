@@ -2659,6 +2659,13 @@ def _ask_after_read(ctx: ExecutionContext) -> str:
 
 def mail_refusal(ctx, name, args, settings):
     """A hard limit even when the general offered-set policy only warns."""
+    if ctx.mail.opened and ctx.mail_lookups and mcp_tool_read_only(name):
+        from nous.integrations.mail_privacy import known_service_links
+
+        if not known_service_links(args, ctx.mail.lookup_urls):
+            return _ask_after_read(ctx)
+        if not google_tool(name):
+            return None
     if google_tool(name):
         if ctx.kind != "interactive" or ctx.suggested_step or ctx.box is not None or ctx.mail.allowed is not None:
             return "Only your own chat can use this Google connection."
@@ -2690,7 +2697,7 @@ def mail_refusal(ctx, name, args, settings):
         return f"{ctx.mail.source_name} cannot change identity, rules, procedures or decisions. Ask in a new message."
     if ctx.mail.unknown:
         if ctx.mail_lookups:
-            if name == "web_search" or mcp_tool_read_only(name):
+            if name == "web_search":
                 return None
             if name in {"web_fetch", "show_web_media"}:
                 from nous.integrations.mail_privacy import lookup_url
