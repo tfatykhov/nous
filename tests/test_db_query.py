@@ -6,6 +6,7 @@ tests/test_db_query_live.py; the shape check here is a courtesy that gives the a
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import random
@@ -13,6 +14,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -28,6 +30,7 @@ from nous.api.db_query import (
     MAX_SQL_CHARS,
     Cell,
     QueryRefused,
+    ReaderError,
     answer_db_query,
     check_query_shape,
     format_result,
@@ -546,6 +549,96 @@ async def test_a_formatting_failure_in_the_worker_thread_is_still_an_error_answe
     monkeypatch.setattr(db_query, "format_result", broken)
     answer = await answer_db_query(_settings(reader_db_password="readerpassword1"), "select 1")
     assert answer == ("Error: db_query failed: RuntimeError", True)
+
+
+async def test_missing_column_names_the_first_three_tables_and_omissions(monkeypatch, caplog):
+    sql = "select bad from heart.subtasks s, heart.facts, brain.decisions, heart.schedules, information_schema.columns"
+    rows = [_cells(t, "id", "1") for t in ("brain.decisions", "heart.facts", "heart.schedules")]
+    read = AsyncMock(side_effect=[ReaderError("42703", "missing"), ([], rows, False)])
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    with caplog.at_level("INFO", logger="nous.api.db_query"):
+        result = await answer_db_query(_settings(), sql)
+    assert result == (
+        "Error: 42703 missing Readable columns of brain.decisions: id; Readable columns of heart.facts: id; "
+        "Readable columns of heart.schedules: id; Not listed: heart.subtasks",
+        True,
+    )
+    assert read.await_count == 2
+    lookup = read.await_args.args[1]
+    assert "information_schema.columns" in lookup and "'heart.facts'" in lookup
+    assert "heart.subtasks" not in lookup and "'information_schema.columns'" not in lookup
+    lines = [r.getMessage() for r in caplog.records if r.name == "nous.api.db_query"]
+    assert len(lines) == 1 and lines[0].endswith("error=42703")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "with local as (select 1 as a) select b from local",
+        "select bad /* from heart.facts */",
+        "select bad, 'heart.schedules'",
+        "select bad from information_schema.columns",
+    ],
+)
+async def test_missing_column_without_a_table_skips_the_lookup(monkeypatch, sql):
+    read = AsyncMock(side_effect=ReaderError("42703", "missing"))
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    assert await answer_db_query(_settings(), sql) == ("Error: 42703 missing", True)
+    read.assert_awaited_once()
+
+
+@pytest.mark.parametrize("code", ["42703", "42501"])
+@pytest.mark.parametrize("failure", ["empty", "error", "timeout"])
+async def test_lookup_failure_keeps_the_original_error(monkeypatch, code, failure):
+    calls = 0
+
+    async def read(settings, sql):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ReaderError(code, "original")
+        if failure == "error":
+            raise ReaderError("57014", "different")
+        if failure == "timeout":
+            await asyncio.sleep(30)
+        return [], [], False
+
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    hint = " " + db_query._PRIVILEGE_HINT if code == "42501" else ""
+    async with asyncio.timeout(4):
+        result = await answer_db_query(_settings(), "select bad from heart.facts")
+    assert result == (f"Error: {code} original{hint}", True)
+    assert calls == 2
+
+
+@pytest.mark.parametrize("size", [30, 1680])
+async def test_column_hint_counts_the_cut_and_preserves_the_message(monkeypatch, size):
+    message = "missing column " * (size // 15) + "end"
+    rows = [_cells("heart.facts", f"field_{i:04}", "255") for i in range(MAX_ROWS)]
+    read = AsyncMock(side_effect=[ReaderError("42703", message), ([], rows, True)])
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    result = await answer_db_query(_settings(), "select bad from heart.facts")
+    prefix = "Error: 42703 " + message
+    assert result.text.startswith(prefix + " Readable columns of heart.facts: ")
+    assert len(result.text) <= 2000 and len(result.text) - len(prefix) <= 1200
+    shown = result.text.count("field_")
+    assert 0 < shown < MAX_ROWS and result.text.endswith(f" (+{255 - shown} more)")
+
+
+async def test_column_hint_is_redacted(monkeypatch):
+    rows = [_cells("heart.facts", "password=hunter22", "1")]
+    read = AsyncMock(side_effect=[ReaderError("42703", "missing"), ([], rows, False)])
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    result = await answer_db_query(_settings(), "select bad from heart.facts")
+    assert "Readable columns" in result.text and "hunter22" not in result.text
+
+
+async def test_success_and_other_errors_need_no_column_read(monkeypatch):
+    read = AsyncMock(side_effect=[(["id"], [_cells("1")], False), ReaderError("57014", "timeout")])
+    monkeypatch.setattr(db_query, "execute_readonly", read)
+    assert not (await answer_db_query(_settings(), "select id from heart.facts")).is_error
+    assert await answer_db_query(_settings(), "select id from heart.facts") == ("Error: 57014 timeout", True)
+    assert read.await_count == 2
 
 
 async def test_the_log_line_names_the_tables_and_never_the_statement(monkeypatch, caplog):

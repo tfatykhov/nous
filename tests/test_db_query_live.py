@@ -591,15 +591,45 @@ async def test_the_tool_refuses_what_is_not_a_select(reader_settings):
         assert out.startswith("Error: ") and "SELECT or WITH" in out, (sql, out)
 
 
-async def test_the_star_error_teaches_how_to_list_the_readable_columns(reader_settings):
-    out = await run_db_query(reader_settings, "select * from heart.facts")
-    assert "information_schema.columns" in out and "name the columns" in out, out
+@pytest.mark.parametrize("projection", ["*", "embedding"])
+async def test_privilege_error_lists_only_readable_columns(reader_settings, projection):
+    out = await run_db_query(reader_settings, f"select {projection} from heart.facts")
+    assert out.startswith("Error: 42501") and "permission denied" in out
+    assert "information_schema.columns" not in out
     listing = await run_db_query(
         reader_settings,
-        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'heart' AND table_name = 'facts'",
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'heart' AND table_name = 'facts' "
+        "ORDER BY ordinal_position",
     )
-    names = set(listing.splitlines()[1:-1])
+    names = listing.splitlines()[1:-1]
     assert "content" in names and "embedding" not in names and "search_tsv" not in names, listing
+    assert out.endswith("Readable columns of heart.facts: " + ", ".join(names))
+
+
+async def test_table_without_reader_grants(reader_settings):
+    out = await run_db_query(reader_settings, "select * from heart.chat_messages")
+    assert out.startswith("Error: 42501") and out.endswith("heart.chat_messages: no readable columns")
+
+
+async def test_missing_column_in_join(reader_settings):
+    out = await run_db_query(reader_settings, "select s.unknown_field from heart.schedules s cross join heart.facts f")
+    assert out.startswith("Error: 42703")
+    assert out.index("Readable columns of heart.facts:") < out.index("Readable columns of heart.schedules:")
+    facts, schedules = out.split("; Readable columns of heart.schedules: ")
+    assert "embedding" not in facts.split("Readable columns of heart.facts: ")[1].split(", ")
+    assert "task" in schedules.split(", ")
+
+
+async def test_denied_table_alias_is_not_a_second_table(reader_settings):
+    out = await run_db_query(reader_settings, "select heart.parts from heart.chat_messages heart")
+    assert "heart.chat_messages: no readable columns" in out
+    assert "heart.parts" not in out
+
+
+async def test_one_missing_column_lists_the_table_in_ordinal_order(reader_settings):
+    out = await run_db_query(reader_settings, "select missing_column from heart.schedules")
+    assert out.startswith("Error: 42703")
+    assert "Readable columns of heart.schedules: id, agent_id, task," in out
 
 
 async def test_rows_are_capped_at_200(reader_settings):
