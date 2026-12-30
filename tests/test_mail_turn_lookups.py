@@ -362,3 +362,15 @@ async def test_decode_mail_json_before_screening_and_collecting_urls():
     handler.return_value = response(r'{"body":"Sign\u002din link https:\/\/store.example\/important"}')
     assert not (await d.dispatch(GMAIL, {}, context=ctx))[1]
     assert ctx.mail.lookup_urls == {"https://store.example/order?a=1&b=2"}
+
+
+def test_mail_from_a_verified_sender_holds_no_service_lookup():
+    ctx = ExecutionContext(kind="interactive")
+    ctx.mail.opened = True
+    note_mcp_tool(READ, background=False, read_only=True)
+    try:
+        assert not mail_refusal(ctx, READ, {"url": GUESSED}, None)
+        ctx.mail.unknown = True
+        assert mail_refusal(ctx, READ, {"url": GUESSED}, None)
+    finally:
+        forget_mcp_tool(READ)

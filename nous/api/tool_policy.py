@@ -2659,7 +2659,7 @@ def _ask_after_read(ctx: ExecutionContext) -> str:
 
 def mail_refusal(ctx, name, args, settings):
     """A hard limit even when the general offered-set policy only warns."""
-    if ctx.mail.opened and ctx.mail_lookups and mcp_tool_read_only(name):
+    if ctx.mail.unknown and ctx.mail_lookups and mcp_tool_read_only(name):
         from nous.integrations.mail_privacy import known_service_links
 
         if not known_service_links(args, ctx.mail.lookup_urls):
