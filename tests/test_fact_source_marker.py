@@ -46,6 +46,7 @@ CASES = [
     ("cluster_consolidation", " [merged]"),
     ("contradiction_resolution", " [merged]"),
     ("user_direct", ""),
+    ("web_research", " [from the web]"),
     ("conversation", ""),
     ("enumerative_extractor", ""),
     (None, ""),

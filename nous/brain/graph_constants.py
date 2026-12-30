@@ -326,7 +326,9 @@ def episode_decision_bounds_sql(*, agent_param: str = "agent_id") -> str:
 # exemplar_extractor, end_session's reflection), so its created_at says
 # nothing about when the episode was last active. An allowlist: a new writer
 # is ignored until it is known to be live.
-_LIVE_TURN_FACT_SQL = "(f.source IN ('user_direct', 'inline_correction') OR f.source LIKE '%-attachment')"
+_LIVE_TURN_FACT_SQL = (
+    "(f.source IN ('user_direct', 'web_research', 'inline_correction') OR f.source LIKE '%-attachment')"
+)
 
 
 def episode_close_at_sql(target_ids_sql: str, *, agent_param: str = "agent_id") -> str:

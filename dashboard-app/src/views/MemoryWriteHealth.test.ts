@@ -75,6 +75,7 @@ describe('Memory write health view', () => {
     expect(await screen.findByText('2 rules tripped: you decide')).toBeTruthy();
     expect(urls[0]).toBe('/dashboard/memory-write-health?days=30');
     expect(container.querySelectorAll('.tile').length).toBe(6);
+    expect(screen.getByRole('columnheader', { name: 'Web research' }).title).toBe('web_research');
     expect(screen.getByText(/memory rows vanished since the baseline/)).toBeTruthy();
     expect(screen.getByText('Acknowledged up to 2026-11-01 by dashboard:owner')).toBeTruthy();
     expect(screen.getByText('1,234')).toBeTruthy();

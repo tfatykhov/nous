@@ -167,6 +167,7 @@ async def _scenario(db, agent: str, other: str) -> tuple[dict[str, UUID], dict[s
 
     # a: inside the turn, learned_at
     await row("user_direct", "user_direct", _at(9, 5), _at(9, 5), episode=ep)
+    await row("web_research", "web_research", _at(9, 6), _at(9, 6), episode=ep)
     await row("inline", "inline_correction", _at(10), _at(10), episode=ep, category="rule")
     await row("pre_prune", "pre_prune_extraction", _at(10, 10), _at(10, 10))
     await row("attachment", "telegram-attachment", _at(10, 20), _at(10, 20), category="attachment", episode=ep)

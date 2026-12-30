@@ -331,17 +331,25 @@ async def test_a_restore_does_not_hide_a_later_delete(db):
 
 
 @pytest.mark.postgres_only
-async def test_sources_bucket_to_seven_labels_and_other_and_null_is_non_enumerative(db):
+async def test_sources_bucket_to_named_labels_and_other_and_null_is_non_enumerative(db):
     agent = _agent()
     now = datetime.now(UTC)
-    for source in ("enumerative_extractor", "user_direct", "https://example.com/a page", None, "fact_extractor"):
+    sources = (
+        "enumerative_extractor",
+        "user_direct",
+        "web_research",
+        "https://example.com/a page",
+        None,
+        "fact_extractor",
+    )
+    for source in sources:
         await _learn(db, agent, source=source, category="person", learned_at=now)
 
     async with db.session() as s:
         day = (await mwh.compute_days(s, agent, now.date(), now.date()))[now.date()]
 
-    assert day["facts_by_source"] == {"enumerative_extractor": 1, "user_direct": 1, "other": 3}
-    assert day["tier1_inflow"]["person"] == {"all": 5, "non_enum": 4}  # NULL source counts as non-enumerative
+    assert day["facts_by_source"] == {"enumerative_extractor": 1, "user_direct": 1, "web_research": 1, "other": 3}
+    assert day["tier1_inflow"]["person"] == {"all": 6, "non_enum": 5}  # NULL source counts as non-enumerative
 
 
 @pytest.mark.postgres_only
@@ -495,6 +503,15 @@ def test_f1_trips_on_a_flood_against_a_small_median_and_not_on_a_busy_source():
 
     assert [s.detail["source"] for s in tripped] == ["enumerative_extractor"]
     assert tripped[0].state == "tripped" and tripped[0].threshold == 100
+
+
+def test_new_web_research_label_still_needs_the_flood_floor():
+    rows = _rows(15, lambda i: {"facts_by_source": {"web_research": 99} if i == 0 else {}})
+    (f1,) = _state(mwh.evaluate(rows, [], TODAY), "F1")
+    assert f1.state == "ok"
+    rows[TODAY]["facts_by_source"]["web_research"] = 100
+    (f1,) = _state(mwh.evaluate(rows, [], TODAY), "F1")
+    assert f1.state == "tripped" and f1.detail["source"] == "web_research"
 
 
 def test_f1_needs_the_absolute_floor():

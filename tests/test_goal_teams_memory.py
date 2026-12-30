@@ -1047,6 +1047,7 @@ def test_only_this_sources_number_is_new():
         "correction_extraction": 0.10,
         "inline_correction": 0.10,
         "user_direct": 0.0,
+        "web_research": 0.0,
         "outside_report": 0.15,
     }
 
