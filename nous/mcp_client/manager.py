@@ -717,6 +717,7 @@ class McpClientManager:
         self._closed = False
         self.gmail = None
         self._lock = asyncio.Lock()  # one start or reload at a time
+        self._prepared: dict[tuple[str, str], tuple[tuple[str, str, int], PreparedTool]] = {}  # see _prepare
         self._cap_reloads: set[asyncio.Task[None]] = set()  # reloads the tool cap's hook started, held until done
         self._decoding = asyncio.Semaphore(DECODES_AT_ONCE)  # results whose images are being decoded
         # PR 2d: OAuth. The sign-ins in progress; the client every OAuth request goes through (its own, with no
@@ -807,6 +808,26 @@ class McpClientManager:
             self._keys.box(), aad_fields(self._agent_id, config.name, config.url, secret.kind), secret
         )
 
+    def _prepare(
+        self, server: str, tool: str, description: str, input_schema: Any, *, remember: bool = True
+    ) -> PreparedTool:
+        """``prepare_tool``, remembered per stored tool while its definition and the size limit stay the same: a check
+        takes about 10 ms, and ``plan`` runs for every stored tool at each change and each listing (700 tools: 6 s on
+        the event loop). Only an accepted tool is remembered. ``remember=False``: a probed definition, which may repeat
+        a credential, is compared but not kept. The result is shared: do not change its schema."""
+        limit = self._settings.mcp_client_schema_max_chars
+        try:
+            key = (description, serialize_schema(input_schema), limit)
+        except (RecursionError, TypeError, ValueError):  # prepare_tool gives the reason
+            return prepare_tool(server, tool, description, input_schema, limit=limit)
+        known = self._prepared.get((server, tool))
+        if known is not None and known[0] == key:
+            return known[1]
+        prepared = prepare_tool(server, tool, description, input_schema, limit=limit)
+        if remember and prepared.schema is not None:
+            self._prepared[(server, tool)] = (key, prepared)
+        return prepared
+
     def plan(
         self,
         rows: list[tuple[ServerConfig, list[ToolConfig]]],
@@ -843,7 +864,6 @@ class McpClientManager:
             limited.append((config, tools))
         rows = limited
         cap = self._settings.mcp_client_tools_per_server
-        limit = self._settings.mcp_client_schema_max_chars
         unusable = {
             config.name: problem
             for config, _tools in rows
@@ -857,7 +877,7 @@ class McpClientManager:
             pin = self._pins.get(config.name) if self._pins is not None else None
             for tool in tools:
                 key = (config.name, tool.tool)
-                prepared = prepare_tool(config.name, tool.tool, tool.description, tool.input_schema, limit=limit)
+                prepared = self._prepare(config.name, tool.tool, tool.description, tool.input_schema)
                 prepared_of[key] = prepared
                 outside_pin = server_reason is not None or (pin is not None and tool.tool not in pin.tools)
                 if not config.enabled:
@@ -1190,9 +1210,7 @@ class McpClientManager:
         out: list[ProbedTool] = []
         for tool in sorted(listed, key=lambda t: t.name):
             description = tool.description or ""
-            prepared = prepare_tool(
-                server, tool.name, description, tool.inputSchema, limit=self._settings.mcp_client_schema_max_chars
-            )
+            prepared = self._prepare(server, tool.name, description, tool.inputSchema, remember=False)
             out.append(ProbedTool(tool.name, description, dict(tool.inputSchema), prepared, read_only_hint(tool)))
         if _repeats(out, credential_needles([*sent.values(), *withheld])):
             logger.warning("MCP client: the probe for server %r: its tool list repeats a credential", server)
