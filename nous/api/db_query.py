@@ -426,6 +426,58 @@ def _error(text: str) -> QueryAnswer:
     return QueryAnswer("Error: " + _one_line(text), True)
 
 
+async def _column_hint(settings: Settings, sql: str, denied: bool, budget: int) -> str:
+    """One best-effort catalog read under the same grants as the failed query."""
+    # The log also counts names in comments and strings. Do not describe those as unreadable tables.
+    mentioned = set(referenced_tables(_skeleton(sql)))
+    names = [t for t in referenced_tables(sql) if t in mentioned and not t.startswith("information_schema.")]
+    if not names or budget <= 0:
+        return ""
+    tables = names[:3]
+    # _TABLE_NAME accepts only simple names. Use literals even though these cannot contain a quote.
+    values = ", ".join(f"('{name}')" for name in tables)
+    # A left join gives a positive result even for a denied table with no visible columns. Interleave
+    # tables and count before the reader's row cap so a wide table cannot hide the next table or its count.
+    lookup = f"""
+        SELECT t.name, c.column_name, count(c.column_name) OVER (PARTITION BY t.name)
+        FROM (VALUES {values}) AS t(name)
+        LEFT JOIN information_schema.columns c
+          ON c.table_schema = split_part(t.name, '.', 1) AND c.table_name = split_part(t.name, '.', 2)
+        WHERE to_regclass(t.name) IS NOT NULL
+        ORDER BY row_number() OVER (PARTITION BY t.name ORDER BY c.ordinal_position), t.name
+    """
+    async with asyncio.timeout(2):
+        _, rows, _ = await execute_readonly(settings, lookup)
+    columns = {name: [] for name in tables}
+    totals = {}
+    for table, column, total in rows:
+        if column.text is not None:
+            columns[table.text].append(column.text)
+        if column.text is not None or denied:
+            totals[table.text] = int(total.text)
+    if not totals:
+        return ""
+
+    def listing(name: str) -> str:
+        if not totals[name]:
+            return f"{name}: no readable columns"
+        shown = columns[name]
+        missing = totals[name] - len(shown)
+        suffix = f" (+{missing} more)" if missing else ""
+        return f"Readable columns of {name}: {', '.join(shown)}{suffix}"
+
+    omitted = "; Not listed: " + ", ".join(names[3:]) if len(names) > 3 else ""
+    while True:
+        hint = " " + "; ".join(listing(name) for name in tables if name in totals) + omitted
+        if len(hint) <= budget:
+            return hint
+        # Keep all the table labels. Remove only whole column names from the longest list.
+        longest = max(columns.values(), key=lambda items: len(", ".join(items)))
+        if not longest:
+            return ""
+        longest.pop()
+
+
 async def answer_db_query(settings: Settings, sql: str) -> QueryAnswer:
     """The tool: check the statement's shape, run it as the reader and return the rows as compact text. Every
     failure comes back as one line starting with ``Error:`` and ``is_error`` set; it never raises. The flag comes
@@ -449,7 +501,19 @@ async def answer_db_query(settings: Settings, sql: str) -> QueryAnswer:
     except ReaderError as exc:
         outcome = f"error={exc.sqlstate}"
         hint = f" {_PRIVILEGE_HINT}" if exc.sqlstate == "42501" else ""
-        return _error(f"{exc.sqlstate} {exc.message}{hint}")
+        message = f"{exc.sqlstate} {exc.message}"
+        if exc.sqlstate in ("42703", "42501"):
+            try:
+                original_size = len(_error(message).text)
+                budget = min(1200, 2000 - original_size)
+                extra = await _column_hint(settings, sql, exc.sqlstate == "42501", budget)
+                if extra:
+                    enriched = _error(message + extra)
+                    if len(enriched.text) <= original_size + budget:
+                        return enriched
+            except Exception:
+                pass  # A failed lookup must never replace or log over the original error.
+        return _error(message + hint)
     except Exception as exc:  # the tool reports, it never raises into the dispatcher
         outcome = f"error={type(exc).__name__}"
         logger.warning("db_query failed: %s", _one_line(f"{type(exc).__name__}: {exc}"))
