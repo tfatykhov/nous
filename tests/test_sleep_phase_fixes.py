@@ -32,7 +32,7 @@ from nous.handlers.procedure_learner import ProcedureLearner
 
 def test_stale_scan_settings_have_safe_defaults():
     s = Settings()
-    assert s.stale_scan_age_days == 60
+    assert s.stale_scan_age_days == 180
     assert "rule" in s.stale_scan_excluded_categories, (
         "rule category MUST be excluded by default — rules are user "
         "directives that may be infrequently exercised but still in "

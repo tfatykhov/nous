@@ -2495,7 +2495,6 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     # Sleep and memory upkeep (batch 3). Server settings only, each for a reason:
     # - stale_scan_excluded_categories: a list.
-    # - stale_scan_age_days: retires memories in bulk and cannot be undone.
     # - intention_calibration_enabled: a Settings validator writes it, and its parent is an autonomy switch.
     # - consolidation_audit_enabled, _retention_days, _max_inflight: an audit trail and its retention.
     # - job_fixes_enabled: it starts fix attempts on its own (an autonomy switch).
@@ -2511,6 +2510,8 @@ SETTINGS: tuple[Setting, ...] = (
         "Sleep cycle",
         Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 900, 604800),
         Setting("sleep_check_interval", "How often idle time is checked", "seconds", 5, 3600),
+        # At least 30 days: a low value retires memories in bulk, and there is no button to bring them back.
+        Setting("stale_scan_age_days", "Unused time before a note retires", "days", 30, 3650),
         Setting("dead_edge_pruning_enabled", "Remove links to retired memories"),
         Setting(
             "dead_edge_pruning_max_per_cycle",
