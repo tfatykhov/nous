@@ -1069,7 +1069,10 @@ class Settings(BaseSettings):
     # AND confidence < 0.5) was structurally impossible — the supersede flow
     # already deactivates at the same time, and prod confidence distribution
     # never goes below 0.7. New filter targets the actual stale-fact pattern.
-    stale_scan_age_days: int = 60
+    # 180, not 60: at 60 days the scan retired notes that were still useful.
+    stale_scan_age_days: int = Field(
+        180, ge=1, description="Days without use after which sleep retires a note. Retired notes are kept, not deleted."
+    )
     # Categories excluded from stale_scan. `rule` represents explicit user
     # directives that may be infrequently exercised but still in force —
     # deactivating them on recall stats alone is unsafe. `person` and

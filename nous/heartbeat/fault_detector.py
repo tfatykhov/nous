@@ -92,7 +92,7 @@ class ProcessFaultCheck(BaseCheck):
         zero_change_threshold: int = getattr(self._settings, "fault_detector_zero_change_threshold", 5)
         ratio_collapse_threshold: float = getattr(self._settings, "fault_detector_ratio_collapse_threshold", 0.30)
         baseline_window: int = getattr(self._settings, "fault_detector_ratio_baseline_window", 20)
-        stale_scan_age_days: int = getattr(self._settings, "stale_scan_age_days", 60)
+        stale_scan_age_days: int = getattr(self._settings, "stale_scan_age_days", 180)
 
         recorder = ProcessRecorder(self._db, self._agent_id)
 
@@ -239,7 +239,11 @@ class ProcessFaultCheck(BaseCheck):
                 if baseline_ratios and recent_ratios:
                     baseline_mean = mean(baseline_ratios)
                     recent_mean = mean(recent_ratios)
-                    if baseline_mean > 0.01 and recent_mean < baseline_mean * ratio_collapse_threshold:
+                    collapsed = baseline_mean > 0.01 and recent_mean < baseline_mean * ratio_collapse_threshold
+                    # A scan that retires little because nothing is waiting is healthy (a longer age limit does that).
+                    if collapsed and process_name == "sleep/stale_scan":
+                        collapsed = await self._count_stale_eligible(stale_scan_age_days) > 10
+                    if collapsed:
                         findings.append(
                             Finding(
                                 source="fault_detector",

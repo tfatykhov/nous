@@ -603,7 +603,7 @@ class TestProcessFaultCheckRatioCollapse:
             return runs.get(process_name, [])[:limit]
 
         async def _fake_count(*a, **kw):
-            return 0  # don't trigger the zero-change check
+            return 50  # facts are waiting, so the collapse is a fault
 
         recorder_mock = AsyncMock()
         recorder_mock.get_recent_runs = _fake_get
@@ -614,6 +614,29 @@ class TestProcessFaultCheckRatioCollapse:
 
         ratio_findings = [f for f in result.findings if "ratio" in f.summary]
         assert ratio_findings, "Expected a ratio-collapse finding"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("waiting", "reported"), [(0, False), (11, True)])
+    async def test_stale_scan_ratio_collapse_needs_waiting_facts(self, waiting, reported):
+        """A longer age limit retires almost nothing for a while: no fault while no eligible fact waits."""
+        now = datetime.now(UTC)
+        runs = [_run(now, i, items_examined=100, items_changed=0) for i in range(5)]
+        runs += [_run(now, 5 + i, items_examined=100, items_changed=50) for i in range(20)]
+        check = ProcessFaultCheck(
+            MagicMock(), _mock_settings(fault_detector_zero_change_threshold=6), "test-agent"
+        )
+
+        async def _get(process_name, limit=20):
+            return runs[:limit] if process_name == "sleep/stale_scan" else []
+
+        async def _count(*a, **kw):
+            return waiting
+
+        recorder = MagicMock(get_recent_runs=_get, get_recent_ratio_runs=_get)
+        with patch("nous.heartbeat.fault_detector.ProcessRecorder", return_value=recorder):
+            with patch.object(check, "_count_stale_eligible", _count):
+                result = await check.run()
+        assert any("ratio" in f.summary for f in result.findings) is reported
 
     @pytest.mark.asyncio
     async def test_no_finding_with_insufficient_baseline_runs(self):

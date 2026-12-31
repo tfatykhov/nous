@@ -1863,7 +1863,7 @@ class SleepHandler:
         produced 0 deactivations across 14 consecutive prod cycles.
 
         New filter targets the actual stale-fact failure mode: a fact
-        that has aged past ``stale_scan_age_days`` (default 60) AND
+        that has aged past ``stale_scan_age_days`` (default 180) AND
         has either NEVER been recalled or wasn't recalled within the
         same age window. The OR on the recall side is load-bearing:
         a ``recall_count == 0`` only filter would permanently exempt

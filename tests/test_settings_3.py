@@ -28,6 +28,7 @@ RESTART_3 = frozenset(
 KEYS_3 = RESTART_3 | frozenset(
     {
         "sleep_check_interval",
+        "stale_scan_age_days",
         "dead_edge_pruning_enabled",
         "dead_edge_pruning_max_per_cycle",
         "graph_prune_keep_history_enabled",
@@ -109,7 +110,6 @@ UPKEEP_GROUPS = ("Sleep cycle", "Linking memories", "Learning from experience")
 # Server settings only; the reason of each is in the registry's comment above the card.
 DEFERRED = (
     "stale_scan_excluded_categories",
-    "stale_scan_age_days",
     "intention_calibration_enabled",
     "consolidation_audit_enabled",
     "consolidation_audit_retention_days",
@@ -127,6 +127,7 @@ DEFERRED = (
 PARENTS = {  # every row of the card, as the readers were checked
     "sleep_timeout": (),
     "sleep_check_interval": (),
+    "stale_scan_age_days": (),
     "dead_edge_pruning_enabled": (),
     "dead_edge_pruning_max_per_cycle": ("dead_edge_pruning_enabled",),
     "graph_prune_keep_history_enabled": ("dead_edge_pruning_enabled",),
@@ -212,6 +213,7 @@ PARENTS = {  # every row of the card, as the readers were checked
 BOUNDS = {  # every row of the card with a range
     "sleep_timeout": (900, 604800),
     "sleep_check_interval": (5, 3600),
+    "stale_scan_age_days": (30, 3650),
     "dead_edge_pruning_max_per_cycle": (1, 100000),
     "sleep_reflection_hours": (1, 720),
     "sleep_reflection_summary_chars": (50, 5000),
@@ -298,7 +300,7 @@ def _funcs(found, key: str) -> set[tuple[str, str]]:
 
 def test_the_card_holds_this_batchs_keys_in_its_three_groups_and_six_wait_for_a_restart():
     # mutant: a key left out, put in another card, or marked to apply at once although its reader copies it at start
-    assert len(KEYS_3) == 82 and len(RESTART_3) == 6
+    assert len(KEYS_3) == 83 and len(RESTART_3) == 6
     for key in KEYS_3:
         row = by(key)
         assert row is not None, key
