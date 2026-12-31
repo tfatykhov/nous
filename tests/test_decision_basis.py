@@ -205,3 +205,29 @@ async def test_retirement_prune_and_read(db, session, settings):
         await session.flush()
         assert bool((await brain.get(d.id, session=session)).basis_changes) == (outcome in (None, "partial", "success"))
     await brain.close()
+
+
+@pytest.mark.postgres_only
+async def test_a_learned_replacement_counts_and_shows_the_newest_fact(db, session, settings):
+    brain = Brain(database=db, settings=settings)
+    first, second, third = facts = [Fact(agent_id=brain.agent_id, content=s) for s in ["Pool", "No pool", "New pool"]]
+    session.add_all(facts)
+    await session.flush()
+    choice = RecordInput(**CHOICE)
+    choice._basis_ids = [first.id]
+    d = await brain.record(choice, session=session)
+
+    async def shown():
+        await session.flush()
+        return [(c.old_fact, c.new_fact) for c in (await brain.get(d.id, session=session)).basis_changes]
+
+    assert await shown() == []
+    first.superseded_by = second.id
+    mark_fact_inactive(first, "superseded")
+    assert await shown() == [("Pool", "No pool")]
+    second.superseded_by = third.id
+    mark_fact_inactive(second, "superseded")
+    assert await shown() == [("Pool", "New pool")]
+    mark_fact_inactive(third, "user")
+    assert await shown() == [("Pool", None)]
+    await brain.close()

@@ -108,16 +108,27 @@ async def changes_for(session: AsyncSession, agent: str, ids: list[UUID]) -> dic
     if not ids:
         return {}
     rows = await session.execute(
+        # 'superseded': a newer fact took its place. 'user': the owner edited or removed it. A replacement can be
+        # replaced again, so follow the chain to its end and never show an outdated fact as the new one.
         text(f"""
-        SELECT e.target_id, f.content, replacement.content
-        FROM brain.graph_edges e
-        JOIN brain.decisions d ON d.id = e.target_id AND d.agent_id = e.agent_id
-        JOIN heart.facts f ON f.id = e.source_id AND f.agent_id = e.agent_id
-        LEFT JOIN heart.facts replacement ON replacement.id = f.superseded_by AND replacement.agent_id = e.agent_id
-        WHERE e.agent_id = :agent AND e.target_id = ANY(CAST(:ids AS uuid[])) AND {BASIS_EDGE}
-          AND d.superseded_by IS NULL AND COALESCE(d.outcome, 'pending') IN ('pending', 'success', 'partial')
-          AND f.active IS FALSE AND f.deactivation_reason = 'user'
-        ORDER BY e.target_id, e.source_id
+        WITH RECURSIVE chain AS (
+            SELECT e.target_id, e.source_id, f.content AS old, CAST(NULL AS text) AS new, f.superseded_by AS next,
+                   0 AS step
+            FROM brain.graph_edges e
+            JOIN brain.decisions d ON d.id = e.target_id AND d.agent_id = e.agent_id
+            JOIN heart.facts f ON f.id = e.source_id AND f.agent_id = e.agent_id
+            WHERE e.agent_id = :agent AND e.target_id = ANY(CAST(:ids AS uuid[])) AND {BASIS_EDGE}
+              AND d.superseded_by IS NULL AND COALESCE(d.outcome, 'pending') IN ('pending', 'success', 'partial')
+              AND f.active IS FALSE AND f.deactivation_reason IN ('user', 'superseded')
+            UNION ALL
+            SELECT c.target_id, c.source_id, c.old,
+                   CASE WHEN r.deactivation_reason = 'user' AND r.superseded_by IS NULL THEN NULL ELSE r.content END,
+                   r.superseded_by, c.step + 1
+            FROM chain c JOIN heart.facts r ON r.id = c.next AND r.agent_id = :agent
+            WHERE c.step < 20
+        )
+        SELECT DISTINCT ON (target_id, source_id) target_id, old, new
+        FROM chain ORDER BY target_id, source_id, step DESC
     """),
         {"agent": agent, "ids": ids},
     )
