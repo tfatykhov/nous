@@ -51,6 +51,7 @@ from nous.api.tool_classes import (
 from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner, mail_refusal
 from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
+from nous.brain.decision_basis import ShownFact, basis_warning, match_basis
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.brain.schemas import GRADED_OUTCOMES, NON_PREDICTION_OUTCOMES, ReasonInput, RecordInput
 from nous.brain.vector_slot import slot as vector_slot
@@ -851,6 +852,11 @@ class ToolDispatcher:
             # rather than letting the handler surface a pydantic ValidationError
             # (or worse, coercing silently -- the model never learns it emitted
             # the wrong shape and repeats it next turn).
+            if name == "record_decision" and "based_on" in args:
+                # Invalid optional evidence must never prevent recording the choice.
+                quotes = args["based_on"]
+                clean = [q for q in quotes if isinstance(q, str)] if isinstance(quotes, list) else []
+                args = {**args, "based_on": clean}
             type_errors = _schema_type_errors(args, schema)
             if type_errors:
                 logger.warning("Tool arg type mismatch for %s: %s", name, "; ".join(type_errors))
@@ -1042,6 +1048,8 @@ class ToolDispatcher:
                 # F069: inject session_id so the tool can resolve the
                 # active episode when the caller omits episode_id.
                 args = {**args, "_session_id": session_id}
+            if name == "record_decision" and "based_on" in args:
+                args["_shown_facts"] = ctx.turn_model.shown_facts
             if name == "record_decision" and ctx.turn_model.name:
                 args["_turn_model"] = ctx.turn_model.name
             if session_id is not None and name == "record_decision":
@@ -1642,7 +1650,7 @@ def _format_pipeline_text(
     def _graph_line(i: int, n: Any, tag: str = "") -> str:
         return (
             f"{i}. {tag}[via {n.edge_relation}] {n.description}{_similar_tag(n)} "
-            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)}){n.metadata.get('basis_warning', '')}"
         )
 
     def _graph_decisions_section() -> None:
@@ -1700,13 +1708,13 @@ def _format_pipeline_text(
         return (
             f"{i}. {tag}{outcome_str}{dec.description}{_similar_tag(dec)} | {category} | {stakes} | "
             f"confidence: {confidence:.2f}{pattern_str} "
-            f"(id: {dec.id}{score_str})"
+            f"(id: {dec.id}{score_str}){dec.metadata.get('basis_warning', '')}"
         )
 
     def _brain_graph_line(j: int, n: Any, tag: str = "") -> str:
         return (
             f"{j}. {tag}[via graph: {n.edge_relation}] {n.description}{_similar_tag(n)} "
-            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)}){n.metadata.get('basis_warning', '')}"
         )
 
     def _brain_decisions_section() -> None:
@@ -2128,6 +2136,8 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
         pattern: str | None = None,
         tags: list[str] | None = None,
         reasons: list[dict[str, str]] | None = None,
+        based_on: list[str] | None = None,
+        _shown_facts: list[ShownFact] | None = None,
         _turn_model: str | None = None,
         _session_id: str | None = None,
         _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
@@ -2191,8 +2201,10 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                 model=_turn_model,
             )
 
-            # Record to Brain
+            if based_on and _shown_facts:
+                input_data._basis_ids = match_basis(based_on, _shown_facts)
             result = await brain.record(input_data)
+            linked = f"\nFacts linked: {result._basis_count}" if based_on is not None else ""
 
             return {
                 "content": [
@@ -2203,7 +2215,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                             f"ID: {result.id}\n"
                             f"Quality score: {result.quality_score:.2f}\n"
                             f"Category: {result.category}\n"
-                            f"Stakes: {result.stakes}"
+                            f"Stakes: {result.stakes}{linked}"
                             f"{markup_note(*removed)}"
                         ),
                     }
@@ -2594,6 +2606,10 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
             # against each other (Stage 4's graph rows now skip both), so
             # `_emitted` may hold a duplicate pair.
             _emitted_keys = set(_emitted)
+            if outcome := _outcome_var.get():
+                outcome.facts = [
+                    (str(r.id), r.description) for r in results if r.type == "fact" and (r.id, r.type) in _emitted_keys
+                ]
             # The parent-episode section (:1540-1550) renders UNCONDITIONALLY
             # and is marked rendered above, but its ids are not collected —
             # they arrive via `parent_episodes`, not `results`. An episode
@@ -3288,6 +3304,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                 return {"content": [{"type": "text", "text": "No matching decisions."}]}
             lines = [
                 f"- {d.id} [{d.outcome}] ({d.category}/{d.stakes}, conf={d.confidence:.2f}) {d.description[:120]}"
+                f"{basis_warning(d)}"
                 for d in decisions
             ]
             header = f"{len(decisions)} of {total} matching decisions:"
@@ -3324,6 +3341,12 @@ _RECORD_DECISION_SCHEMA: dict[str, Any] = {
     ),
     "properties": {
         "description": {"type": "string", "description": "What was decided"},
+        "based_on": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 5,
+            "description": "Short exact quotes from facts used this turn.",
+        },
         "confidence": {
             "type": "number",
             "description": "0.0-1.0: how likely the choice turns out right",
@@ -5811,6 +5834,11 @@ def create_programmatic_tools(
             if _tr is not None:
                 _tr.undeliver_all(RETURNED_TO_SCRIPT, "run_python")
             _commit(_tr)
+
+            if outcome := _outcome_var.get():
+                if outcome.facts is None:
+                    outcome.facts = []
+                outcome.facts.extend((str(r.id), r.description) for r in results[: len(out)] if r.type == "fact")
 
             # F055: advance activation for later turns. Without this a scripted
             # recall reads residual state but never contributes to it, so the

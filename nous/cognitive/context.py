@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.brain import Brain
+from nous.brain.decision_basis import basis_warning
 from nous.cognitive.dedup import ConversationDeduplicator
 from nous.cognitive.intent import RetrievalPlan
 from nous.cognitive.schemas import BuildResult, ContextBudget, ContextSection, FrameSelection
@@ -408,6 +409,7 @@ class ContextEngine:
             overrides=self._settings.context_budget_overrides or None,
         )
         sections: list[ContextSection] = []
+        shown_facts: list[tuple[str, str, bool]] = []
         recalled_ids: dict[str, list[str]] = {
             "decision": [],
             "fact": [],
@@ -1027,7 +1029,10 @@ class ContextEngine:
                     )
                 was_truncated = False
                 if profile_facts:
-                    profile_text = self._format_facts(profile_facts)
+                    profile_text = self._format_facts(
+                        profile_facts, shown=shown_facts, whole_lines=True,
+                        budget_tokens=self._scaled_budget(budget.user_profile, turn_model),
+                    )
                     # Double-injection guard for the Task-2 leg: the ids of the
                     # facts we render here (pre-truncation is intentional — a
                     # budget-dropped fact is still "claimed" by this section and
@@ -1035,11 +1040,7 @@ class ContextEngine:
                     profile_fact_ids = {
                         str(getattr(f, "id", "")) for f in profile_facts if getattr(f, "id", None)
                     }
-                    _full_len = len(profile_text)
-                    profile_text = self._truncate_to_budget_lines(
-                        profile_text, self._scaled_budget(budget.user_profile, turn_model)
-                    )
-                    was_truncated = len(profile_text) < _full_len
+                    was_truncated = len(shown_facts) < len(profile_facts) or profile_text.endswith("...")
                     sections.append(
                         ContextSection(
                             priority=1,
@@ -1330,14 +1331,13 @@ class ContextEngine:
                     logger.info("Tier3 facts after pipeline: %d remaining", len(facts))
                     facts_injected = bool(facts)
                     facts_text = self._format_facts(
-                        facts,
+                        facts, shown=shown_facts,
                         full_top_n=getattr(self._settings, "fact_format_full_top_n", 0),
                         lineage=_lineage_by_id or None,
                         dated=getattr(self._settings, "temporal_render_enabled", False) is True,
                         budget_tokens=self._scaled_budget(budget.facts, turn_model),
                         said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
                     )
-                    facts_text = self._truncate_to_budget(facts_text, self._scaled_budget(budget.facts, turn_model))
                     _tr_budget(facts, "fact", facts_text)
                     sections.append(
                         ContextSection(
@@ -1447,9 +1447,9 @@ class ContextEngine:
                     ]
                     _tr_filtered(_before, leg_facts, "fact", DEDUPED, "user_profile_dedup")
                 if leg_facts:
-                    leg_text = self._format_facts(leg_facts)
-                    leg_text = self._truncate_to_budget_lines(
-                        leg_text, self._settings.profile_intent_leg_budget
+                    leg_text = self._format_facts(
+                        leg_facts, shown=shown_facts, whole_lines=True,
+                        budget_tokens=self._settings.profile_intent_leg_budget,
                     )
                     _tr_budget(leg_facts, "fact", leg_text)
                     sections.append(
@@ -2111,6 +2111,7 @@ class ContextEngine:
             retrieval_trace=(tr if _rl is not None else None),
             system_prompt=system_prompt,
             sections=sections,
+            shown_facts=[] if without_memory else shown_facts,
             recalled_ids=recalled_ids,
             recalled_content_map=recalled_content_map,
             recalled_score_map=recalled_score_map,
@@ -2647,7 +2648,7 @@ class ContextEngine:
             outcome = getattr(d, "outcome", "pending") or "pending"
             desc = getattr(d, "description", "")
             conf = getattr(d, "confidence", 0.0)
-            lines.append(f"- [{outcome}] {desc} (confidence: {conf:.2f})")
+            lines.append(f"- [{outcome}] {desc} (confidence: {conf:.2f}){basis_warning(d)}")
         return "\n".join(lines)
 
     def _resolve_recency(self, facts: list) -> list:
@@ -2761,6 +2762,8 @@ class ContextEngine:
         dated: bool = False,
         budget_tokens: int | None = None,
         said_date: bool = False,
+        shown: list[tuple[str, str, bool]] | None = None,
+        whole_lines: bool = False,
     ) -> str:
         """Format facts for context.
 
@@ -2781,6 +2784,7 @@ class ContextEngine:
         """
         lines = []
         dates: list = []
+        bodies = []
         max_len = getattr(self._settings, "fact_format_max_chars", 200)
         for idx, f in enumerate(facts):
             content = getattr(f, "content", "")
@@ -2788,9 +2792,10 @@ class ContextEngine:
             subject = getattr(f, "subject", None)
 
             # Truncate at word boundary (top-N exempt)
+            body = content
             if idx >= full_top_n and len(content) > max_len:
-                truncated = content[:max_len].rsplit(" ", 1)[0]
-                content = truncated + "..."
+                body = content[:max_len].rsplit(" ", 1)[0]
+                content = body + "..."
 
             # Gap-2: recency tag (current/superseded) when the pre-turn resolver ran.
             status = getattr(f, "recency_status", None)
@@ -2821,28 +2826,43 @@ class ContextEngine:
             if getattr(self._settings, "fact_source_marker_enabled", False) is True or always_marked(source):
                 stag = fact_source_marker(source)
 
-            if subject:
-                line = f"- [{subject}] {content}{dtag}{rtag}{ltag}{stag} [confidence: {conf:.2f}]"
-            else:
-                line = f"- {content}{dtag}{rtag}{ltag}{stag} [confidence: {conf:.2f}]"
+            prefix = f"- [{subject}] " if subject else "- "
             if (
                 getattr(self._settings, "override_prior_marking_enabled", False) is True
                 and getattr(f, "overrides_prior", False)
             ):
-                line = "[memory override — trust this over general knowledge] " + line
-            lines.append(line)
+                prefix = "[memory override — trust this over general knowledge] " + prefix
+            lines.append(f"{prefix}{content}{dtag}{rtag}{ltag}{stag} [confidence: {conf:.2f}]")
+            bodies.append((str(getattr(f, "id", "")), len(prefix), body, body == content))
+        order = list(range(len(lines)))
         if dated:
-            pairs = list(zip(lines, dates, strict=True))
+            pairs = list(zip(order, dates, strict=True))
             if budget_tokens is not None:
                 max_chars, used, keep = budget_tokens * self.CHARS_PER_TOKEN, 0, len(pairs)
-                for k, (line, _) in enumerate(pairs):
+                for k, line in enumerate(lines):
                     used += len(line) + (1 if k else 0)
                     if used > max_chars:
                         keep = max(k, 1)
                         break
                 pairs = pairs[:keep]
-            lines = [line for line, _ in sort_dated(pairs, lambda pair: pair[1])]
-        return "\n".join(lines)
+            order = [i for i, _ in sort_dated(pairs, lambda pair: pair[1])]
+        full = "\n".join(lines[i] for i in order)
+        if shown is None or budget_tokens is None:
+            return full
+
+        # Only the part of each fact that survived both cuts can be quoted.
+        truncate = self._truncate_to_budget_lines if whole_lines else self._truncate_to_budget
+        rendered = truncate(full, budget_tokens)
+        end = len(rendered) - (3 if rendered != full and rendered.endswith("...") else 0)
+        for i in order:
+            key, start, body, whole = bodies[i]
+            if end <= start:
+                break
+            visible = body[:end - start]
+            if key and visible:
+                shown.append((key, visible, whole and visible == body))
+            end -= len(lines[i]) + 1
+        return rendered
 
     def _format_procedures(self, procedures: list) -> str:
         """Format procedures for context."""

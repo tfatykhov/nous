@@ -30,7 +30,9 @@ const DECISIONS = {
     outcome: 'success', pattern: 'tokens first', tags: [], created_at: T }],
   total: 1, limit: 20, offset: 0,
 };
-const DECISION = { ...DECISIONS.decisions[0], context: 'the context', reasons: [{ type: 'analysis', text: 'it is simpler' }] };
+const DECISION = { ...DECISIONS.decisions[0],
+  basis_changes: [{ old_fact: 'Old rule', new_fact: 'New rule' }, { old_fact: 'Old claim', new_fact: null }],
+  context: 'the context', reasons: [{ type: 'analysis', text: 'it is simpler' }] };
 const PROCEDURES = {
   procedures: [{ id: 'p-1', name: 'Deploy', domain: 'ops', description: 'how to deploy', core_patterns: ['build', 'ship'],
     implementation_notes: ['note'], activation_count: 3, effectiveness: 0.75, score: null }],
@@ -110,13 +112,22 @@ describe('Browse', () => {
     }
   });
 
+  it('shows replacements and removals on the affected decision', async () => {
+    install();
+    render(Browser);
+    const table = await openTab('Decisions');
+    await fireEvent.click(within(table).getAllByRole('button', { name: /^Show details for / })[0]);
+    expect(await screen.findByText('“Old rule” was replaced by “New rule”')).toBeTruthy();
+    expect(screen.getByText('“Old claim” was removed')).toBeTruthy();
+  });
+
   it('an expanded row shows every field of its detail', async () => {
     install();
     render(Browser);
     const cases: [string, string[]][] = [
       ['Facts', ['Content', 'Category', 'Subject', 'Confidence', 'ID', 'Tags', 'Event date']],
       ['Episodes', ['Title', 'Summary', 'Outcome', 'Started', 'Key points', 'Rationale', 'Lessons', 'Tags']],
-      ['Decisions', ['Description', 'Category', 'Stakes', 'Confidence', 'Outcome', 'Pattern', 'Context', 'Reasons', 'ID']],
+      ['Decisions', ['Description', 'Category', 'Stakes', 'Confidence', 'Outcome', 'Pattern', 'Basis changed', 'Basis changed', 'Context', 'Reasons', 'ID']],
       ['Procedures', ['Name', 'Domain', 'Description', 'Patterns', 'Notes', 'Activations']],
       ['Censors', ['Trigger', 'Action', 'Provenance', 'Reason', 'Domain', 'Activations', 'ID']],
       ['Chunks', ['Content', 'Chunk index', 'Episode', 'Created', 'ID']],

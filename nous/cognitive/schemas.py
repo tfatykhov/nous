@@ -203,6 +203,7 @@ class BuildResult(BaseModel):
 
     system_prompt: str
     sections: list[ContextSection] = Field(default_factory=list)
+    shown_facts: list[tuple[str, str, bool]] = Field(default_factory=list, exclude=True, repr=False)
     recalled_ids: dict[str, list[str]] = Field(default_factory=dict)
     recalled_content_map: dict[str, str] = Field(default_factory=dict)
     recalled_score_map: dict[str, float] = Field(default_factory=dict)
@@ -248,6 +249,7 @@ class TurnContext(BaseModel):
     refuse_active: bool = False
     context_token_estimate: int = 0
     recalled_decision_ids: list[str] = Field(default_factory=list)
+    shown_facts: list[tuple[str, str, bool]] = Field(default_factory=list, exclude=True, repr=False)
     recalled_fact_ids: list[str] = Field(default_factory=list)
     recalled_procedure_ids: list[str] = Field(default_factory=list)
     recalled_episode_ids: list[str] = Field(default_factory=list)

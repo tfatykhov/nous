@@ -27,6 +27,7 @@ from mcp.types import TextContent, Tool
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import AgentRunner
 from nous.brain import Brain
+from nous.brain.decision_basis import basis_warning
 from nous.config import Settings
 from nous.heart import Heart
 from nous.heart.schemas import FactInput, FactRejected, ProcedureInput
@@ -271,7 +272,7 @@ def create_mcp_server(
                         "source": "brain",
                         "type": "decision",
                         "id": str(d.id),
-                        "summary": d.description,
+                        "summary": d.description + basis_warning(d),
                         "score": d.score,
                         "metadata": {
                             "category": d.category,

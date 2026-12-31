@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.brain import Brain
+from nous.brain.decision_basis import BASIS_EDGE, move_basis
 from nous.brain.vector_slot import current
 from nous.cognitive.context import TIER1_FACT_CATEGORIES
 from nous.config import Settings
@@ -1692,6 +1693,7 @@ class SleepHandler:
                                                 continue
                                             orm_fact.superseded_by = merged_detail.id
                                             mark_fact_inactive(orm_fact, "merged")
+                                            await move_basis(session, orm_fact.agent_id, orig_id, merged_detail.id)
                                             # A: persist the supersedes graph
                                             # edge alongside the column so the
                                             # MERGE reaches the graph layer
@@ -2317,6 +2319,7 @@ class SleepHandler:
                             continue
                         orm_fact.superseded_by = merged_detail.id
                         mark_fact_inactive(orm_fact, "merged")
+                        await move_basis(session, orm_fact.agent_id, fact.id, merged_detail.id)
                         # Mirror the supersedes edge (same fix as the F031
                         # MERGE path) so cluster merges don't recreate the
                         # column/graph mismatch the backfill repairs.
@@ -2620,6 +2623,7 @@ class SleepHandler:
                           -- written). recall stays safe because brain._neighbors
                           -- filters inactive facts out of expansion.
                           AND e.relation <> 'supersedes'{history_clause}
+                          AND NOT ({BASIS_EDGE})
                           AND (
                             (e.source_type, e.source_id) IN (
                               SELECT node_type, id FROM inactive_nodes

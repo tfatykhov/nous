@@ -835,6 +835,7 @@ export interface EpisodesResponse {
 }
 
 export interface BrowserDecision {
+  basis_changes?: { old_fact: string; new_fact: string | null }[];
   id: string;
   description: string;
   category: string;
