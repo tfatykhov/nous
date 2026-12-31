@@ -241,11 +241,11 @@ class TestExemplarIngest:
         assert [r.source_ordinal for r in rows] == [0, 1, 2]
         assert all(r.embedding is not None for r in rows)
 
-    async def test_min_chars_floor_source_aware(self, heart, settings):
+    async def test_min_chars_floor_source_aware(self, heart, settings, monkeypatch):
         episode_id = await _insert_episode(heart)
         tag = str(episode_id)
-        # "yes <tag>\nlabel: 1" is well below the global 30-char floor but
-        # above the exemplar-specific floor (default 5). Must be STORED.
+        # Even with the UUID, each example falls below this ordinary minimum.
+        monkeypatch.setattr(heart.facts._settings, "fact_min_content_chars", 100)
         stream = f"yes {tag}\nlabel: 1\nno {tag}\nlabel: 0\nmaybe so {tag}\nlabel: 1\n"
         n = await ingest_exemplars(heart, settings, stream, episode_id, heart.agent_id, logger)
         assert n == 3

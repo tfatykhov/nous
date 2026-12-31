@@ -934,8 +934,7 @@ class Settings(BaseSettings):
         ge=1,
         description="The most examples stored from one conversation; the rest are skipped and a warning is logged.",
     )
-    # F086 source-aware min-content floor for exemplar facts (labels/utterances are short; global 30-char floor would
-    # reject them).
+    # F086: exemplar labels and utterances can be shorter than ordinary facts.
     exemplar_min_content_chars: int = Field(
         default=5,
         ge=0,
@@ -1315,7 +1314,7 @@ class Settings(BaseSettings):
     )
     # F038-1.2 hard floor: facts shorter than this are rejected before dedup/admission on every write path.
     fact_min_content_chars: int = Field(
-        default=30,
+        default=15,
         ge=0,
         description="Facts shorter than this many characters are not kept. 0 keeps every fact.",
     )

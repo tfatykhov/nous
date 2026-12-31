@@ -421,9 +421,24 @@ class TestFactMinContentCharsConfigurable:
             ),
         )
 
+    def test_without_settings_uses_the_default_minimum(self):
+        from nous.heart.facts import FactManager
+
+        manager = FactManager(db=MagicMock(), embeddings=None, agent_id="test", settings=None)
+        assert manager._min_content_chars("fact_extractor") == 15
+
     @pytest.mark.asyncio
-    async def test_default_30_rejects_short_fact(self):
-        """Default floor=30 rejects a 15-char fact with 'too short' explanation."""
+    async def test_learn_and_find_short_fact(self, heart, session):
+        content = "Nico needs a cane"
+        assert len(content) == 17
+        fact = await heart.learn(FactInput(content=content, source="fact_extractor"), session=session)
+        assert isinstance(fact, FactDetail)
+        found = await heart.search_facts("cane", session=session)
+        assert any(row.id == fact.id and row.content == content for row in found)
+
+    @pytest.mark.asyncio
+    async def test_explicit_30_rejects_short_fact(self):
+        """A configured minimum still overrides the default."""
         from nous.heart.schemas import FactRejected
         fm = self._fm(30)
         result = await fm._learn(
@@ -501,7 +516,7 @@ class TestFactSupersessionThresholdConfigurable:
         return FactManager(
             db=MagicMock(), embeddings=None, agent_id="test",
             settings=SimpleNamespace(
-                fact_min_content_chars=30,
+                fact_min_content_chars=15,
                 fact_native_cosine_threshold=0.95,
                 fact_supersession_threshold=threshold,
                 fact_band_classification_max_per_hour=1000,
@@ -570,7 +585,7 @@ async def test_get_superseded_contents_maps_and_caps(heart, session):
     Empty input must short-circuit without issuing SQL.
     """
     # Arrange: create the superseder fact (NEW).
-    # Contents must exceed the fact_min_content_chars floor (default 30).
+    # Contents must meet the minimum length.
     new_fact = await heart.learn(
         _fact_input(content="new content superseder: earth is definitely round"),
         session=session,

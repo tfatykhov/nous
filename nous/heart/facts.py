@@ -1882,7 +1882,7 @@ class FactManager:
         if source in ("inline_correction", "correction_extraction"):
             return settings.correction_min_principle_chars if settings else 20
         if settings is None:
-            return 30
+            return 15
         if source == "enumerative_extractor":
             return settings.enumerative_min_content_chars
         if source == "exemplar_extractor":

@@ -361,6 +361,8 @@ Calibration examples:
 - "The meeting went well" -> 0.2 (subjective, no actionable content)
 - "Tim prefers Celsius for temperatures" -> 0.95 (preference, used every time)
 - "It was raining during our conversation" -> 0.1 (irrelevant ephemeral context)
+- "Tim has had a sore back since Monday" -> 0.8 (health: changes good advice for weeks)
+- "Tim has a medical test next Tuesday" -> 0.8 (upcoming: changes good advice until then)
 
 Fact: {fact_input.content}
 Category: {fact_input.category or 'unknown'}
@@ -443,7 +445,7 @@ Respond with ONLY a number between 0.0 and 1.0."""
         source = fact_input.source
         threshold = self.config.threshold if threshold is None else threshold
         if source in self.config.bypass_sources:
-            # W-7: bypass behavior is unchanged (the <30-char content floor
+            # W-7: bypass behavior is unchanged (the minimum length check
             # already runs upstream in Heart._learn, and a deliberate fix
             # added consolidation bypass after admission wrongly rejected
             # valid merges — see bypass_sources note). The only change is an
