@@ -526,7 +526,7 @@ class TestContradictionResolution:
         orm_facts = {fact1_id: orm1, fact2_id: orm2}
         # The merge re-reads the merged fact before touching the sources.
         merged_row = MagicMock(active=True, superseded_by=None)
-        mock_session = MagicMock()
+        mock_session = MagicMock(flush=AsyncMock(), execute=AsyncMock())
         mock_session.get = AsyncMock(side_effect=lambda _model, fid: {**orm_facts, merged_id: merged_row}.get(fid))
         mock_session.commit = AsyncMock()
         cm = MagicMock()
@@ -553,6 +553,8 @@ class TestContradictionResolution:
         # Session entered exactly once and committed.
         heart.db.session.assert_called_once()
         mock_session.commit.assert_awaited_once()
+        assert {call.args[1]["old"] for call in mock_session.execute.await_args_list} == set(orm_facts)
+        assert all(call.args[1]["survivor"] == merged_id for call in mock_session.execute.await_args_list)
         # Both originals fetched and linked to merged fact.
         assert mock_session.get.await_count == 3  # the merged fact + both originals
         for orig_id, orm in orm_facts.items():
@@ -604,7 +606,7 @@ class TestContradictionResolution:
         orm_facts = {fact1_id: orm1, fact2_id: orm2}
         # The merge re-reads the merged fact before touching the sources.
         merged_row = MagicMock(active=True, superseded_by=None)
-        mock_session = MagicMock()
+        mock_session = MagicMock(flush=AsyncMock(), execute=AsyncMock())
         mock_session.get = AsyncMock(side_effect=lambda _model, fid: {**orm_facts, merged_id: merged_row}.get(fid))
         mock_session.commit = AsyncMock()
         cm = MagicMock()
@@ -635,6 +637,7 @@ class TestContradictionResolution:
         assert orm2.superseded_by == merged_id
         assert orm2.active is False
 
+        assert mock_session.execute.await_args.args[1]["old"] == fact2_id
         # commit still happens once (only fact2 was modified)
         mock_session.commit.assert_awaited_once()
 

@@ -286,6 +286,20 @@ def _utf8_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str).encode())
 
 
+def _show_tool_facts(
+    model: TurnModel, results: list[dict], candidates: dict[int, list[tuple[str, str]]]
+) -> None:
+    """Publish only delivered facts, after the entire batch (including compression)."""
+    for i, rows in candidates.items():
+        result = results[i]
+        if result.get("is_error"):
+            continue
+        content = result["content"]
+        if isinstance(content, list):
+            content = "\n".join(block.get("text", "") for block in content)
+        model.shown_facts.extend((key, body, True) for key, body in rows if body and body in content)
+
+
 def _result_content(text: str, images: list[dict] | None, sent: int) -> tuple[str | list[dict], int]:
     """A tool result's ``content`` and how many images it carries: ``text`` alone (a string, as ever), or the text
     and the images the turn still has room for (``sent`` are already in it), with a line for those left out."""
@@ -359,6 +373,7 @@ class Dispatched(NamedTuple):
     images: list[dict] | None = None  # the image blocks of the call's result (``CallOutcome.images``)
     usage: dict[str, int] | None = None  # a model call the tool made itself (``CallOutcome.usage``)
     watch: Any = None
+    facts: list[tuple[str, str]] | None = None
 
 
 class SingleCall(NamedTuple):
@@ -2892,6 +2907,7 @@ class AgentRunner:
                     corrections=corrections,
                 )
                 turn_model.plan_rules = getattr(turn_context, "fixed_rules", ())
+                turn_model.shown_facts = list(getattr(turn_context, "shown_facts", ()))
                 # F036: Handle system_prompt_prefix for both str and dict paths
                 if system_prompt_prefix:
                     if isinstance(system_prompt, dict):
@@ -4096,6 +4112,7 @@ class AgentRunner:
                 corrections=corrections,
             )
             _ctx.turn_model.plan_rules = getattr(turn_context, "fixed_rules", ())
+            _ctx.turn_model.shown_facts = list(getattr(turn_context, "shown_facts", ()))
             # F036: Handle system_prompt_prefix for both str and dict paths
             if system_prompt_prefix:
                 if isinstance(system_prompt, dict):
@@ -4477,6 +4494,7 @@ class AgentRunner:
 
                     # Execute tools (P1-2: all results in single user message)
                     tool_results_for_message: list[dict[str, Any]] = []
+                    fact_candidates: dict[int, list[tuple[str, str]]] = {}
                     window_notes: list[str] = []  # F120 On: what the step's loads did not load, after its results
                     for tc in tool_calls:
                         _call_images: list[dict] | None = None  # set when this call's dispatch returns
@@ -4870,6 +4888,8 @@ class AgentRunner:
                                             else:
                                                 result_text, is_error, timed_out = item
                                                 _call_images = outcome.images
+                                                if outcome.facts:
+                                                    fact_candidates[len(tool_results_for_message)] = outcome.facts
                                                 if outcome.usage:  # read_file's question: its model call counts
                                                     total_usage["input_tokens"] += billed_input(outcome.usage)
                                                     total_usage["output_tokens"] += outcome.usage.get(
@@ -5027,6 +5047,7 @@ class AgentRunner:
                             failure=failure,
                         )
 
+                    _show_tool_facts(_ctx.turn_model, tool_results_for_message, fact_candidates)
                     # F120 On: the loads' words after the results, in a block of their own
                     messages.append(
                         {"role": "user", "content": tool_results_for_message + tool_loading.note_block(window_notes)}
@@ -5536,7 +5557,7 @@ class AgentRunner:
                 release_write_path_lock_after(_write_lock2, outcome.write_worker)
         return Dispatched(
             result_text, is_error, suppressed, send_key, entry_id, None if is_error else outcome.images, outcome.usage,
-            outcome.watch,
+            outcome.watch, outcome.facts,
         )
 
     async def execute_single_call(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> SingleCall:
@@ -6298,6 +6319,7 @@ class AgentRunner:
 
             # P1-2: Dispatch ALL tool_use blocks, collect results in SINGLE user message
             tool_results_for_message: list[dict[str, Any]] = []
+            fact_candidates: dict[int, list[tuple[str, str]]] = {}
             window_notes: list[str] = []  # F120 On: what the step's loads did not load, after its results
             free_answers = 0  # F120 On: the step's loader and not-loaded answers that are not tool calls
             for block in api_response.content:
@@ -6637,6 +6659,8 @@ class AgentRunner:
                             result_text, is_error = dispatched.text, dispatched.is_error
                             watch = dispatched.watch
                             call_images = dispatched.images
+                            if dispatched.facts:
+                                fact_candidates[len(tool_results_for_message)] = dispatched.facts
                             if dispatched.usage:  # read_file's question: its model call counts toward the run
                                 total_usage["input_tokens"] += billed_input(dispatched.usage)
                                 total_usage["output_tokens"] += dispatched.usage.get("output_tokens", 0)
@@ -6765,6 +6789,7 @@ class AgentRunner:
 
             if ctx.review:
                 tool_results_for_message = review_fit(tool_results_for_message, tools)
+            _show_tool_facts(ctx.turn_model, tool_results_for_message, fact_candidates)
             # Append all tool results as single user message (F120 On: the loads' words after them, in a block of
             # their own: a result that loads a tool holds only its references)
             messages.append(

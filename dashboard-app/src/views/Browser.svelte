@@ -108,6 +108,7 @@
 
   async function loadDecisions() {
     loadingDecisions = true; errorDecisions = null;
+    decisionDetails = {};
     try { dataDecisions = await apiGet<DecisionsResponse>(`/decisions?${buildParams(searchDecisions, offsetDecisions)}`); }
     catch (e) { errorDecisions = e instanceof Error ? e.message : 'Failed to load'; }
     finally { loadingDecisions = false; }
@@ -474,7 +475,7 @@
           ]}
           rows={dataDecisions.decisions.map((dec: BrowserDecision) => ({
             ...dec,
-            desc_short:  trunc(dec.description, 60),
+            desc_short:  (dec.basis_changes?.length ? 'Basis changed · ' : '') + trunc(dec.description, 60),
             conf_fmt:    fmtPct(dec.confidence),
             created_fmt: fmtDate(dec.created_at),
           }))}
@@ -490,6 +491,16 @@
               <span class="dl">Confidence</span><span>{fmtPct(row.confidence)}</span>
               <span class="dl">Outcome</span><span>{row.outcome}</span>
               {#if row.pattern}<span class="dl">Pattern</span><span>{row.pattern}</span>{/if}
+              {#each det?.basis_changes ?? row.basis_changes ?? [] as change}
+                <strong class="dl">Basis changed</strong>
+                <span>
+                  {#if change.new_fact}
+                    “{change.old_fact}” was replaced by “{change.new_fact}”
+                  {:else}
+                    “{change.old_fact}” was removed
+                  {/if}
+                </span>
+              {/each}
               {#if det}
                 {#if det.context}<span class="dl">Context</span><span>{det.context}</span>{/if}
                 {#if det.reasons?.length}

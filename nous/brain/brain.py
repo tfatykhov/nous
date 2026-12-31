@@ -27,6 +27,7 @@ from nous.brain.bridge import BridgeExtractor
 from nous.brain.calibration import CalibrationEngine
 from nous.brain.graph_constants import RETRIEVAL_EXCLUDED_RELATIONS
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
+from nous.brain.decision_basis import link_basis, load_basis_changes
 from nous.brain.guardrails import GuardrailEngine
 from nous.brain.quality import QualityScorer
 from nous.brain.schemas import (
@@ -320,6 +321,7 @@ class Brain:
             )
             for d in decisions
         ]
+        await load_basis_changes(session, _agent_id, summaries)
         return summaries, total
 
     # ------------------------------------------------------------------
@@ -538,6 +540,14 @@ class Brain:
         session.add(decision)
         await session.flush()  # Populate server-generated fields (id, created_at, etc.)
 
+        count = 0
+        if input._basis_ids:
+            try:
+                async with session.begin_nested():
+                    count = await link_basis(session, self.agent_id, decision.id, input._basis_ids)
+            except Exception:
+                logger.warning("Failed to link facts for decision %s", decision.id, exc_info=True)
+
         # 9. Emit event (P2-9: same session as main operation)
         await self._emit_event(
             session,
@@ -564,7 +574,9 @@ class Brain:
 
         # Re-fetch with eager loading to avoid lazy-load issues
         decision = await self._get_decision_orm(decision.id, session)
-        return self._decision_to_detail(decision)
+        detail = self._decision_to_detail(decision)
+        detail._basis_count = count
+        return detail
 
     # ------------------------------------------------------------------
     # update()
@@ -885,7 +897,9 @@ class Brain:
         decision = await self._get_decision_orm(decision_id, session)
         if decision is None:
             return None
-        return self._decision_to_detail(decision)
+        detail = self._decision_to_detail(decision)
+        await load_basis_changes(session, self.agent_id, [detail])
+        return detail
 
     # ------------------------------------------------------------------
     # query() — hybrid search
@@ -1144,6 +1158,7 @@ class Brain:
                 )
             )
 
+        await load_basis_changes(session, self.agent_id, summaries)
         return summaries
 
     # ------------------------------------------------------------------

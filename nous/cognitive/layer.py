@@ -1438,6 +1438,7 @@ class CognitiveLayer:
             refuse_active=refuse_active,
             context_token_estimate=context_token_estimate,
             recalled_decision_ids=recalled_decision_ids,
+            shown_facts=getattr(build_result, "shown_facts", []) if not _is_initiation else [],
             recalled_fact_ids=recalled_fact_ids,
             recalled_procedure_ids=recalled_procedure_ids,
             recalled_episode_ids=recalled_episode_ids,

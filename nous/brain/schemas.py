@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 # Type aliases using Literal for compile-time validation
 CategoryType = Literal["architecture", "process", "tooling", "security", "integration"]
@@ -48,6 +48,8 @@ class ReasonInput(BaseModel):
 
 class RecordInput(BaseModel):
     """Input for brain.record()."""
+
+    _basis_ids: list[UUID] = PrivateAttr(default_factory=list)
 
     description: str
     confidence: float = Field(ge=0.0, le=1.0)
@@ -109,6 +111,11 @@ class ThoughtInfo(BaseModel):
     created_at: datetime
 
 
+class BasisChange(BaseModel):
+    old_fact: str
+    new_fact: str | None
+
+
 class DecisionSummary(BaseModel):
     """Lightweight decision returned from queries."""
 
@@ -124,11 +131,14 @@ class DecisionSummary(BaseModel):
     score: float | None = None  # Relevance score from search
     reviewed_at: datetime | None = None
     superseded_by: UUID | None = None
+    basis_changes: list[BasisChange] = Field(default_factory=list)
     created_at: datetime
 
 
 class DecisionDetail(BaseModel):
     """Full decision with all relations."""
+
+    _basis_count: int = PrivateAttr(default=0)
 
     id: UUID
     agent_id: str
@@ -144,6 +154,7 @@ class DecisionDetail(BaseModel):
     reviewed_at: datetime | None = None
     reviewer: str | None = None
     superseded_by: UUID | None = None
+    basis_changes: list[BasisChange] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     tags: list[str] = []

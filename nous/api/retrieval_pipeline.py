@@ -35,6 +35,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from nous.brain.decision_basis import basis_warning, changes_for, format_changes
 from nous.brain.embeddings import embed_query
 from nous.brain.graph_constants import is_associative
 from nous.brain.vector_slot import slot as vector_slot
@@ -1176,6 +1177,18 @@ async def run_recall_pipeline(
                 tr.drop(r.id, r.type, FILTER_DROPPED, "recall_deep_disabled_legs")
             _prior = len(acc.chunk_dropped) if _leg_name == "chunk" else 0
             tr.leg(_leg_name, attempted=False, n_dropped=_prior + len(_rows))
+
+    # Graph-only hits bypass Brain.query and carry no decision summary.
+    graph_decisions = [r for r in results if r.type == "decision" and r.source != "brain"]
+    if graph_decisions:
+        try:
+            async with brain.db.session() as session:
+                changes = await changes_for(session, brain.agent_id, [r.id for r in graph_decisions])
+            for row in graph_decisions:
+                if row.id in changes:
+                    row.metadata["basis_warning"] = format_changes(changes[row.id])
+        except Exception:
+            logger.warning("Could not check graph decision evidence", exc_info=True)
 
     tr.finalize(results, duration_ms=(time.monotonic() - _t0) * 1000.0)
 
@@ -4112,6 +4125,7 @@ def _decisions_to_pipeline(
                 "stakes": d.stakes,
                 "confidence": d.confidence,
                 "raw_score": d.score,
+                **({"basis_warning": warning} if (warning := basis_warning(d)) else {}),
                 # F079 P1: surface the abstract pattern so recall_deep delivers it
                 # (it's on DecisionSummary but was previously dropped by the formatter).
                 "pattern": d.pattern,

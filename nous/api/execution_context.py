@@ -128,6 +128,7 @@ class TurnModel:
     visible: bool = False
     plan_rules: tuple[str, ...] = field(default=(), repr=False)
     plan: Any = field(default=None, repr=False, compare=False)  # Private transport state for this turn only.
+    shown_facts: list[tuple[str, str, bool]] = field(default_factory=list, repr=False, compare=False)
 
 
 def mail_update(about) -> bool:

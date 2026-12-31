@@ -814,6 +814,9 @@ class TestPhaseClusterConsolidation:
         assert result is True
         assert stats["clusters_merged"] == 1
         heart.learn.assert_called_once()
+        assert {call.args[1]["old"] for call in deactivate_session.execute.await_args_list} == {
+            call.args[1] for call in heart.link_facts.await_args_list
+        }
         # All 3 originals superseded by the merged fact → 3 supersedes edges.
         assert heart.link_facts.await_count == 3
         for call in heart.link_facts.await_args_list:
