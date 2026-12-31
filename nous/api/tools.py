@@ -65,6 +65,7 @@ from nous.heart.schemas import (
     OUTSIDE_CHUNK_PREFIX,
     OUTSIDE_REPORT_SOURCE,
     OUTSIDE_TAG,
+    WEB_RESEARCH_SOURCE,
     CensorInput,
     FactInput,
     FactRejected,
@@ -924,6 +925,8 @@ class ToolDispatcher:
                 # _origin_args sets the same value when the flag is on; this block
                 # must stay because it is the flag-off path.
                 args = {**args, "_decision_id": ctx.decision_id}
+            if ctx.web_reads and name in {"learn_fact", "run_python"}:
+                args["_fact_source"] = OUTSIDE_REPORT_SOURCE if ctx.outside else WEB_RESEARCH_SOURCE
             if name == "run_python" and ctx.mail.opened:
                 # Scripts otherwise have a separate user_direct writer, outside the tool's source checks.
                 args["_allow_writes"] = False
@@ -1146,6 +1149,8 @@ class ToolDispatcher:
                         "Draft saved in Gmail. Nothing was sent. Name the recipients in your reply, "
                         "including any copies. If none are set, say so.\n" + result_text
                     )
+            if not is_error and name in {"web_search", "web_fetch", "browser_task"}:
+                ctx.web_reads.add(name)
             if not is_error and name in {"read_file", "read_email", "read_pdf", "analyze_file"}:
                 ctx.private_reads.add(name)
             if not is_error and name == "recall_deep":
@@ -2204,6 +2209,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
         source_decision_id: str | None = None,
         tags: list[str] | None = None,
         _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
+        _fact_source: str = "user_direct",
     ) -> dict[str, Any]:
         """Store a fact in the Heart.
 
@@ -2250,8 +2256,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                 category=category,
                 subject=subject,
                 confidence=confidence,
-                # F023/F038: user_direct has a +0.15 admission bonus for user tool calls
-                source=OUTSIDE_REPORT_SOURCE if _outside_report else "user_direct",
+                source=OUTSIDE_REPORT_SOURCE if _outside_report else _fact_source,
                 source_episode_id=episode_uuid,
                 source_decision_id=decision_uuid,
                 tags=tags or [],
@@ -5579,6 +5584,7 @@ def create_programmatic_tools(
         _key_values: dict | None = None,
         _structured: bool = False,
         _allow_writes: bool = True,
+        _fact_source: str = "user_direct",
         _timeout_override: float | None = None,
         _max_result_chars: int | None = None,
         _inputs: dict | None = None,
@@ -6006,7 +6012,7 @@ def create_programmatic_tools(
                     category=category,
                     subject=subject,
                     confidence=confidence,
-                    source="user_direct",  # F023/F038: +0.15 admission bonus
+                    source=_fact_source,
                     source_episode_id=ep_uuid,
                     mentioned_at=datetime.now(UTC),
                 )

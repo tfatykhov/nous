@@ -5,8 +5,8 @@ mentioned_at IS NULL are touched, active and inactive alike; a row with a value 
 truthful source stays NULL, and no value is ever later than the row's learned_at (such a row stays NULL under its own
 reason). Each rule stores what the writer of that source stores now (FactInput.mentioned_at):
 
-  a. Writers inside the turn: learned_at, their insert time in that turn. Sources user_direct (the learn_fact tool and
-     run_python's learn_fact), inline_correction, pre_prune_extraction, and the attachment fact (category
+  a. Writers inside the turn: learned_at, their insert time in that turn. Sources user_direct and web_research
+     (both learn_fact writers), inline_correction, pre_prune_extraction, and the attachment fact (category
      'attachment', source '<channel>-attachment').
   b. The fact, episode-summary and enumerative extractors (fact_extractor, episode_summarizer, enumerative_extractor):
      the start of the source episode, joined on id and agent; with no such episode the row stays NULL. The enumerative
@@ -101,9 +101,10 @@ from sqlalchemy import text
 
 from nous.config import Settings
 from nous.heart.facts import latest_statement_time
+from nous.heart.schemas import WEB_RESEARCH_SOURCE
 from nous.storage.database import Database
 
-IN_TURN = frozenset({"user_direct", "inline_correction", "pre_prune_extraction"})
+IN_TURN = frozenset({"user_direct", WEB_RESEARCH_SOURCE, "inline_correction", "pre_prune_extraction"})
 EPISODE_START = frozenset({"fact_extractor", "episode_summarizer", "enumerative_extractor"})
 EPISODE_END = frozenset({"reflection", "correction_extraction"})
 AT_COMPACTION = frozenset({"knowledge_extractor"})

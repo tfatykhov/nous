@@ -219,7 +219,7 @@ def _runner(layer, mode: str) -> tuple[AgentRunner, list[list[str]]]:
     async def web_fetch(url: str = "") -> dict:
         return {"content": [{"type": "text", "text": f"page at {url}"}]}
 
-    async def learn_fact(content: str = "", category: str = "technical") -> dict:
+    async def learn_fact(content: str = "", category: str = "technical", _fact_source: str = "user_direct") -> dict:
         seen_by_learn_fact.append(layer.outside_tools("s1"))
         return {"content": [{"type": "text", "text": "stored"}]}
 

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
-from nous.heart.schemas import FactInput
+from nous.heart.schemas import WEB_RESEARCH_SOURCE, FactInput
 from nous.llm.router import job_model
 from nous.observability.model_calls import CallContext, context_kwargs
 
@@ -89,10 +89,11 @@ SOURCE_PENALTIES: dict[str, float] = {
     # mild-penalty pattern instead so the composite score doesn't tank.
     "correction_extraction": 0.10,
     "inline_correction": 0.10,
-    # learn_fact facts (source user_direct) carry no transcript source_text
+    # Direct and web-sourced learn_fact calls carry no transcript source_text
     # to ground them on, so the 0.3 ungrounded floor applied and could reject
     # a plain fact the user stated. Their declared confidence stands.
     "user_direct": 0.0,
+    WEB_RESEARCH_SOURCE: 0.0,
     # A coordinator's facts of what its members found: as the model's own conclusions (sleep_reflection).
     "outside_report": 0.15,
 }
@@ -481,7 +482,7 @@ Respond with ONLY a number between 0.0 and 1.0."""
         composite = sum(w[k] * scores[k] for k in w)
 
         # F038-2.4: Scoring bonus for agent-initiated facts (replaces bypass)
-        if fact_input.source == "user_direct":
+        if fact_input.source in ("user_direct", WEB_RESEARCH_SOURCE):
             composite = min(1.0, composite + 0.15)
 
         # Shadow mode: always admit, log what would have happened

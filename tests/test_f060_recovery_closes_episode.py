@@ -445,7 +445,8 @@ async def _close_fields(db, episode_id):
         ).one()
 
 
-async def test_close_without_session_ends_at_last_live_activity(db, agent_id):
+@pytest.mark.parametrize("live_source", ["inline_correction", "web_research"])
+async def test_close_without_session_ends_at_last_live_activity(db, agent_id, live_source):
     settings = _settings(agent_id)
     handler = _handler(db, settings, _WritingSummarizer(db))
     t0 = datetime.now(UTC)
@@ -454,8 +455,7 @@ async def test_close_without_session_ends_at_last_live_activity(db, agent_id):
         last_activity = t0 - timedelta(days=29)
         await _insert_fact(db, agent_id, episode_id, "user_direct", t0 - timedelta(days=29, hours=5))
         await _insert_fact(db, agent_id, episode_id, "telegram-attachment", t0 - timedelta(days=29, hours=1))
-        # post_turn's inline correction (F039) is written inside a live turn too.
-        await _insert_fact(db, agent_id, episode_id, "inline_correction", last_activity)
+        await _insert_fact(db, agent_id, episode_id, live_source, last_activity)
         # Written now, after the session died: not activity.
         await _insert_fact(db, agent_id, episode_id, "fact_extractor", t0)
         async with db.session() as s:

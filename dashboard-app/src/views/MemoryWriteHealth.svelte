@@ -53,7 +53,7 @@
   }
 
   const SOURCE_SHORT: Record<string, string> = {
-    enumerative_extractor: 'Enumerative', user_direct: 'User direct', reflection: 'Reflection',
+    enumerative_extractor: 'Enumerative', user_direct: 'User direct', web_research: 'Web research', reflection: 'Reflection',
     sleep_reflection: 'Sleep refl.', contradiction_resolution: 'Contradiction', cluster_consolidation: 'Cluster',
     episode_summarizer: 'Episode sum.', other: 'Other',
   };

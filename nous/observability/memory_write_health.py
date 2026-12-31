@@ -38,6 +38,7 @@ from typing import Any
 from sqlalchemy import text
 
 from nous.heart.facts import _TIER1_CATEGORIES
+from nous.heart.schemas import WEB_RESEARCH_SOURCE
 from nous.owner_actions import clean_actor
 from nous.storage.models import Event
 
@@ -50,11 +51,12 @@ BACKFILL_DAYS = 90  # covers P1's five 14-day windows with room to spare
 NOTE_MAX_CHARS = 500
 ACK_MAX_AGE_DAYS = 90
 
-# heart.facts.source is free text. The seven labels with real volume keep their name; everything else, NULL
+# heart.facts.source is free text. The named sources keep their name; everything else, NULL
 # included, is "other", which F1 watches as a whole.
 SOURCE_LABELS = (
     "enumerative_extractor",
     "user_direct",
+    WEB_RESEARCH_SOURCE,
     "reflection",
     "sleep_reflection",
     "contradiction_resolution",

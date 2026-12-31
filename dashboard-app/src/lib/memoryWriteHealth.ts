@@ -78,7 +78,7 @@ export function fmtValue(id: MwhRuleId, v: number | null): string {
 }
 
 export const SOURCE_COLUMNS = [
-  'enumerative_extractor', 'user_direct', 'reflection', 'sleep_reflection',
+  'enumerative_extractor', 'user_direct', 'web_research', 'reflection', 'sleep_reflection',
   'contradiction_resolution', 'cluster_consolidation', 'episode_summarizer', 'other',
 ] as const;
 

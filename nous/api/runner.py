@@ -5760,8 +5760,8 @@ class AgentRunner:
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
         if extra_tools and self._settings.tool_allowlist:
             extra_tools = self._dispatcher.filter_extras(extra_tools)
-        # A scheduled context may be reused. Each loop owns its model selection.
-        ctx = dataclasses.replace(ctx, turn_model=turn_model or TurnModel())
+        # A scheduled context may be reused. Each loop owns its model selection and web read history.
+        ctx = dataclasses.replace(ctx, turn_model=turn_model or TurnModel(), web_reads=set())
         is_background = ctx.is_background
 
         # F099: one helper builds the offered set for both loops (frame tools, the 012.2

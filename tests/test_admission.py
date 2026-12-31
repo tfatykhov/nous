@@ -741,6 +741,24 @@ class TestShadowMode:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("confidence", [0.1, 0.9])
+async def test_web_research_and_direct_facts_have_identical_admission(confidence):
+    ctrl = _controller(utility_llm_enabled=False, shadow_mode=False)
+    direct, web = [
+        await ctrl.score(
+            fact_input=_fact(confidence=confidence, source=source),
+            embedding=None,
+            max_existing_similarity=0.7,
+            source_text=None,
+            session=None,
+            utility_override=0.3,
+        )
+        for source in ("user_direct", "web_research")
+    ]
+    assert web.composite_score == direct.composite_score
+    assert web.admitted == direct.admitted
+
+
 class TestUserDirectBonus:
     @pytest.mark.asyncio
     async def test_admission_user_direct_bonus(self):
