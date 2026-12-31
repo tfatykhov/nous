@@ -1046,7 +1046,9 @@ class TestProcessFaultCheckAgainstPostgres:
                 await session.commit()
 
             check = ProcessFaultCheck(db=db, settings=_mock_settings(), agent_id=agent_id)
-            result = await check.run()
+            # Facts are waiting, so the collapsed ratio is a fault.
+            with patch.object(check, "_count_stale_eligible", AsyncMock(return_value=11)):
+                result = await check.run()
         finally:
             async with db.session() as session:
                 await session.execute(
