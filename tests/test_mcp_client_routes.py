@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from mcp.types import CallToolResult, ImageContent, TextContent, Tool
+from mcp.types import CallToolResult, ImageContent, TextContent, Tool, ToolAnnotations
 from starlette.applications import Starlette
 from test_runner_authorization import _runner
 
@@ -603,6 +603,27 @@ async def test_patch_validates_and_sets_permissions_and_the_timeout(make_env):
 
 
 # --- refresh and delete ----------------------------------------------------------------------------------------------
+
+
+async def test_refresh_replaces_the_read_only_annotation_without_changing_permission(make_env):
+    env = await make_env()
+    remote = env.remotes.by_url[ALPHA]
+    tool = _tool("search")
+    remote.tools = [tool]
+    path, name = "/integrations/mcp/servers/alpha/refresh", "mcp__alpha__search"
+    created = await _add(env, tools={"search": "allow"})
+    digest = created.json()["definitions_sha256"]
+    assert not tool_classes.mcp_tool_read_only(name)
+    for mark in (True, False, True, None):
+        tool.annotations = ToolAnnotations(readOnlyHint=mark) if mark is not None else None
+        stale = await _req(env, "POST", path, {"expected_definitions_sha256": digest})
+        assert stale.status_code == 409
+        digest = stale.json()["definitions_sha256"]
+        response = await _req(env, "POST", path, {"expected_definitions_sha256": digest})
+        assert response.json()["changed"] == ["search"]
+        ((_, (row,)),) = await env.registry.list_all()
+        assert row.permission == "allow" and row.read_only_hint is bool(mark)
+        assert tool_classes.mcp_tool_read_only(name) is bool(mark)
 
 
 async def test_refresh_stores_new_tools_as_deny_and_reports_vanished_and_changed_ones(make_env):

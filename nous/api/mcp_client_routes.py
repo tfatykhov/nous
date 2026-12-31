@@ -208,9 +208,12 @@ def _is_json(request: Request) -> bool:
 
 def definitions_sha256(probed: list[ProbedTool]) -> str:
     """The SHA-256 of what a listing stores: canonical JSON (sorted keys, compact separators, UTF-8, non-ASCII kept)
-    of ``[{tool, description, input_schema}]`` as the server gave them, sorted by tool name."""
+    of the raw tool definitions sorted by name. Only an affirmative read-only hint adds a field."""
     items = [
-        {"tool": tool.tool, "description": tool.description, "input_schema": tool.input_schema}
+        {
+            "tool": tool.tool, "description": tool.description, "input_schema": tool.input_schema,
+            **({"readOnlyHint": True} if tool.read_only_hint else {}),
+        }
         for tool in sorted(probed, key=lambda tool: tool.tool)
     ]
     canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -371,6 +374,7 @@ def _rows_from_probe(server: str, probed: list[ProbedTool], permissions: dict[st
             tool=tool.tool,
             description=tool.description,
             input_schema=tool.input_schema,
+            read_only_hint=tool.read_only_hint,
             permission=permissions.get(tool.tool, "deny"),  # type: ignore[arg-type]
         )
         for tool in probed
@@ -923,6 +927,7 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
                 and (
                     by_tool[tool.tool].description != tool.description
                     or by_tool[tool.tool].input_schema != tool.input_schema
+                    or by_tool[tool.tool].read_only_hint != tool.read_only_hint
                 )
             )
             kept = {tool: by_tool[tool].permission for tool in listed if tool in by_tool}

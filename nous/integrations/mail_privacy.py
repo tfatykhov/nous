@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from nous.security.secrets import SECRET_PATTERNS
 
@@ -200,3 +201,66 @@ def screened(text: str, *, subject: str = "") -> str:
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[credential hidden]", text)
     return text
+
+
+def lookup_url(value: object) -> str | None:
+    """Compare whole addresses without resolving them. Fetch and display still apply their own checks."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip()
+    if not address.isprintable() or " " in address or "\\" in address:
+        return None
+    try:
+        parts = urlsplit(address)
+        if parts.scheme not in ("https", "http") or not parts.hostname or parts.username is not None:
+            return None
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
+            host += f":{parts.port}"
+        return parts._replace(netloc=host, path=parts.path or "/").geturl()
+    except ValueError:
+        return None
+
+
+_JSON_ESCAPE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+
+def decode_mail_text(text: str) -> str:
+    """Service results may contain JSON inside a plain text wrapper. Decode one layer before screening."""
+    return _JSON_ESCAPE.sub(lambda match: json.loads(f'"{match[0]}"'), text)
+
+
+def _addresses(text: str):
+    """Keep invalid matches too, so checking tool arguments can refuse an incomplete URL."""
+    for match in _LINK.finditer(text):
+        address = match[0].rstrip(".,;:!")
+        if address.endswith(")") and address.count(")") > address.count("("):
+            address = address[:-1]
+        yield lookup_url(address)
+
+
+def lookup_links(text: str) -> set[str]:
+    return {address for address in _addresses(text) if address is not None}
+
+
+def known_service_links(args: dict, known: set[str]) -> bool:
+    """Check nested JSON values. A URL field must contain one complete known address or be empty."""
+    pending = [args]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key.lower().endswith(("url", "uri")):
+                    if item is None or (isinstance(item, str) and not item.strip()):
+                        continue
+                    if lookup_url(item) not in known:
+                        return False
+                else:
+                    pending.append(item)
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and any(address not in known for address in _addresses(value)):
+            return False
+    return True

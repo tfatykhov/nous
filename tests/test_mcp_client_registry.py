@@ -66,7 +66,7 @@ def _added_later(table: str) -> set[str]:
 def test_the_columns_match_the_orm_models():
     # Compare the original tables plus later migrations against the current models.
     assert _added_later("nous_system.mcp_servers") == {"images", "team_artifact_max_bytes", "file_operations"}
-    assert _added_later("nous_system.mcp_server_tools") == set()
+    assert _added_later("nous_system.mcp_server_tools") == {"read_only_hint"}
     for statement, model in zip(_split_sql_statements(_sql()), (McpServer, McpServerTool), strict=True):
         sql_columns = set(re.findall(r"^\s{4}([a-z_]+)\s+(?:UUID|TEXT|BOOLEAN|INT|JSONB|TIMESTAMPTZ)", statement, re.M))
         sql_columns |= _added_later(model.__table__.fullname)

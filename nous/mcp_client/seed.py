@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from nous.config import Settings
 from nous.mcp_client.bridge import TOOLS_PER_SERVER, preferred_sources, prepare_tool, safe_error, serialize_schema
-from nous.mcp_client.config import PIN_SEPARATORS, ServerConfig, ToolConfig, parse_host_list, pin_host
+from nous.mcp_client.config import PIN_SEPARATORS, ServerConfig, ToolConfig, parse_host_list, pin_host, read_only_hint
 from nous.mcp_client.registry import McpRegistry
 from nous.storage.database import Database
 
@@ -114,6 +114,7 @@ async def seed(args: argparse.Namespace, settings: Settings) -> int:
                 tool=tool.name,
                 description=description,
                 input_schema=dict(tool.inputSchema),
+                read_only_hint=read_only_hint(tool),
                 permission=permission,
             )
         )

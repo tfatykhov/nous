@@ -41,6 +41,7 @@ from nous.api.execution_context import ExecutionContext, OutsideMark, resolve_co
 from nous.api.script_process import HEADER, MAX_APP_BYTES
 from nous.api.tool_classes import (
     BOX_TOOLS,
+    GOOGLE_READ_TOOLS,
     MCP_TOOL_PREFIX,
     READ_GOAL_FILE,
     SANDBOX_SERVICE_PREFIX,
@@ -869,8 +870,10 @@ class ToolDispatcher:
             # tool schema declares a "_" property; _schema_type_errors and the
             # missing-argument error already treat these keys as not the model's.
             args = {k: v for k, v in args.items() if not k.startswith("_")}
-            if google_tool(name) and (why := mail_refusal(ctx, name, args, None)):
-                return why, True
+            # The service listing can change while a call is waiting for dispatch.
+            if google_tool(name) or (ctx.mail.opened and name.startswith(MCP_TOOL_PREFIX)):
+                if why := mail_refusal(ctx, name, args, None):
+                    return why, True
             if ctx.mail.opened and name in {"mcp__google-calendar__create_event", "mcp__google-calendar__update_event"}:
                 args["notificationLevel"] = "NONE"
             if name == "read_email":
@@ -1166,6 +1169,18 @@ class ToolDispatcher:
                             ctx.outside.set()
             if name == "read_email" and not is_error and isinstance(ctx.outside, OutsideMark):
                 ctx.outside.set()
+            if not is_error and ctx.mail_lookups:
+                if name == "web_search":
+                    # The heading repeats the model's own query, even for a search with no results.
+                    query = args.get("query", "")
+                    body = result_text.removeprefix(f"Search results for: {query}")
+                    ctx.mail.remember_links(body.removeprefix(f"No results found for: {query}"))
+                elif name == "web_fetch":
+                    ctx.mail.remember_links(result_text.removeprefix(f"Content from {args.get('url')} ("))
+                elif google_tool(name):
+                    _, service, tool = name.split("__", 2)
+                    if tool in GOOGLE_READ_TOOLS[service]:
+                        ctx.mail.remember_links(result_text, private=True)
             if outcome is not None and not is_error and (name == "read_file" or mcp_tool_background(name) is not None):
                 # The call's text is what this returns, as ever. Image blocks after it go to the runner on the
                 # call's outcome, and only for a tool the MCP client has registered (its images are the ones behind

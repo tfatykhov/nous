@@ -72,7 +72,7 @@ async def test_calendar_weather_and_explicit_outside_memory_only():
     assert learned["_outside_report"] and learned["tags"] == ["calendar"]
     assert "calendar" in learned["content"].lower()
     assert not (await d.dispatch(MAIL, {}, context=ctx))[1]
-    assert mail_refusal(ctx, "web_search", {}, None)
+    assert not mail_refusal(ctx, "web_search", {}, None)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -189,7 +189,7 @@ async def test_asking_about_a_mail_update_is_private_before_offering_tools(strea
     assert seen[0].mail.google == ({"gmail"} if source == "gmail" else set())
     assert spy.turns and spy.turns[0].reply_text == MAIL_REPLY
     seen[0].read_google("google-calendar", CAL)
-    assert mail_refusal(seen[0], "web_search", {}, None)
+    assert not mail_refusal(seen[0], "web_search", {}, None)
     assert seen[0].outside and seen[0].private_reads
     blocked.assert_not_awaited()
     assert spy.records and PRIVATE not in str(spy.records)

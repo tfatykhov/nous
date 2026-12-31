@@ -45,7 +45,7 @@ from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
 from nous.api.chat_steps import failure_code
-from nous.api.compaction import ConversationCompactor
+from nous.api.compaction import SUMMARY_MESSAGE_PREFIX, ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import (
     FOREGROUND_KINDS,
@@ -109,7 +109,16 @@ from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import FAILED_REPLY, MAIL_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
+from nous.heart.chat_transcript import (
+    FAILED_REPLY,
+    MAIL_REPLY,
+    PRESSED_STEP_END,
+    PRESSED_STEP_GATE,
+    ChatTurn,
+    owner_words,
+    pressed_step,
+    whole_reply,
+)
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -901,6 +910,23 @@ class AgentRunner:
         except Exception as exc:  # noqa: BLE001 -- recording must not change a turn
             # The type only: an exception message can echo the call's arguments.
             logger.warning("F108: tool-call record for %s not written (%s)", name, type(exc).__name__)
+
+    @staticmethod
+    def _owner_links(ctx: ExecutionContext, conversation: Conversation, user_message: str) -> None:
+        if not ctx.mail_lookups:
+            return
+        ctx.mail.remember_links(user_message)
+        for message in conversation.messages:
+            if message.role != "user":
+                continue
+            text = message.text_content
+            if isinstance(message.content, str):
+                # Compaction and pressed steps have the user role even after a restart.
+                if message.content.startswith(SUMMARY_MESSAGE_PREFIX) or message.content.endswith(PRESSED_STEP_END):
+                    continue
+                text = text or message.content
+            if "://" in text:
+                ctx.mail.remember_links(owner_words(text))
 
     def _note_turn(
         self,
@@ -2662,6 +2688,7 @@ class AgentRunner:
         async with self._get_session_lock(session_id), goal_scope(_ctx.root_intention_id):
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: the turn row's start
             conversation = await self._get_or_create_conversation(session_id)
+            self._owner_links(_ctx, conversation, user_message)
 
             # 2. Pre-turn (F4: plumb conversation_messages for dedup)
             # Filter to user messages first, then take last 8 (D7: window = user turns)
@@ -3916,6 +3943,7 @@ class AgentRunner:
                 yield StreamEvent(type="work_start")  # after the queue, before pre-turn and the first model byte
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: see run_turn
             conversation = await self._get_or_create_conversation(session_id)
+            self._owner_links(_ctx, conversation, user_message)
 
             # Pre-turn with conversation dedup (F4)
             # F024 F6: content may be a multimodal list — use text_content.

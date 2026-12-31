@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from mcp.types import Tool
+from mcp.types import Tool, ToolAnnotations
 
 from nous.config import Settings
 from nous.mcp_client import seed, transport
@@ -95,11 +95,14 @@ async def test_a_dry_run_prints_what_the_model_gets_and_writes_nothing(listing, 
 async def test_write_stores_the_server_and_the_permissions_and_a_reseed_replaces_them(listing, db, capsys):
     settings = _settings()
     registry = McpRegistry(db, settings.agent_id)
-    listing(_tool("search"), _tool("fetch"), _tool("delete"))
+    search, fetch = _tool("search"), _tool("fetch")
+    search.annotations = fetch.annotations = ToolAnnotations(readOnlyHint=True)
+    listing(search, fetch, _tool("delete"))
     assert await seed.seed(_args("--allow", "search,fetch", "--background", "--write"), settings) == 0
     assert "Stored server 'alpha': 2 tool(s) will register, 1 denied." in capsys.readouterr().out
     ((config, tools),) = await registry.list_enabled()
     assert config.background is True
+    assert {t.tool for t in tools if t.read_only_hint} == {"search", "fetch"}
     permissions = sorted((t.tool, t.permission) for t in tools)
     assert permissions == [("delete", "deny"), ("fetch", "allow"), ("search", "allow")]
 
@@ -108,6 +111,7 @@ async def test_write_stores_the_server_and_the_permissions_and_a_reseed_replaces
     assert await seed.seed(_args("--allow", "search", "--write"), settings) == 0
     ((config, tools),) = await registry.list_enabled()
     assert config.background is False and config.call_timeout_seconds == 30
+    assert not any(t.read_only_hint for t in tools)
     assert sorted((t.tool, t.permission) for t in tools) == [("delete", "deny"), ("fetch", "deny"), ("search", "allow")]
 
 
