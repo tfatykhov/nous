@@ -196,6 +196,10 @@ def register_read_email(dispatcher, settings):
                 _mail.opened = True
                 _mail.unknown |= not known
                 _mail.offsets[args["id"]] = rows[0].get("next_offset")
+                if _mail.allowed is None:
+                    # Both fields have already been screened. JSON wrapping and redaction notices aren't mail.
+                    _mail.remember_links(row["subject"])
+                    _mail.remember_links(row["text"])
             return _ok(as_tool_data(json.dumps(rows)) + "\nSign-in details are hidden. Open the original for those.")
         except MailError as exc:
             return _error(str(exc))

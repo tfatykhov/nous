@@ -281,3 +281,9 @@ class ToolConfig(BaseModel):
     description: str = ""
     input_schema: dict[str, Any]
     permission: Permission = "deny"
+    read_only_hint: bool = False
+
+
+def read_only_hint(tool: Any) -> bool:
+    """Only an explicit service annotation counts, never a description or input schema."""
+    return getattr(getattr(tool, "annotations", None), "readOnlyHint", None) is True
