@@ -2710,7 +2710,7 @@ class FactManager:
                     new_event_date=input.event_date,
                     # The row, not the input: a late arrival was closed above.
                     new_interval=Interval(fact.valid_from, fact.valid_to),
-                    replacement_batch=replacement_batch,
+                    **({"replacement_batch": replacement_batch} if replacement_batch is not None else {}),
                 )
                 if contradiction is not None:
                     contradiction_warning = contradiction
