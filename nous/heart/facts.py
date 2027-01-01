@@ -2908,6 +2908,7 @@ class FactManager:
             wider = """
                 OR (1 - (@vector <=> CAST(:embedding AS vector)) >= 0.5
                     AND superseded_by IS NULL
+                    AND event_date IS NULL AND valid_to IS NULL
                     AND (source IS NULL OR source != ALL(CAST(:omit_sources AS text[]))))"""
             params["omit_sources"] = list(_REPLACEMENT_EXCLUDES)
         sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""

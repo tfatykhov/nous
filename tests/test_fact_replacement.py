@@ -254,6 +254,24 @@ class TestReplacement:
         row, events = await state(fm, old)
         assert not fm._llm.inputs and not events and row.active
 
+    async def test_lower_range_skips_history_but_keeps_undated_and_open_ended_claims(self, manager):
+        fm = manager
+        fm._settings.temporal_exact_day_dates_enabled = False
+        fm._classify_fact_pair = AsyncMock(return_value={"relation": "UNRELATED", "confidence": 0.97})
+        day = date(2025, 1, 1)
+        await seed(fm, 0.89, "The earlier high similarity observation.", event_date=day)
+        await seed(fm, 0.76, "The class meets at nine.", event_date=day)
+        await seed(fm, 0.72, "The class meets at ten.", valid_to=day)
+        await seed(fm, 0.68, "The class meets at eleven.", valid_from=day)
+        await seed(fm, 0.62, OLD)
+
+        await learn(fm)
+        await finish(fm)
+
+        fm._classify_fact_pair.assert_awaited_once_with("The earlier high similarity observation.", NEW)
+        assert len(fm._llm.inputs) == 1
+        assert [r["content"] for r in fm._llm.inputs[0][1]["candidates"]] == ["The class meets at eleven.", OLD]
+
     async def test_exclusions_dates_lower_bound_and_existing_high_band(self, manager):
         fm = manager
         fm._classify_fact_pair = AsyncMock(return_value={"relation": "UNRELATED", "confidence": 0.97})
