@@ -2866,13 +2866,14 @@ async def shutdown_components(components: dict) -> None:
         except Exception as exc:
             logger.warning("F112: MCP client close failed (%s)", type(exc).__name__)
 
-    api_client = components.get("api_client")
-    if api_client:
-        await api_client.close()
-
+    # Heart drains its replacement checks while both their model client and database are available.
     heart = components.get("heart")
     if heart:
         await heart.close()
+
+    api_client = components.get("api_client")
+    if api_client:
+        await api_client.close()
 
     brain = components.get("brain")
     if brain:

@@ -279,6 +279,7 @@ const CHOICE_WORDS: Record<string, string> = {
   auto: 'Automatic', true: 'Always', false: 'Never', line: 'Line by line', blob: 'Whole text', off: 'Off',
   trace: 'Record only', on: 'On', geometric: 'Geometric', power_law: 'Power law', seed_relative: 'Relative to the start',
   quantile: 'By quantile', raw: 'Raw score', max: 'Best path', sat: 'Saturating sum', noisy_or: 'Noisy OR',
+  shadow: 'Watch only',
   tag: 'Short tag', named: 'Quote the older fact', ordinal: 'Stated later', recency: 'Learned last',
   heuristic: 'By counting lines',
 };
