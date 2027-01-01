@@ -6,9 +6,9 @@ import asyncio
 import json
 import logging
 import random
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from itertools import zip_longest
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
@@ -107,7 +107,7 @@ class Selection:
     lines: list[str] = field(default_factory=list)
     origins: dict[UUID, UUID | None] = field(default_factory=dict)
     picker_ms: int = 0
-    picker_started: float | None = None
+    picker_answers: int = 0
     candidates: int = 0
 
 
@@ -342,10 +342,76 @@ class Dreaming:
             stats["outcome"] = "failed"
         return stats
 
+    async def _pick(self, notes, message, today):
+        prompt = f"{PICK}\n\nToday: {today:%A}, {today}\nMessage: {message}\nNotes:\n{_notes(notes)}"
+        reply = await self.client.call(
+            _payload(PICKER, prompt, 512),
+            **context_kwargs(self.client, CallContext(purpose="dream_picker", effort="medium")),
+        )
+        indices = _answer(reply, "notes")
+        if any(type(i) is not int for i in indices):
+            raise ValueError("Invalid note selection")
+        return [notes[i - 1].id for i in indices if 1 <= i <= len(notes)], asyncio.get_running_loop().time()
+
+    async def _pick_pair(self, notes, message, today, deadline, result):
+        first, second = notes.copy(), notes.copy()
+        random.shuffle(first)
+        random.shuffle(second)
+        if len(notes) > 1 and first == second:
+            second.reverse()
+
+        # Leave a short window for the final eligibility read and releasing the session.
+        started = asyncio.get_running_loop().time()
+        remaining = deadline - started - 0.1
+        if remaining <= 0:
+            raise TimeoutError
+        requests = [self._spawn(self._pick(order, message, today)) for order in (first, second)]
+        joined = asyncio.gather(*requests, return_exceptions=True)
+        try:
+            done, pending = await asyncio.wait(requests, timeout=remaining)
+        finally:
+            for request in requests:
+                if not request.done():
+                    request.cancel()
+            # Allow prompt cancellation without holding the answer for transport cleanup.
+            if not joined.done():
+                await asyncio.wait([joined], timeout=0.01)
+
+        answers = []
+        timed_out = bool(pending)
+        for request in requests:  # A then B, regardless of completion order.
+            if request not in done or request.cancelled():
+                continue
+            if request.exception() is not None:
+                timed_out |= isinstance(request.exception(), TimeoutError)
+                continue
+            ids, finished = request.result()
+            answers.append(ids)
+            result.picker_ms = max(result.picker_ms, round((finished - started) * 1000))
+        result.picker_answers = len(answers)
+        if not answers:
+            if timed_out:
+                raise TimeoutError
+            raise ValueError("Neither picker answered")
+        interleaved = (fid for pair in zip_longest(*answers) for fid in pair if fid is not None)
+        return list(dict.fromkeys(interleaved))[:10]
+
     async def choose(
-        self, session, agent_id: str, message: str, today: date, *, query=None, visible=(), render=None, selection=None
+        self,
+        session,
+        agent_id: str,
+        message: str,
+        today: date,
+        *,
+        query=None,
+        visible=(),
+        render=None,
+        selection=None,
+        deadline=None,
     ) -> Selection:
         """Choose and budget real notes. No chat, counters, writes or retention of prompt text."""
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + 3
         result = selection if selection is not None else Selection()
         if agent_id != self.agent:
             raise ValueError("Wrong agent")
@@ -397,22 +463,8 @@ class Dreaming:
         if not notes:
             return result
         await slot(session, agent_id, vector)
-        random.shuffle(notes)
         result.candidates = len(notes)
-        prompt = f"{PICK}\n\nToday: {today:%A}, {today}\nMessage: {message}\nNotes:\n{_notes(notes)}"
-        started = result.picker_started = time.monotonic()
-        try:
-            reply = await self.client.call(
-                _payload(PICKER, prompt, 512),
-                **context_kwargs(self.client, CallContext(purpose="dream_picker", effort="medium")),
-            )
-            indices = _answer(reply, "notes")
-        finally:
-            result.picker_ms = round((time.monotonic() - started) * 1000)
-            result.picker_started = None
-        if any(type(i) is not int for i in indices):
-            raise ValueError("Invalid note selection")
-        chosen = list(dict.fromkeys(notes[i - 1].id for i in indices if 1 <= i <= len(notes)))[:10]
+        chosen = await self._pick_pair(notes, message, today, deadline, result)
         # A retirement, edit, or generation switch while the picker ran must not leak a stale note.
         await slot(session, agent_id, vector)
         original = {n.id: n.content for n in notes}
@@ -464,6 +516,7 @@ class Dreaming:
             added=[],
             tokens=0,
             picker_ms=0,
+            picker_answers=0,
             elapsed_ms=0,
         )
         if mode == "shadow" and len(self._tasks) >= 22:
@@ -489,6 +542,7 @@ class Dreaming:
                         visible=visible,
                         render=render,
                         selection=selection,
+                        deadline=deadline,
                     )
                 return self.settings.dreaming_mode == mode
 
@@ -529,10 +583,11 @@ class Dreaming:
                 if not worker.done():
                     worker.cancel()
                     asyncio.gather(worker, return_exceptions=True)
-                picker_ms = selection.picker_ms
-                if selection.picker_started is not None:
-                    picker_ms = round((time.monotonic() - selection.picker_started) * 1000)
-                data.update(picker_ms=picker_ms, elapsed_ms=round((loop.time() - started) * 1000))
+                data.update(
+                    picker_ms=selection.picker_ms,
+                    picker_answers=selection.picker_answers,
+                    elapsed_ms=round((loop.time() - started) * 1000),
+                )
                 self._spawn(self._event(data))
             return Selection()
 

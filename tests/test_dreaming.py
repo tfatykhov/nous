@@ -247,7 +247,86 @@ async def test_timeout_failure_and_drop(service):
     enable(d, "off")
     rows = await events(d)
     assert sorted(r["outcome"] for r in rows) == ["dropped", "failed", "timeout"]
-    assert all(not r["added"] for r in rows)
+    assert all(not r["added"] and r["picker_answers"] == 0 for r in rows)
+
+
+@pytest.mark.parametrize("other", ["ok", "invalid", "error", "slow"])
+async def test_picker_pair(service, other):
+    d = service
+    enable(d, "on")
+    ids = await populate(d, 12)
+    started = asyncio.Event()
+    orders = []
+    active = set()
+
+    async def call(payload, call_context):
+        assert call_context.single_attempt and payload["max_tokens"] == 512
+        prompt = payload["messages"][0]["content"]
+        order = [int(i) for i in re.findall(r"\d+\. Note (\d+) \(", prompt)]
+        n = len(orders)
+        orders.append(order)
+        active.add(n)
+        try:
+            if n == 0:
+                await started.wait()  # Requires concurrent requests even when B fails.
+                if other == "error":
+                    raise RuntimeError("provider failure")
+                picks = [0, 2, 2, 4, 6, 8, 10]
+            else:
+                started.set()
+                if other == "slow":
+                    await asyncio.Event().wait()
+                if other == "invalid":
+                    return SimpleNamespace(content=[dict(type="text", text="{")])
+                picks = [1, 3, 4, 5, 7, 9, 11]
+            answer = {"notes": [order.index(i) + 1 for i in picks]}
+            return SimpleNamespace(content=[dict(type="text", text=json.dumps(answer))])
+        finally:
+            active.remove(n)
+
+    d.client.call = call
+    result = await d.day(
+        message="query", query=None, visible=set(), render=None, session_id="s", turn_number=1, entry_id="entry"
+    )
+    assert not active and len(orders) == 2 and orders[0] != orders[1]
+    assert sorted(orders[0]) == sorted(orders[1]) == list(range(12))
+    expected = [0, 2, 4, 6, 8, 10]
+    if other == "ok":
+        expected = list(range(10))
+    elif other == "error":
+        expected = [1, 3, 4, 5, 7, 9, 11]
+    assert [f.id for f in result.facts] == [ids[i] for i in expected]
+    [data] = await events(d)
+    assert data["outcome"] == "ok" and data["picker_answers"] == (2 if other == "ok" else 1)
+    if other == "slow":
+        assert data["picker_ms"] < 1000 and 2500 < data["elapsed_ms"] <= 3000
+
+
+async def test_two_try_limit_covers_pairs(service):
+    d = service
+    enable(d, "shadow")
+    await populate(d, 1)
+    release = asyncio.Event()
+    both = asyncio.Event()
+
+    async def hold():
+        if len(d.client.calls) == 4:
+            both.set()
+        await release.wait()
+
+    d.client.wait = hold
+    d.client.result = {"notes": [1]}
+    for i in range(3):
+        await d.day(
+            message="query", query=None, visible=set(), render=None, session_id="s", turn_number=i, entry_id=str(i)
+        )
+    try:
+        await asyncio.wait_for(both.wait(), 2)
+        assert len(d.client.calls) == 4
+    finally:
+        release.set()
+    rows = await events(d)
+    assert len(rows) == 3 and len(d.client.calls) == 6 and all(r["picker_answers"] == 2 for r in rows)
 
 
 async def test_no_other_agent_retirements_or_situations_in_recall(service, engine):  # noqa: F811

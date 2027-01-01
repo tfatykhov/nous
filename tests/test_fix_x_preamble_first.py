@@ -255,7 +255,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("nous/heart/dreaming.py", "Dreaming.sleep", "self.client.call"): (
         1, "the shared _payload opens with the preamble, tested in test_dreaming",
     ),
-    ("nous/heart/dreaming.py", "Dreaming.choose", "self.client.call"): (
+    ("nous/heart/dreaming.py", "Dreaming._pick", "self.client.call"): (
         1, "the shared _payload opens with the preamble, tested in test_dreaming",
     ),
     ("nous/heart/replacement.py", "judge", "client.call"): (
