@@ -12,9 +12,11 @@ from datetime import UTC, date, datetime
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import ARRAY, BigInteger, SmallInteger, String, Uuid, bindparam, column, select, table, text
+from sqlalchemy.dialects.postgresql import insert
 
-from nous.brain.embeddings import embed_query
+from nous.api.preamble import CLAUDE_CODE_PREAMBLE
+from nous.brain.embeddings import EmbeddingUnavailableError, embed_query
 from nous.brain.vector_slot import slot
 from nous.observability.model_calls import CallContext, context_kwargs
 from nous.storage.models import Event, Fact
@@ -57,6 +59,7 @@ def _notes(rows, start=1):
 def _payload(model, prompt, limit):
     return {
         "model": model,
+        "system": [{"type": "text", "text": CLAUDE_CODE_PREAMBLE}],
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": limit,
         "output_config": {"effort": "medium"},
@@ -128,12 +131,19 @@ _NEXT = text(f"""
                   WHEN 'event' THEN 4 WHEN 'concept' THEN 5 ELSE 6 END,
              f.learned_at DESC, f.id LIMIT 8
 """)
-_INSERT = text("""
-    INSERT INTO heart.fact_dreams(agent_id,fact_id,position,situation,also,embedding,generation,model)
-    SELECT :agent, f.id, :pos, :situation, :also, :vector, :generation, :model FROM heart.facts f
-    WHERE f.id=:fid AND f.agent_id=:agent AND f.active AND f.superseded_by IS NULL
-    ON CONFLICT (agent_id,fact_id,position) DO NOTHING
-""").bindparams(bindparam("vector", type_=Vector(1536)))
+_DREAMS = table(
+    "fact_dreams",
+    column("id", Uuid),
+    column("agent_id", String),
+    column("fact_id", Uuid),
+    column("position", SmallInteger),
+    column("situation", String),
+    column("also", ARRAY(Uuid)),
+    column("embedding", Vector(1536)),
+    column("generation", BigInteger),
+    column("model", String),
+    schema="heart",
+)
 
 
 class Dreaming:
@@ -216,26 +226,37 @@ class Dreaming:
         async with self.db.session() as session:
             if rows:
                 live = await slot(session, self.agent, write=True)
+                active = set(
+                    await session.scalars(
+                        select(Fact.id).where(
+                            Fact.agent_id == self.agent,
+                            Fact.id.in_({r[0] for r in rows}),
+                            Fact.active.is_(True),
+                            Fact.superseded_by.is_(None),
+                        )
+                    )
+                )
+                records = []
                 for fid, position, situation, related in rows:
-                    vector = vectors.get(situation)
-                    if (
-                        getattr(vector, "generation", 0) != live.generation
-                        or getattr(vector, "agent", self.agent) != self.agent
-                    ):
-                        vector = None
-                    await session.execute(
-                        _INSERT,
+                    if fid not in active:
+                        continue
+                    try:
+                        stamp = live.stamped(vectors.get(situation))
+                    except EmbeddingUnavailableError:
+                        stamp = live.stamped(None)  # Refresh under the new generation on the next sleep.
+                    records.append(
                         dict(
-                            agent=self.agent,
-                            fid=fid,
-                            pos=position,
+                            agent_id=self.agent,
+                            fact_id=fid,
+                            position=position,
                             situation=situation,
                             also=related,
-                            vector=vector,
-                            generation=live.generation,
                             model=model,
-                        ),
+                            **stamp,
+                        )
                     )
+                if records:
+                    await session.execute(insert(_DREAMS).on_conflict_do_nothing(), records)
             await session.execute(
                 text("""
                 UPDATE heart.dream_batches SET outcome=:outcome WHERE agent_id=:agent AND id=:batch
@@ -266,13 +287,8 @@ class Dreaming:
             async with self.db.session() as session:
                 live = await slot(session, self.agent, *vectors, write=True)
                 await session.execute(
-                    text("""
-                    UPDATE heart.fact_dreams SET embedding=:v, generation=:g WHERE id=:id AND agent_id=:a
-                """).bindparams(bindparam("v", type_=Vector(1536))),
-                    [
-                        dict(id=row.id, a=self.agent, g=live.generation, v=v)
-                        for row, v in zip(rows, vectors, strict=True)
-                    ],
+                    _DREAMS.update().where(_DREAMS.c.id == bindparam("row_id"), _DREAMS.c.agent_id == self.agent),
+                    [dict(row_id=row.id, **live.stamped(v)) for row, v in zip(rows, vectors, strict=True)],
                 )
                 await session.commit()
 

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select, text
 from test_more_facts import add, engine, turn  # noqa: F401
 
+from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.autonomy.store import AutonomyStore
 from nous.heart.dreaming import NIGHT, PICK, PICKER, Dreaming
 from nous.storage.models import Event, Fact
@@ -33,6 +34,7 @@ class Model:
         return self.available
 
     async def call(self, payload, call_context):
+        assert payload["system"][0] == {"type": "text", "text": CLAUDE_CODE_PREAMBLE}
         assert call_context.effort == "medium" and call_context.single_attempt
         assert payload["output_config"]["effort"] == "medium" and "tools" not in payload
         prompt = payload["messages"][0]["content"]
@@ -320,3 +322,19 @@ async def test_cap_is_shared_across_workers_even_before_reply(service):
     first, second = await asyncio.gather(d.sleep(), other.sleep())
     assert first["calls"] + second["calls"] == len(d.client.calls) == 1
     assert (await sql(d, "SELECT outcome FROM heart.dream_batches WHERE agent_id=:agent")).scalar_one() == "ok"
+
+
+@pytest.mark.parametrize("owner,generation", [("different-agent", 0), (None, 1)])
+async def test_night_defers_an_embedding_from_another_agent_or_generation(service, monkeypatch, owner, generation):
+    from nous.brain.vector_slot import Vector
+
+    d = service
+    [fid] = await populate(d, 1)
+
+    async def mismatched(texts):
+        return [Vector([1.0] * 1536, owner or d.agent, generation) for _ in texts]
+
+    monkeypatch.setattr(d.embeddings, "embed_batch", mismatched)
+    await d._finish(uuid4(), "model", [(fid, 0, HIDDEN, [])])
+    row = (await sql(d, "SELECT situation,embedding FROM heart.fact_dreams WHERE agent_id=:agent")).one()
+    assert row.situation == HIDDEN and row.embedding is None
