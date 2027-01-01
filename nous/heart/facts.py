@@ -96,6 +96,8 @@ _REPLACEMENT_EXCLUDES = (
     "consolidation",
 )
 _REPLACEMENT_TIMEOUT = 30
+_REPLACEMENT_DB_TIMEOUT = 5
+_REPLACEMENT_MAX_PENDING = 20
 # How long access counting waits for one row lock before it drops its batch (``track_access``).
 _TRACK_ACCESS_LOCK_MS = 1000
 # How long access counting waits, in all, for the rows its first statement skipped (``track_access``).
@@ -495,6 +497,10 @@ class FactManager:
         self._llm: LLMClient | None = None
         self._llm_model: str = "claude-haiku-5-5"
         self._replacement_tasks: set[asyncio.Task] = set()
+        self._replacement_slots = asyncio.Semaphore(2)
+        self._replacements_closed = False
+        self._replacement_bucket = -1
+        self._replacement_calls = 0
         # F047: Actionability classifier for write-time verdict
         self._actionability_classifier = actionability_classifier
         # F056 #377: Settings injected so _find_duplicate can read
@@ -2022,9 +2028,7 @@ class FactManager:
                     if input.source == OUTSIDE_REPORT_SOURCE:
                         self._no_outside_reports_at = None
             if batch and batch.older and isinstance(result, FactDetail) and result.active and not result.superseded_by:
-                task = asyncio.create_task(self._check_replacements(batch))
-                self._replacement_tasks.add(task)
-                task.add_done_callback(self._replacement_tasks.discard)
+                self._schedule_replacements(batch)
             return result
         # Injected-session callers own their own commit point, so there is no
         # place here to re-invalidate post-commit — the 300s TTL remains the
@@ -2727,13 +2731,49 @@ class FactManager:
             detail.contradiction_warning = contradiction_warning
         return detail
 
+    def _schedule_replacements(self, batch: replacement.Batch) -> None:
+        if self._replacements_closed:
+            return
+        if len(self._replacement_tasks) >= _REPLACEMENT_MAX_PENDING:
+            logger.info("Skipping replacement check because the queue is full")
+            return
+        task = asyncio.create_task(self._run_replacements(batch))
+        self._replacement_tasks.add(task)
+        task.add_done_callback(self._replacement_tasks.discard)
+
+    async def close_replacements(self) -> None:
+        """Stop accepting checks before cancelling both queued and running work."""
+        self._replacements_closed = True
+        tasks = tuple(self._replacement_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _replacement_budget_ok(self) -> bool:
+        """Use the same hourly limit without taking slots from subject or key resolution."""
+        cap = getattr(self._settings, "supersession_classifier_max_per_hour", 500)
+        if not cap or cap <= 0:
+            return True
+        bucket = int(time.monotonic() // 3600)
+        if self._replacement_bucket != bucket:
+            self._replacement_bucket = bucket
+            self._replacement_calls = 0
+        if self._replacement_calls >= cap:
+            return False
+        self._replacement_calls += 1
+        return True
+
+    async def _run_replacements(self, batch: replacement.Batch) -> None:
+        async with self._replacement_slots:
+            await self._check_replacements(batch)
+
     async def _check_replacements(self, batch: replacement.Batch) -> None:
         """The save has committed and released its connection. Any failure keeps both facts."""
         new = batch.new
         try:
             if new is None or self._llm is None or self._settings.fact_replacement_mode != batch.mode:
                 return
-            if not self._key_budget_ok():
+            if not self._replacement_budget_ok():
                 return
             async with asyncio.timeout(_REPLACEMENT_TIMEOUT):
                 model, decisions = await replacement.judge(
@@ -2745,7 +2785,7 @@ class FactManager:
             if not decisions or self._settings.fact_replacement_mode == "off":
                 return
 
-            async with self.db.session() as session:
+            async with asyncio.timeout(_REPLACEMENT_DB_TIMEOUT), self.db.session() as session:
                 # Never promote a watch-only batch to a write, including during a live setting change.
                 apply = batch.mode == self._settings.fact_replacement_mode == "on"
                 pairs = list(zip(batch.older, decisions, strict=True))
@@ -2777,6 +2817,8 @@ class FactManager:
                 if apply and self._settings.fact_replacement_mode != "on":
                     return
                 await session.commit()
+        except TimeoutError:
+            logger.warning("Replacement check timed out after save, keeping both facts")
         except Exception:
             logger.warning("Replacement check failed after save, keeping both facts", exc_info=True)
 

@@ -8,12 +8,13 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.config import Settings
 from nous.heart import replacement
 from nous.heart.facts import FactManager
+from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
 from nous.storage.models import Event, Fact, GraphEdge
 
@@ -114,12 +115,40 @@ async def state(fm, old):
         return fact, events.all()
 
 
+async def snapshot(fm, fid):
+    async with fm.db.session() as session:
+        row = await session.scalar(text("SELECT to_jsonb(f) FROM heart.facts f WHERE id=:id"), {"id": fid})
+        edges = (
+            await session.execute(
+                select(GraphEdge.__table__)
+                .where((GraphEdge.source_id == fid) | (GraphEdge.target_id == fid))
+                .order_by(GraphEdge.id)
+            )
+        ).all()
+        return row, edges
+
+
 @pytest.mark.postgres_only
 class TestReplacement:
     async def test_default_shadow_returns_before_call_finishes_and_cannot_promote(self, manager):
         fm = manager
         assert fm._settings.fact_replacement_mode == "shadow"
         old = await seed(fm, subject="Weekly classes")
+        related = await seed(fm, 0.1, "A record with an existing connection to the class.")
+        async with fm.db.session() as s:
+            s.add(
+                GraphEdge(
+                    agent_id=fm.agent_id,
+                    source_id=related,
+                    target_id=old,
+                    source_type="fact",
+                    target_type="fact",
+                    relation="related_to",
+                )
+            )
+            await s.commit()
+        before = await snapshot(fm, old)
+        assert before[0] and len(before[1]) == 1
         fm._llm.release.clear()
         new = await asyncio.wait_for(learn(fm), timeout=5)
         await asyncio.wait_for(fm._llm.started.wait(), timeout=2)
@@ -132,6 +161,7 @@ class TestReplacement:
         assert fm._llm.inputs[0][0] == "batch-model"
         old_row, events = await state(fm, old)
         assert old_row.active and old_row.confidence == 1 and old_row.superseded_by is None
+        assert await snapshot(fm, old) == before
         assert events == [
             dict(
                 old_id=str(old),
@@ -211,7 +241,7 @@ class TestReplacement:
         old = await seed(fm)
         if skip == "budget":
             fm._settings.supersession_classifier_max_per_hour = 1
-            assert fm._key_budget_ok()
+            assert fm._replacement_budget_ok()
         if skip == "off":
             fm._settings.fact_replacement_mode = "off"
         if skip == "caller":
@@ -289,6 +319,8 @@ class TestReplacement:
         await learn(fm)
         await finish(fm)
         assert len(fm._llm.inputs[0][1]["candidates"]) == 2
+        assert not fm._replacement_budget_ok()
+        assert fm._key_budget_ok()
         assert fm.key_budget_exhausted()
 
     async def test_duplicate_confirmation_is_not_a_new_save(self, manager):
@@ -330,3 +362,128 @@ class TestReplacement:
         await finish(fm)
         row, events = await state(fm, old)
         assert row.active and not events and not fm._llm.inputs
+
+    async def test_a_burst_bounds_both_phases_and_skips_only_excess_checks(self, manager, caplog, monkeypatch):
+        fm = manager
+        old = await seed(fm, 1.0)
+        fm._llm.release.clear()
+        emit = fm._emit_event
+        writing = 0
+        both_writing = asyncio.Event()
+        release_db = asyncio.Event()
+
+        async def hold_write(session, event_type, data):
+            nonlocal writing
+            if event_type == "fact_replacement":
+                writing += 1
+                if writing == 2:
+                    both_writing.set()
+                await release_db.wait()
+            await emit(session, event_type, data)
+
+        monkeypatch.setattr(fm, "_emit_event", hold_write)
+        caplog.set_level("INFO", logger="nous.heart.facts")
+        saved = []
+        try:
+            # Similar to the old row, dissimilar to each other. All saves return with the model blocked.
+            for i in range(23):
+                embedding = vector(0.65)
+                embedding[1], embedding[i + 1] = embedding[i + 1], embedding[1]
+                item = FactInput(content=f"Private schedule number {i} now begins on Thursday.")
+                saved.append((await fm.learn(item, precomputed_embedding=embedding)).id)
+            assert len(fm._replacement_tasks) == 20
+            assert len(fm._llm.inputs) == 2
+            skips = [msg for msg in caplog.messages if "queue is full" in msg]
+            assert len(skips) == 3 and all("Private schedule" not in msg and OLD not in msg for msg in skips)
+            fm._llm.release.set()
+            await asyncio.wait_for(both_writing.wait(), timeout=2)
+            assert len(fm._llm.inputs) == 2
+        finally:
+            release_db.set()
+            fm._llm.release.set()
+        await finish(fm)
+        assert len(fm._llm.inputs) == 20 and not fm._replacement_tasks
+        row, events = await state(fm, old)
+        assert row.active and len(events) == 20
+        async with fm.db.session() as s:
+            active = await s.scalars(select(Fact.id).where(Fact.agent_id == fm.agent_id, Fact.active.is_(True)))
+            assert set(active) == {old, *saved} and len(set(saved)) == 23
+
+    async def test_heart_close_cancels_and_awaits_an_open_check(self, manager):
+        fm = manager
+        heart = Heart(fm.db, fm._settings, owns_embeddings=False)
+        heart.facts = fm
+        fm._llm.release.clear()
+        old = await seed(fm)
+        new = await learn(fm)
+        await asyncio.wait_for(fm._llm.started.wait(), timeout=2)
+        tasks = list(fm._replacement_tasks)
+        assert len(tasks) == 1
+        await asyncio.wait_for(heart.close(), timeout=2)
+        assert tasks[0].cancelled() and not fm._replacement_tasks
+        assert (await state(fm, new.id))[0].active
+        row, events = await state(fm, old)
+        assert row.active and not events
+
+    async def test_db_timeout_after_supersession_rolls_back(self, manager, monkeypatch):
+        fm = manager
+        fm._settings.fact_replacement_mode = "on"
+        monkeypatch.setattr("nous.heart.facts._REPLACEMENT_DB_TIMEOUT", 0.5)
+        old = await seed(fm)
+        before = await snapshot(fm, old)
+        wrote = []
+        original = fm.apply_supersession
+
+        async def block_after_write(*args, **kwargs):
+            wrote.append(await original(*args, **kwargs))
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(fm, "apply_supersession", block_after_write)
+        new = await learn(fm)
+        await asyncio.wait_for(finish(fm), timeout=3)
+        assert wrote == [True] and await snapshot(fm, old) == before
+        row, events = await state(fm, new.id)
+        assert row.active and not events
+
+    async def test_full_key_counter_does_not_stop_replacement_checks(self, manager):
+        fm = manager
+        fm._settings.supersession_classifier_max_per_hour = 1
+        assert fm._key_budget_ok() and fm.key_budget_exhausted()
+        old = await seed(fm)
+        await learn(fm)
+        await finish(fm)
+        assert len(fm._llm.inputs) == 1
+        assert (await state(fm, old))[1][0]["action"] == "would_replace"
+
+    async def test_full_replacement_counter_does_not_stop_subject_checks(self, manager):
+        fm = manager
+        fm._settings.supersession_classifier_max_per_hour = 1
+        assert fm._replacement_budget_ok() and not fm._replacement_budget_ok()
+        fm._classify_fact_pair = AsyncMock(
+            return_value={"relation": "UPDATE", "current_fact": "new", "confidence": 0.98}
+        )
+        old = await seed(fm, 0.82, subject="Updated class")
+        new = await learn(fm)
+        await finish(fm)
+        fm._classify_fact_pair.assert_awaited_once()
+        row, events = await state(fm, old)
+        assert row.superseded_by == new.id and not events
+
+    async def test_more_similar_other_agent_never_reaches_the_model(self, manager):
+        fm = manager
+        other = "foreign-" + uuid4().hex[:12]
+        async with fm.db.session() as s:
+            for score in (0.999, 0.84):
+                s.add(Fact(agent_id=other, content="Foreign schedule data", embedding=vector(score)))
+            await s.commit()
+        try:
+            old = await seed(fm, 0.62)
+            await learn(fm)
+            await finish(fm)
+            candidates = fm._llm.inputs[0][1]["candidates"]
+            assert [r["content"] for r in candidates] == [OLD]
+            assert [e["old_id"] for e in (await state(fm, old))[1]] == [str(old)]
+        finally:
+            async with fm.db.session() as s:
+                await s.execute(delete(Fact).where(Fact.agent_id == other))
+                await s.commit()

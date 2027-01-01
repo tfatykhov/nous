@@ -180,12 +180,13 @@ class Heart:
     # ------------------------------------------------------------------
 
     async def close(self) -> None:
-        """Close owned resources (embedding provider httpx client).
+        """Stop background fact checks and close the owned embedding client.
 
         Only closes the embedding provider if this Heart instance owns it
         (owns_embeddings=True). When Brain and Heart share a provider,
         the caller should set owns_embeddings=False.
         """
+        await self.facts.close_replacements()
         if self._owns_embeddings and self._embeddings:
             await self._embeddings.close()
 
