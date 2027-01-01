@@ -53,6 +53,7 @@ KEYS_2B = RESTART_2B | frozenset(
         "supersession_key_resolution_enabled",
         "supersession_policy",
         "supersession_key_candidates_cap",
+        "fact_replacement_mode",
         "supersession_classifier_max_per_hour",
         "supersession_sweep_max_pairs",
         "same_slot_conflict_routing_enabled",
@@ -159,7 +160,7 @@ def _funcs(found: settings_reads.Scan, key: str) -> set[tuple[str, str]]:
 
 def test_the_card_holds_this_batchs_keys_in_its_five_groups_and_ten_wait_for_a_restart():
     # mutant: a key left out, put in another card, or marked to apply at once although its reader copies it at start
-    assert len(KEYS_2B) == 88 and len(RESTART_2B) == 10
+    assert len(KEYS_2B) == 89 and len(RESTART_2B) == 10
     for key in KEYS_2B:
         row = by(key)
         assert row is not None, key

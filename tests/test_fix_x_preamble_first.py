@@ -252,6 +252,10 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "system is [preamble, own prompt]; test_the_request_opens_with_the_claude_code_preamble sends it",
     ),
+    ("nous/heart/replacement.py", "judge", "client.call"): (
+        1,
+        "the replacement batch opens with the preamble at block 0, followed by the scope and verdict prompt",
+    ),
     ("nous/heart/admission.py", "AdmissionLLMClient.complete", "self._client.call"): (
         1,
         "builds its own payload with the preamble at block 0",

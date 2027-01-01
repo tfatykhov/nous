@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, embed_query, reembed_rows
 from nous.brain.vector_slot import slot as vector_slot
+from nous.heart import replacement
 from nous.heart.admission import AdmissionController, AdmissionResult
 from nous.heart.keys import is_keyable_entity, normalize_key
 from nous.heart.schemas import (
@@ -87,6 +88,14 @@ _EXEMPLAR_EXISTS_TTL_SECONDS = 300.0
 # Strong references to fire-and-forget track_access tasks: the event loop keeps
 # only weak ones, so an unreferenced task can be garbage-collected mid-flight.
 _TRACK_ACCESS_TASKS: set[asyncio.Task] = set()
+_REPLACEMENT_EXCLUDES = (
+    OUTSIDE_REPORT_SOURCE,
+    "exemplar_extractor",
+    "contradiction_resolution",
+    "cluster_consolidation",
+    "consolidation",
+)
+_REPLACEMENT_TIMEOUT = 30
 # How long access counting waits for one row lock before it drops its batch (``track_access``).
 _TRACK_ACCESS_LOCK_MS = 1000
 # How long access counting waits, in all, for the rows its first statement skipped (``track_access``).
@@ -485,6 +494,7 @@ class FactManager:
         # F027: LLM client for write-time supersession classifier
         self._llm: LLMClient | None = None
         self._llm_model: str = "claude-haiku-5-5"
+        self._replacement_tasks: set[asyncio.Task] = set()
         # F047: Actionability classifier for write-time verdict
         self._actionability_classifier = actionability_classifier
         # F056 #377: Settings injected so _find_duplicate can read
@@ -1944,6 +1954,10 @@ class FactManager:
             utility_override = await self._admission_controller.precompute_utility(input)
 
         if session is None:
+            mode = getattr(self._settings, "fact_replacement_mode", "off")
+            batch = None
+            if mode in ("shadow", "on") and self._llm is not None and input.source not in _REPLACEMENT_EXCLUDES:
+                batch = replacement.Batch(mode)
             async with self.db.session() as session:
                 try:
                     result = await self._learn(
@@ -1956,9 +1970,9 @@ class FactManager:
                         utility_override=utility_override,
                         precomputed_embedding=precomputed_embedding,
                         unjudged_ids=unjudged_ids,
+                        replacement_batch=batch,
                     )
                     await session.commit()
-                    return result
                 finally:
                     # codex P2 round 2: _learn's in-txn cache=None (at either
                     # entity-write site) can be undone by a concurrent
@@ -2007,6 +2021,11 @@ class FactManager:
                         self._invalidate_exemplar_cache()
                     if input.source == OUTSIDE_REPORT_SOURCE:
                         self._no_outside_reports_at = None
+            if batch and batch.older and isinstance(result, FactDetail) and result.active and not result.superseded_by:
+                task = asyncio.create_task(self._check_replacements(batch))
+                self._replacement_tasks.add(task)
+                task.add_done_callback(self._replacement_tasks.discard)
+            return result
         # Injected-session callers own their own commit point, so there is no
         # place here to re-invalidate post-commit — the 300s TTL remains the
         # sole staleness bound for this path. No current caller passes
@@ -2065,6 +2084,7 @@ class FactManager:
         utility_override: float | None = None,
         precomputed_embedding: list[float] | None = None,
         unjudged_ids: list[UUID] | None = None,
+        replacement_batch: replacement.Batch | None = None,
     ) -> FactDetail | FactRejected:
         # F086: exemplar facts (utterance/label ICL pairs) are stored verbatim
         # with an intentionally identical subject and subject_key=None. They must
@@ -2575,6 +2595,9 @@ class FactManager:
         # post-insert _find_contradiction scan (safe_excludes, below) does
         # not re-discover and re-decrement the same already-flagged pair.
         keep_both_ids: list[UUID] = []
+        # The wider check must not overrule another resolver, even when its judgment kept both
+        # without a warning (for example a refinement). Leave the original high band unchanged.
+        resolved = replacement_batch.resolved if replacement_batch is not None else None
         new_fact_lost = False  # codex r11: set True when either resolver deactivates the new fact
         # Exact-day dates: a row naming a different event period is a separate fact, never a conflict.
         resolve_excludes = [*exclude_ids, *period_ids]
@@ -2625,6 +2648,7 @@ class FactManager:
                 new_event_date=input.event_date,
                 exclude_ids=resolve_excludes,
                 keep_both_ids=keep_both_ids,
+                resolved=resolved,
                 new_category=input.category,
                 new_interval=Interval(input.valid_from, input.valid_to),
             )
@@ -2642,6 +2666,7 @@ class FactManager:
                 session,
                 resolve_excludes,
                 keep_both_ids=keep_both_ids,
+                resolved=resolved,
             )
 
         await self._emit_event(
@@ -2670,6 +2695,8 @@ class FactManager:
                 safe_excludes = (
                     resolve_excludes + [fact.id] + ([routed_dupe_id] if routed_dupe_id else []) + keep_both_ids
                 )
+                if replacement_batch is not None:
+                    replacement_batch.new = replacement.Note.read(fact)
                 contradiction = await self._find_contradiction(
                     embedding,
                     fact.content,
@@ -2679,6 +2706,7 @@ class FactManager:
                     new_event_date=input.event_date,
                     # The row, not the input: a late arrival was closed above.
                     new_interval=Interval(fact.valid_from, fact.valid_to),
+                    replacement_batch=replacement_batch,
                 )
                 if contradiction is not None:
                     contradiction_warning = contradiction
@@ -2699,6 +2727,63 @@ class FactManager:
             detail.contradiction_warning = contradiction_warning
         return detail
 
+    async def _check_replacements(self, batch: replacement.Batch) -> None:
+        """The save has committed and released its connection. Any failure keeps both facts."""
+        new = batch.new
+        try:
+            if new is None or self._llm is None or self._settings.fact_replacement_mode != batch.mode:
+                return
+            if not self._key_budget_ok():
+                return
+            async with asyncio.timeout(_REPLACEMENT_TIMEOUT):
+                model, decisions = await replacement.judge(
+                    self._llm,
+                    self._settings.background_model,
+                    new,
+                    batch.older,
+                )
+            if not decisions or self._settings.fact_replacement_mode == "off":
+                return
+
+            async with self.db.session() as session:
+                # Never promote a watch-only batch to a write, including during a live setting change.
+                apply = batch.mode == self._settings.fact_replacement_mode == "on"
+                pairs = list(zip(batch.older, decisions, strict=True))
+                targets = [old.id for old, decision in pairs if decision.replaces]
+                locked = await self._lock_pair(session, new.id, *targets) if apply and targets else {}
+                for old, decision in pairs:
+                    action = "would_replace" if decision.replaces else "kept"
+                    if apply and decision.replaces:
+                        action = "skipped"
+                        if (
+                            self._matches_snapshot(locked.get(new.id), new)
+                            and self._matches_snapshot(locked.get(old.id), old)
+                            and await self.apply_supersession(new.id, old.id, session)
+                        ):
+                            action = "superseded"
+                    await self._emit_event(
+                        session,
+                        "fact_replacement",
+                        {
+                            "old_id": str(old.id),
+                            "new_id": str(new.id),
+                            "model": model,
+                            "mode": batch.mode,
+                            "action": action,
+                            **decision._asdict(),
+                        },
+                    )
+                # A downgrade while acquiring locks or writing must also cancel the whole change.
+                if apply and self._settings.fact_replacement_mode != "on":
+                    return
+                await session.commit()
+        except Exception:
+            logger.warning("Replacement check failed after save, keeping both facts", exc_info=True)
+
+    @staticmethod
+    def _matches_snapshot(row: Fact | None, note: replacement.Note) -> bool:
+        return row is not None and row.active and row.superseded_by is None and replacement.Note.read(row) == note
+
     async def _find_contradiction(
         self,
         embedding: list[float],
@@ -2708,6 +2793,7 @@ class FactManager:
         new_fact_id: UUID | None = None,
         new_event_date: date | None = None,
         new_interval: Interval | None = None,
+        replacement_batch: replacement.Batch | None = None,
     ) -> ContradictionWarning | None:
         """Detect potential contradictions: similar embedding (0.85-0.95) but different content.
 
@@ -2733,7 +2819,7 @@ class FactManager:
 
         new_interval = new_interval or Interval(None, None)
         exact_days = self._exact_days_on()
-        period_cols = " event_date, valid_from, valid_to," if exact_days else ""
+        columns = "id, content, event_date, valid_from, valid_to" if exact_days else "id, content"
         scan_limit = 5 if exact_days else 1
         # Move rules: different starts above the band were never confirmed as duplicates, so they are judged here.
         sim_max_clause = (
@@ -2770,15 +2856,27 @@ class FactManager:
         # Codex r13 (F086): exemplar rows must NEVER be a contradiction CANDIDATE
         # (symmetric half of FIX 1). source IS DISTINCT FROM keeps NULL-source
         # normal facts in scope.
+        # One nearest-neighbour scan. Only its original upper band can warn or lower confidence.
+        # Keep the old source rules there, even for a source ineligible for the wider batch.
+        wider = ""
+        limit = scan_limit
+        if replacement_batch is not None:
+            columns = ", ".join(replacement.Note._fields)
+            limit = 8
+            wider = """
+                OR (1 - (@vector <=> CAST(:embedding AS vector)) >= 0.5
+                    AND superseded_by IS NULL
+                    AND (source IS NULL OR source != ALL(CAST(:omit_sources AS text[]))))"""
+            params["omit_sources"] = list(_REPLACEMENT_EXCLUDES)
         sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
-            SELECT id, content,{period_cols}
+            SELECT {columns},
                    1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
               AND active = true
               AND @vector IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
-              AND 1 - (@vector <=> CAST(:embedding AS vector)) > :sim_min
+              AND (1 - (@vector <=> CAST(:embedding AS vector)) > :sim_min {wider})
               {sim_max_clause}
               AND (CAST(:new_event_date AS date) IS NULL OR event_date IS NULL
                    OR event_date = CAST(:new_event_date AS date))
@@ -2789,11 +2887,23 @@ class FactManager:
                             OR COALESCE(CAST(:new_valid_to AS date), DATE 'infinity') < valid_from))
               {exclude_clause}
             ORDER BY @vector <=> CAST(:embedding AS vector)
-            LIMIT {scan_limit}
+            LIMIT {limit}
         """)
 
         result = await session.execute(sql, params)
-        rows = result.all() if exact_days else []  # the batch, for both neighbours of a move
+        rows = result.all() if exact_days or replacement_batch is not None else []
+        if replacement_batch is not None:
+            for candidate in rows:
+                if candidate.similarity > params["sim_min"] or candidate.id in replacement_batch.resolved:
+                    continue
+                if self.periods_differ(candidate.content, new_content, candidate, new_interval):
+                    continue
+                new = replacement_batch.new
+                if new is None or self._pick_contradiction_winner(candidate, new) is not new:
+                    continue
+                if self._compare(candidate, new_interval, candidate.content, new_content) == "confirm":
+                    replacement_batch.older.append(replacement.Note.read(candidate))
+            rows = [r for r in rows if r.similarity > params["sim_min"]][:scan_limit]
         if exact_days:
             # A row naming a different event period is never a contradiction, so it must not
             # hide the next one: the nearest eligible row of a small batch is judged, once.
@@ -2817,6 +2927,8 @@ class FactManager:
                 and self._compare(row, new_interval, row.content, new_content) == "adjudicate"
             ):
                 row = self._closest_start(rows, new_interval, new_content, row.valid_from > new_interval.valid_from)
+        elif replacement_batch is not None:
+            row = next(iter(rows), None)
         else:
             row = result.first()
         if row is None:
@@ -3083,6 +3195,7 @@ class FactManager:
         keep_both_ids: list[UUID] | None = None,
         new_category: str | None = None,
         new_interval: Interval | None = None,
+        resolved: set[UUID] | None = None,
     ) -> bool:
         """Supersede older facts with same subject AND similar content (006.2).
 
@@ -3245,6 +3358,8 @@ class FactManager:
             if live.value(old) is not None:
                 similarity = self._cosine_similarity(embedding, live.value(old))
                 if similarity > _supersession_threshold:
+                    if resolved is not None:
+                        resolved.add(old.id)
                     # F027: LLM disambiguation for ambiguous range. Fail
                     # closed: without a confident verdict both facts stay.
                     # Move rules: different starts are judged at any similarity, never replaced unjudged.
@@ -5194,6 +5309,7 @@ class FactManager:
         session: AsyncSession,
         exclude_ids: list[UUID],
         keep_both_ids: list[UUID] | None = None,
+        resolved: set[UUID] | None = None,
     ) -> bool:
         """064 R2.1/R2.2: same-(subject_key, attribute_key) conflict resolution.
 
@@ -5245,6 +5361,8 @@ class FactManager:
                 continue  # move rules: a visit or a stay beside a state, never judged against it
             if input.event_date is not None and old.event_date is not None and input.event_date != old.event_date:
                 continue  # F075 precedence: distinct events, never supersede
+            if resolved is not None:
+                resolved.add(old.id)
             if not self._key_budget_ok():
                 logger.warning("R2: key-conflict classifier hourly budget spent — deferring to sleep sweep")
                 return False

@@ -815,7 +815,14 @@ class Settings(BaseSettings):
         ge=1,
         description="The most older facts about the same detail compared with each new fact.",
     )
-    # RC-5: hourly in-process cap on key-conflict classifier (Haiku) calls; 0 disables the cap.
+    fact_replacement_mode: Literal["off", "shadow", "on"] = Field(
+        default="shadow",
+        description=(
+            "Watch only records which older facts a new fact would replace, even with different wording. "
+            "On also retires those facts."
+        ),
+    )
+    # Shared hourly cap for key conflicts and replacement batches. Zero disables the cap.
     supersession_classifier_max_per_hour: int = Field(
         default=500,
         ge=0,

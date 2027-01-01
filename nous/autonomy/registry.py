@@ -2217,6 +2217,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Facts: when a new one replaces an old one",
         Setting("fact_supersession_threshold", "Likeness that replaces an older fact", "", 0.0, 1.0),
         Setting("same_slot_conflict_routing_enabled", "Judge differing values of one detail"),
+        Setting("fact_replacement_mode", "Check for replacements across different subjects"),
         Setting("supersession_classifier_max_per_hour", "Replacement checks per hour", "per hour", 1, 100000),
         Setting("supersession_key_resolution_enabled", "Settle same-detail conflicts when saving"),
         Setting(
