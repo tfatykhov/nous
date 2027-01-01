@@ -66,6 +66,7 @@ from nous.config import Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
 from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
+from nous.heart.job_runs import MAIL_KEY
 from nous.heart.profile_card import PROFILE_CORE_TAG
 from nous.heart.profile_card import TIER1_CATEGORIES as PROFILE_CATEGORIES
 from nous.heart.result_memory import schedule_subtask_memory
@@ -4218,6 +4219,24 @@ _TASK_ID_PREFIX_RE = re.compile(r"[0-9a-fA-F-]{1,36}")
 # How many characters of each match's task text an ambiguous prefix's error shows.
 _TASK_PREFIX_MATCH_TEXT_CHARS = 60
 
+# Both task listings (the list_tasks tool and its run_python helper) show this instead of the report of a run that
+# opened mail from an unverified sender (MAIL_KEY on its row). A listing does not lock the turn, so it shows no mail.
+MAIL_REPORT_LEFT_OUT = (
+    "Report left out: it holds mail from an unverified sender. The owner can open it from its update."
+)
+# The columns the run_python helper keeps for such a run; every other column is None (an allowlist, so a column
+# added later stays out).
+_MAIL_RUN_KEPT = frozenset({"id", "task", "status", "created_at", "started_at", "completed_at"})
+
+
+def _read_mail(st: Any) -> bool:
+    """Whether the subtask row carries the mail mark: the key's presence, as SubtaskManager reads it."""
+    return isinstance(st.metadata_, dict) and MAIL_KEY in st.metadata_
+
+
+def _task_time(at: datetime | None) -> str:
+    return at.strftime("%Y-%m-%d %H:%M UTC") if at else "N/A"
+
 
 def _is_task_id_prefix(task_id: object) -> bool:
     """Whether cancel_task reads ``task_id`` as an id prefix: hex with optional hyphens, at most 36 characters
@@ -4852,7 +4871,12 @@ def create_subtask_tools(
                 lines.append("=== Subtasks ===")
                 for st in subtasks:
                     line = f"- [{st.status}] {st.id} | {st.task[:80]}"
-                    if st.status == "completed" and st.result:
+                    if _read_mail(st):
+                        line += (
+                            f"\n  Created: {_task_time(st.created_at)}, started: {_task_time(st.started_at)}, "
+                            f"completed: {_task_time(st.completed_at)}\n  {MAIL_REPORT_LEFT_OUT}"
+                        )
+                    elif st.status == "completed" and st.result:
                         line += f"\n  Result: {st.result}"
                     elif st.status == "failed" and st.error:
                         line += f"\n  Error: {st.error}"
@@ -6040,7 +6064,14 @@ def create_programmatic_tools(
 
         async def _list_tasks(status: str | None = None) -> list[dict]:
             results = await heart.subtasks.list(status=status)
-            return [{c.key: getattr(r, c.key) for c in Subtask.__mapper__.column_attrs} for r in results]
+            rows = []
+            for r in results:
+                row = {c.key: getattr(r, c.key) for c in Subtask.__mapper__.column_attrs}
+                if _read_mail(r):
+                    row = {k: v if k in _MAIL_RUN_KEPT else None for k, v in row.items()}
+                    row["result"] = MAIL_REPORT_LEFT_OUT
+                rows.append(row)
+            return rows
 
         async def _learn_fact(
             content: str,

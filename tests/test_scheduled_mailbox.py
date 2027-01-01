@@ -610,3 +610,113 @@ async def test_the_job_run_query_carries_the_mark(job_env):  # noqa: F811
     plain = await make_run(env, s, outcome="failed", age_hours=2)
     runs = {r.subtask_id: r.mail for r in await env.heart.job_runs.scored_runs(s.id.hex)}
     assert runs == {marked.id: True, plain.id: False}
+
+
+# --- review round 2 (PR #1298): the task listings leave out the report of a marked run ---------------------------
+
+
+def _rows():
+    """A marked completed row, a marked failed row (the key present but False: the presence marks it) and a plain
+    row, as ``heart.subtasks.list`` returns them."""
+    from datetime import UTC, datetime
+
+    from nous.heart.job_runs import MAIL_KEY
+    from nous.storage.models import Subtask
+
+    at = datetime(2026, 12, 31, 7, 0, tzinfo=UTC)
+
+    def row(status, meta, word):
+        return Subtask(
+            id=uuid4(),
+            agent_id="a",
+            task=f"Read the mail {word}",
+            status=status,
+            metadata_=meta,
+            result=f"RESULT-{word} wire money",
+            error=f"ERROR-{word} stranger",
+            report_jsonb={"summary": f"JSON-{word}"},
+            worker_id=f"WORKER-{word}",
+            created_at=at,
+            started_at=at,
+            completed_at=at,
+            attempts=1,
+        )
+
+    return [
+        row("completed", {"schedule_id": SCHEDULE, MAIL_KEY: True}, "A"),
+        row("failed", {"schedule_id": SCHEDULE, MAIL_KEY: False}, "B"),
+        row("completed", {"schedule_id": SCHEDULE}, "C"),
+    ]
+
+
+def _listing_env(mailbox, rows):
+    from nous.api.tools import create_programmatic_tools, create_subtask_tools
+
+    heart = SimpleNamespace(
+        subtasks=SimpleNamespace(list=AsyncMock(return_value=rows)),
+        schedules=SimpleNamespace(list=AsyncMock(return_value=[])),
+    )
+    d = mailbox.dispatcher
+    d.register(
+        "list_tasks",
+        create_subtask_tools(heart, mailbox.settings)["list_tasks"],
+        {"type": "object", "properties": {"status": {"type": "string"}}},
+    )
+    d.register(
+        "run_python",
+        create_programmatic_tools(AsyncMock(), heart, mailbox.settings)["run_python"],
+        {"type": "object", "properties": {"code": {"type": "string"}}},
+    )
+    return d
+
+
+def _left_out(text, word):
+    return not any(f"{kind}-{word}" in text for kind in ("RESULT", "ERROR", "JSON", "WORKER"))
+
+
+async def test_list_tasks_leaves_out_the_report_of_a_marked_run_and_keeps_the_chat_free(mailbox):
+    from nous.api.tools import MAIL_REPORT_LEFT_OUT
+
+    rows = _rows()
+    chat = ExecutionContext(kind="interactive")
+    text, error = await _listing_env(mailbox, rows).dispatch("list_tasks", {}, context=chat)
+    assert not error and _left_out(text, "A") and _left_out(text, "B")
+    assert text.count(MAIL_REPORT_LEFT_OUT) == 2 and "owner can open it from its update" in MAIL_REPORT_LEFT_OUT
+    a, b, c = (text.index(str(r.id)) for r in rows)
+    assert (
+        f"- [completed] {rows[0].id} | Read the mail A" in text and f"- [failed] {rows[1].id} | Read the mail B" in text
+    )
+    assert text[a:b].count("2026-12-31 07:00") == 3  # its times
+    # The plain row is as before: its first line and its full result.
+    assert f"- [completed] {rows[2].id} | Read the mail C\n  Result: RESULT-C wire money" in text[c - 14 :]
+    # The listing does not lock the turn: a call the lock refuses is still authorized.
+    assert not chat.mail.opened and not chat.mail.unknown
+    r = _runner()
+    assert r._authorize_tool_call(chat, "cancel_task", frozenset({"cancel_task"}), "s", {"task_id": "x"}) is None
+    chat.read_mail_report()
+    assert r._authorize_tool_call(chat, "cancel_task", frozenset({"cancel_task"}), "s", {"task_id": "x"})
+
+
+async def test_the_python_list_tasks_leaves_out_the_report_of_a_marked_run_and_keeps_the_chat_free(mailbox):
+    from nous.api.tools import MAIL_REPORT_LEFT_OUT
+    from nous.storage.models import Subtask
+
+    rows = _rows()
+    chat = ExecutionContext(kind="interactive")
+    code = "result = json.dumps(list_tasks(), default=str)"
+    text, error = await _listing_env(mailbox, rows).dispatch("run_python", {"code": code}, context=chat)
+    assert not error, text
+    got = json.loads(text)
+    keys = [c.key for c in Subtask.__mapper__.column_attrs]
+    assert all(list(d) == keys for d in got)  # a script that reads a key does not crash
+    assert _left_out(text, "A") and _left_out(text, "B")
+    for d, r in zip(got[:2], rows[:2], strict=True):
+        kept = {"id": str(r.id), "task": r.task, "status": r.status, "result": MAIL_REPORT_LEFT_OUT}
+        kept |= {k: str(getattr(r, k)) for k in ("created_at", "started_at", "completed_at")}
+        assert {k: v for k, v in d.items() if v is not None} == kept
+    plain = rows[2]
+    assert got[2] == json.loads(json.dumps({k: getattr(plain, k) for k in keys}, default=str))  # every column
+    assert not chat.mail.opened and not chat.mail.unknown
+    assert (
+        _runner()._authorize_tool_call(chat, "cancel_task", frozenset({"cancel_task"}), "s", {"task_id": "x"}) is None
+    )
