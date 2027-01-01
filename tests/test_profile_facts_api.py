@@ -192,7 +192,7 @@ class TestFactEditEndpoints:
             old = await heart.learn(FactInput(content="Tim prefers Fahrenheit for all temperature readings", category="preference", subject="Tim-temp", confidence=0.8), session=session)
             await session.commit()
         resp = await client.put(f"/facts/{old.id}", json={
-            "content": "Tim prefers Celsius for all temperature readings",
+            "content": "Tim prefers Kelvin",
             "subject": "Tim-temp",
         })
         assert resp.status_code == 200
@@ -202,7 +202,7 @@ class TestFactEditEndpoints:
         listing = (await client.get("/profile/facts")).json()
         by_id = {f["id"]: f for f in listing["facts"]}
         new = by_id[body["new_fact_id"]]
-        assert new["content"] == "Tim prefers Celsius for all temperature readings"
+        assert new["content"] == "Tim prefers Kelvin"
         assert new["category"] == "preference"      # inherited from target (no body category)
         assert abs(new["confidence"] - 0.8) < 1e-6  # preserved, NOT clobbered to 1.0
         assert str(old.id) not in by_id             # old is inactive

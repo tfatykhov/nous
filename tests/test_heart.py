@@ -451,7 +451,7 @@ async def test_events_emitted(heart, db):
         assert found, "episode_started event not found with correct episode_id"
 
         # Inside the session block: after it closes, a reuse opens a transaction only gc releases
-        # Learn a fact — should emit fact_learned (content must be >= 30 chars)
+        # Learn a fact — should emit fact_learned
         await heart.learn(
             _fact_input(content="Event emission test fact for verifying event bus"),
             session=session,
@@ -473,11 +473,11 @@ async def test_events_emitted(heart, db):
 
 
 async def test_fact_minimum_content_rejected(heart, session):
-    """Content shorter than 30 chars -> FactRejected."""
+    """Content shorter than 15 chars -> FactRejected."""
     from nous.heart.schemas import FactRejected
 
     result = await heart.learn(
-        _fact_input(content="for: CORPGEN"),
+        _fact_input(content="A" * 14),
         session=session,
     )
     assert isinstance(result, FactRejected)
@@ -485,23 +485,22 @@ async def test_fact_minimum_content_rejected(heart, session):
 
 
 async def test_fact_minimum_content_boundary(heart, session):
-    """Content exactly 30 chars -> accepted (not rejected)."""
+    """Content exactly 15 chars -> accepted (not rejected)."""
     from nous.heart.schemas import FactRejected
 
-    content_30 = "A" * 30  # exactly 30 characters
     result = await heart.learn(
-        _fact_input(content=content_30),
+        _fact_input(content="A" * 15),
         session=session,
     )
     assert not isinstance(result, FactRejected)
 
 
 async def test_fact_minimum_content_whitespace(heart, session):
-    """Content with whitespace padding that strips to < 30 chars -> rejected."""
+    """Content with whitespace padding that strips to < 15 chars -> rejected."""
     from nous.heart.schemas import FactRejected
 
     result = await heart.learn(
-        _fact_input(content="   short   "),
+        _fact_input(content="   padded text   "),
         session=session,
     )
     assert isinstance(result, FactRejected)

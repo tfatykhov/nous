@@ -456,7 +456,7 @@ def _make_settings(*, flag_on: bool = False, **kw):
         "enumerative_max_chunks_per_episode": 200,
         "enumerative_extraction_max_per_hour": 1000,
         "enumerative_min_content_chars": 15,
-        "fact_min_content_chars": 30,
+        "fact_min_content_chars": 15,
         "fact_dedup_threshold": 0.92,
         "episode_chunk_size": 600,
         "episode_chunk_overlap": 80,
@@ -1284,14 +1284,11 @@ async def test_enumerative_budget_persists_across_episodes(monkeypatch):
 
 
 @pytest.mark.postgres_only
-async def test_enumerative_min_chars_floor_applies_to_enumerative_source_only(heart, session):
-    """_learn rejects a 20-char fact from source='fact_extractor' (floor 30)
-    but accepts a 20-char fact from source='enumerative_extractor' (floor 15).
-
-    Exercises the REAL gate in FactManager._learn, not a local replica.
-    Content is 20 chars: above enumerative floor (15) but below standard floor (30).
-    """
+async def test_enumerative_min_chars_floor_applies_to_enumerative_source_only(heart, session, monkeypatch):
+    """Raising the ordinary minimum does not change the enumerative minimum."""
     from nous.heart.schemas import FactRejected
+
+    monkeypatch.setattr(heart.facts._settings, "fact_min_content_chars", 30)
 
     # 20 chars — "Bob owns the red car" = B-o-b(3)+ (4)+o-w-n-s(8)+ (9)+t-h-e(12)
     #            + (13)+r-e-d(16)+ (17)+c-a-r(20)

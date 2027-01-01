@@ -419,10 +419,10 @@ class TestUtilityLLM:
             llm_client=mock_client,
         )
         await ctrl._score_utility(_fact())
-        call_args = mock_client.complete.call_args
-        prompt = call_args.kwargs.get("prompt", "") or call_args.args[0] if call_args.args else ""
-        # Check for calibration anchors
-        assert "0.9" in str(call_args) or "birthday" in str(call_args)
+        prompt = mock_client.complete.call_args.kwargs["prompt"]
+        assert '"Tim\'s birthday is March 15" -> 0.9' in prompt
+        assert '"Tim has had a sore back since Monday" -> 0.8' in prompt
+        assert '"Tim has a medical test next Tuesday" -> 0.8' in prompt
 
 
 # ---------------------------------------------------------------------------
