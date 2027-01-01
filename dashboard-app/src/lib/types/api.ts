@@ -1574,6 +1574,16 @@ export interface RetrievalData {
   sampled_count: number;
 }
 
+export type RetrievalSent = {
+  reason: 'off' | 'not_found' | 'expired' | 'private_mail' | 'not_recorded';
+} | {
+  call: Pick<ModelCallRow, 'id' | 'started_at' | 'purpose' | 'model' | 'input_total' | 'output_tokens'
+    | 'input_uncached' | 'cache_read' | 'cache_write'>;
+  sections: { name: string; text: string; memory: boolean; block: number; tokens_est: number }[];
+  blocks: { messages?: string[]; tools?: string[]; response?: string[] };
+  result: string | null;
+};
+
 export interface RetrievalDetail extends Omit<RetrievalEntry, 'has_candidates'> {
   /** null when this retrieval was not sampled — NOT the same as "found nothing". */
   candidates_by_disposition: Record<string, RetrievalCandidate[]> | null;

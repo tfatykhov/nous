@@ -1,0 +1,174 @@
+"""Connect one retrieval to its stored model request without recording another copy."""
+
+import json
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import text
+
+from nous.api.tool_classes import google_tool
+from nous.api.work_view_dashboard import _set_timeout
+from nous.observability.model_calls import MAIN_LOOP_PURPOSES, parse_system_sections
+
+_TURN_PURPOSES = sorted(MAIN_LOOP_PURPOSES - {"action_gate", "reflection"})
+_MEMORY = {
+    "user_profile",
+    "working_memory",
+    "related_decisions",
+    "relevant_facts",
+    "entity_profiles",
+    "session_profile",
+    "known_procedures",
+    "procedure_catalog",
+    "recommended_procedures",
+    "past_episodes",
+    "recent_conversations",
+}
+
+# The same turn number can occur again after compaction. A later context build ends this
+# window, even when the original call was never logged. Do not skip a call with missing text.
+_NEXT_CALL = text("""
+    SELECT c.id, c.model, c.purpose, c.started_at, c.input_total, c.output_tokens,
+           c.input_uncached, c.cache_read, c.cache_write,
+           c.started_at < now() - :days * interval '1 day' AS expired
+    FROM nous_system.model_call_log c
+    WHERE c.agent_id = :agent AND c.session_id = :sid AND c.turn_number = :turn
+      AND c.started_at > :at AND c.purpose = ANY(:purposes)
+      AND (:path <> 'context' OR cardinality(c.sections_present) > 0)
+      AND NOT EXISTS (
+          SELECT 1 FROM nous_system.retrieval_log r
+          WHERE r.agent_id = c.agent_id AND r.session_id = c.session_id AND r.turn_number = c.turn_number
+            AND r.path = 'context' AND r.id <> :entry AND r.timestamp > :at AND r.timestamp <= c.started_at
+      )
+    ORDER BY c.started_at LIMIT 2
+""")
+
+
+async def _missing(database, agent, sid, call, days):
+    if days > 0 and call["expired"]:
+        return "expired"
+    # The recorder omits the private flag. Earlier turns' mail can still be in the messages.
+    async with database.session() as session:
+        await _set_timeout(session)
+        tools = await session.execute(
+            text("""SELECT DISTINCT tool_name FROM nous_system.tool_call_log
+                    WHERE agent_id = :agent AND session_id = :sid AND started_at < :at"""),
+            {"agent": agent, "sid": sid, "at": call["started_at"]},
+        )
+        if any(name == "read_email" or google_tool(name) for name in tools.scalars()):
+            return "private_mail"
+    return "not_recorded"
+
+
+def _tool_result(messages: list[str], path: str, query: str) -> str | None:
+    """Only the final assistant/tool exchange is evidence. Earlier messages can repeat the same query."""
+    if len(messages) != 2:
+        return None
+    try:
+        request, reply = map(json.loads, messages)
+    except ValueError:  # a stored message cut at the recording limit
+        return None
+    if not all(isinstance(m, dict) and isinstance(m.get("content"), list) for m in (request, reply)):
+        return None
+    if request.get("role") != "assistant" or reply.get("role") != "user":
+        return None
+    uses = []
+    for block in request["content"]:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        args = block.get("input")
+        if not isinstance(args, dict):
+            continue
+        if path == "pipeline" and block.get("name") == "recall_deep" and query and args.get("query") == query:
+            uses.append(block.get("id"))
+        if path == "script" and block.get("name") == "run_python" and "recall_deep" in str(args.get("code")):
+            uses.append(block.get("id"))
+    if len(uses) != 1 or not uses[0]:
+        return None
+    results = [
+        block.get("content")
+        for block in reply["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id") == uses[0]
+    ]
+    if len(results) != 1:
+        return None
+    result = results[0]
+    if isinstance(result, str):
+        return result
+    if isinstance(result, list) and all(
+        isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) for b in result
+    ):
+        return "".join(b["text"] for b in result)
+    return None
+
+
+async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) -> dict[str, Any] | None:
+    async with database.session() as session:
+        await _set_timeout(session)
+        row = (
+            await session.execute(
+                text("""SELECT path, query, session_id, turn_number, timestamp FROM nous_system.retrieval_log
+                    WHERE agent_id = :agent AND id = :id"""),
+                {"agent": agent, "id": entry_id},
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        if not store:
+            return {"reason": "off"}
+        # Older rows used the background INSERT time. Only a context may need to
+        # reach back. A tool retrieval must never match the preceding exchange.
+        lower = row.timestamp - timedelta(seconds=1) if row.path == "context" else row.timestamp
+        calls = (
+            (
+                await session.execute(
+                    _NEXT_CALL,
+                    {
+                        "agent": agent,
+                        "sid": row.session_id,
+                        "turn": row.turn_number,
+                        "at": lower,
+                        "entry": entry_id,
+                        "purposes": _TURN_PURPOSES,
+                        "path": row.path,
+                        "days": days,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+    if not calls or (len(calls) == 2 and calls[0]["started_at"] == calls[1]["started_at"]):
+        return {"reason": "not_found"}
+    call = dict(calls[0])
+    call_id = call["id"]
+    # The text store opens its own sessions. Release the lookup connection before reading it.
+    blocks = await store.load(call_id)
+    if not blocks:
+        return {"reason": await _missing(database, agent, row.session_id, call, days)}
+
+    result = None
+    if row.path != "context":
+        result = _tool_result(blocks.get("messages", [])[-2:], row.path, row.query)
+        if result is None:
+            return {"reason": "not_found"}
+
+    # One copy of each system block in the response. The memory view filters these same slices.
+    sections = []
+    for index, body in enumerate(blocks.pop("system", [])):
+        ordered: list[tuple[str, str]] = []
+        parse_system_sections(body, ordered=ordered)
+        for name, value in ordered:
+            sections.append(
+                {
+                    "name": name,
+                    "text": value,
+                    "memory": name in _MEMORY,
+                    "tokens_est": len(value) // 4,
+                    "block": index,
+                }
+            )
+
+    call.pop("expired")
+    call.update(id=str(call_id), started_at=call["started_at"].isoformat())
+    return {"call": call, "sections": sections, "blocks": blocks, "result": result}

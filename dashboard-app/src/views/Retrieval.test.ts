@@ -45,9 +45,9 @@ const DETAIL = {
   expansions: [expansion('seed-a', 'n-1'), expansion('seed-b', 'n-1'), expansion('seed-c', 'n-2')],
 };
 
-function install() {
+function install(sent: unknown = { reason: 'not_found' }, detail = DETAIL) {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const body = url.startsWith('/dashboard/retrieval/') ? DETAIL : url.startsWith('/dashboard/retrieval') ? LIST : null;
+    const body = url.endsWith('/sent') ? sent : url.startsWith('/dashboard/retrieval/') ? detail : url.startsWith('/dashboard/retrieval') ? LIST : null;
     if (!body) return { ok: false, status: 404, json: async () => ({}) } as Response;
     return { ok: true, status: 200, json: async () => body } as Response;
   }));
@@ -56,6 +56,9 @@ function install() {
 async function openDetail(container: HTMLElement) {
   await waitFor(() => expect(container.querySelector('button.rrow')).not.toBeNull());
   await fireEvent.click(container.querySelector('button.rrow')!);
+  const found = await screen.findByText('How it was found');
+  expect(found.parentElement?.hasAttribute('open')).toBe(false);
+  await fireEvent.click(found);
   await screen.findByRole('heading', { name: 'Candidates' });
 }
 
@@ -101,7 +104,7 @@ describe('Retrieval on the paper look', () => {
     install();
     const { container } = render(Retrieval);
     await openDetail(container);
-    const summaries = Array.from(container.querySelectorAll('details > summary'));
+    const summaries = Array.from(container.querySelectorAll('.found details > summary'));
     expect(summaries.length).toBe(13 + 3); // a group per disposition, one per seed
     for (const s of summaries) expect(s.classList.contains('disp-head') || s.classList.contains('seed-head')).toBe(true);
     const css = styleBlocks(SRC);
@@ -170,5 +173,80 @@ describe('Retrieval on the paper look', () => {
     expect(css).toMatch(/\.rrow-meta > \* \{ white-space: nowrap; \}/);
     // A summary's marker aligns with the first line of its row (the row's baseline), not the middle of a wrapped row.
     expect(css).not.toMatch(/\.sum-row \{[^}]*vertical-align: middle/);
+  });
+});
+
+const note = 'snippet 0 <script>alert(1)</script> ' + 'long'.repeat(170) + ' last word';
+const sent = {
+  call: { id: 'synthetic', model: 'test-model', started_at: T, purpose: 'chat', input_total: 2048 },
+  sections: [
+    { name: 'identity', memory: false, text: '## Identity\nA helper\n\n', tokens_est: 6, block: 0 },
+    { name: 'relevant_facts', memory: true, text: '## Relevant Facts\n- ' + note, tokens_est: 120, block: 0 },
+  ],
+  blocks: {
+    messages: [JSON.stringify({ role: 'user', content: 'First line\nSecond line [base64 1024 bytes]' })],
+    tools: ['tool definitions'],
+    response: ['[REDACTED] reply [truncated 300 chars]'],
+  },
+  result: null,
+};
+
+describe('Stored retrieval text', () => {
+  it('loads only on open, shows complete escaped memory, and jumps from the candidate', async () => {
+    install(sent);
+    const { container } = render(Retrieval);
+    const row = await screen.findByRole('button', { name: /reached the model/ });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/sent'))).toBe(false);
+    await fireEvent.click(row);
+    const memory = await screen.findByRole('button', { name: 'Memory only' });
+    expect(memory.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.sent details[open] pre')?.textContent).toContain(note);
+    expect(container.querySelector('.sent script')).toBeNull();
+    expect(container.querySelector('.sent')?.textContent).not.toContain('A helper');
+    expect(container.querySelector('.found')?.hasAttribute('open')).toBe(false);
+    expect(container.querySelector('.sent a')?.getAttribute('href')).toContain('model-calls/c/synthetic');
+    await fireEvent.click(container.querySelector('.jump')!);
+    expect(container.querySelector('.sent mark')?.textContent).toBe('snippet 0');
+  });
+
+  it('shows final text in order with tools closed, role labels, response and recording notices', async () => {
+    install(sent);
+    const { container } = render(Retrieval);
+    await openDetail(container);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Final text' }));
+    const view = container.querySelector('.request')!;
+    expect(Array.from(view.querySelectorAll('pre'), (p) => p.textContent)).toEqual([
+      ...sent.sections.map((s) => s.text), 'First line\nSecond line [base64 1024 bytes]', 'tool definitions',
+      '[REDACTED] reply [truncated 300 chars]',
+    ]);
+    expect(view.querySelector('pre.memory')?.textContent).toContain(note);
+    expect(view.querySelector('details')?.open).toBe(false);
+    expect(view.textContent).toContain('user');
+    for (const notice of ['Attachment replaced.', 'Sensitive text redacted.', 'Cut at the storage limit.']) {
+      expect(view.textContent).toContain(notice);
+    }
+  });
+
+  it('shows only the printed output on script retrievals until Final text is selected', async () => {
+    install({ ...sent, result: 'Printed fruit count' }, { ...DETAIL, path: 'script' });
+    const { container } = render(Retrieval);
+    await openDetail(container);
+    expect(await screen.findByText('The model saw only what the script printed.')).toBeTruthy();
+    expect(container.querySelector('.sent pre')?.textContent).toBe('Printed fruit count');
+    await fireEvent.click(screen.getByText('Final text'));
+    expect(container.querySelector('.request')?.textContent).toContain('A helper');
+  });
+
+  it.each([
+    ['off', 'Model call text recording is off.'],
+    ['expired', 'This request is older than the text retention period.'],
+    ['private_mail', 'No text was stored. This conversation read private mail, and such requests are not stored.'],
+    ['not_recorded', 'Prompt text was not recorded for this call.'],
+    ['not_found', 'No matching model call was found for this retrieval.'],
+  ])('explains %s without hiding the retrieval', async (reason, sentence) => {
+    install({ reason });
+    const { container } = render(Retrieval);
+    await openDetail(container);
+    expect(await screen.findByText(sentence)).toBeTruthy();
   });
 });

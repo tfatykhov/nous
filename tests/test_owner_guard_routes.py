@@ -433,6 +433,7 @@ REST_ROUTE_SET = {
     ("GET", "/dashboard/work/sessions"),
     ("GET", "/dashboard/work/sessions/{session_id}"),
     ("GET", "/dashboard/work/calls/{call_id}/result"),
+    ("GET", "/dashboard/retrieval/{entry_id}/sent"),
     ("GET", "/dashboard/model-calls/{call_id}/blocks/{part}/{ord}"),
     ("GET", "/dashboard/execution/{entry_id}"),
     # F118: the outside judge's numbers, with the judge's sentence on each disagreement
@@ -561,6 +562,7 @@ GUARDED_READS: dict[str, tuple[int, dict[str, object] | None]] = {
     # The stored prompt, response, message and tool-result reads
     "/dashboard/work/sessions": (200, None),
     "/dashboard/work/sessions/abc": (200, {"enabled": False, "session": None, "turns": [], "next_after": None}),
+    "/dashboard/retrieval/abc/sent": (400, {"error": "invalid entry_id"}),
     "/dashboard/work/calls/abc/result": (400, {"error": "call id must be a UUID"}),
     "/dashboard/model-calls/abc/blocks/system/0": (400, {"error": "call id must be a UUID"}),
     "/dashboard/execution/abc": (500, None),

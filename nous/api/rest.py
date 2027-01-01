@@ -3123,6 +3123,26 @@ def create_app(
             logger.error("Dashboard retrieval detail error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
 
+    async def dashboard_retrieval_sent(request: Request) -> JSONResponse:
+        """GET /dashboard/retrieval/{entry_id}/sent — the stored, redacted text sent to the model."""
+        from nous.api.retrieval_sent import retrieval_sent
+
+        entry_id = request.path_params["entry_id"]
+        if not re.fullmatch(r"[0-9a-f]{16}", entry_id):
+            return JSONResponse({"error": "invalid entry_id"}, status_code=400)
+        try:
+            enabled = settings.model_call_log_enabled and settings.model_call_text_enabled
+            data = await retrieval_sent(
+                database, settings.agent_id, entry_id, model_call_text_store if enabled else None,
+                settings.model_call_text_retention_days,
+            )
+            if data is None:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except Exception:
+            logger.warning("dashboard_retrieval_sent: query failed", exc_info=True)
+            return JSONResponse({"error": "work view query failed"}, status_code=500)
+
     # --- F035.6: Consolidation audit diff dashboard ---
 
     async def dashboard_consolidation(request: Request) -> JSONResponse:
@@ -4591,6 +4611,7 @@ def create_app(
         # F091: Retrieval telemetry dashboard
         Route("/dashboard/retrieval", dashboard_retrieval),
         Route("/dashboard/retrieval/{entry_id}", dashboard_retrieval_detail),
+        owner_guard.route("/dashboard/retrieval/{entry_id}/sent", dashboard_retrieval_sent, methods=["GET"]),
         # F036.1: Cache dashboard
         Route("/dashboard/cache", dashboard_cache),
         # F108: Work view

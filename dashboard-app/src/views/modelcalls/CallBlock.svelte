@@ -6,14 +6,14 @@
   // One stored text block of a call, as a disclosure. The body is fetched when the block is first opened (a block
   // that loads open fetches on mount), once; a failed fetch can be retried by closing and opening again. The text
   // came from a model or a user and is shown as a text node only.
-  let { callId, block, title, open = false }: { callId: string; block: ModelCallBlock; title: string; open?: boolean } = $props();
+  let { callId, block, title, open = $bindable(false) }: { callId: string; block: ModelCallBlock | ModelCallBlockBody; title: string; open?: boolean } = $props();
 
   let started = false;
   let body = $state<ModelCallBlockBody | null>(null);
   let failure = $state<'' | 'gone' | 'failed'>('');
 
   async function load() {
-    if (started) return;
+    if (started || 'body' in block) return;
     started = true;
     try {
       body = await apiGet<ModelCallBlockBody>(
@@ -28,16 +28,18 @@
   onMount(() => { if (open) void load(); });
 
   const meta = $derived(
-    block.reused_by > 1
+    'body' in block ? '' : block.reused_by > 1
       ? `about ${block.tokens_est.toLocaleString('en-US')} tokens, sent in ${block.reused_by.toLocaleString('en-US')} calls in the last 7 days`
       : `about ${block.tokens_est.toLocaleString('en-US')} tokens, this call only`,
   );
 </script>
 
-<details class="block" {open} ontoggle={(e) => { if (e.currentTarget.open) { failure = ''; void load(); } }}>
+<details class="block" bind:open ontoggle={(e) => { if (e.currentTarget.open) { failure = ''; void load(); } }}>
   <summary><span class="title">{title}</span><span class="meta">{meta}</span></summary>
   <div class="inner">
-    {#if body}
+    {#if 'body' in block}
+      <pre class="wrap">{block.body}</pre>
+    {:else if body}
       <p class="size">{body.size_chars != null ? body.size_chars.toLocaleString('en-US') : '—'} characters</p>
       <div class="scroll"><pre class="wrap">{body.body}</pre></div>
     {:else if failure === 'gone'}
