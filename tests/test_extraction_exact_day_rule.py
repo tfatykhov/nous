@@ -1,10 +1,10 @@
 """Exact-day dates (temporal_exact_day_dates_enabled, under flag W): the prompts store a
 date only for an exact day (extraction dates, stage 1).
 
-With the switch off every extraction prompt is byte-identical to main at 88692afa under
-every W combination (hashes below were computed there with these same inputs). With it
-on under W, the summarizer and the enumerative extractor carry the one shared rule, and
-the month/year-to-span wording is gone.
+With the switch off the hashes pin each prompt under every W combination. The baseline
+is 88692afa plus the summary instruction to keep a result and its reason together.
+With the switch on under W, the summarizer and the enumerative extractor carry the
+same rule, and the month/year-to-span wording is gone.
 """
 
 from __future__ import annotations
@@ -47,10 +47,10 @@ def _summary_prompt(**flags) -> str:
 def test_w_off_prompts_are_byte_identical_to_main():
     on, off = True, False
     assert _sha(_summary_prompt(temporal_extraction_enabled=on, temporal_intervals_enabled=off)) == (
-        "4ef7e1981e96dc4ff30e091eab83f812423a6f3b37857da790dda35e6190051f"
+        "e19f1f63e93b15fecd3ad3f4cccdd1cce142302e7e65d89fc00faff655d1966f"
     )
     assert _sha(_summary_prompt(temporal_extraction_enabled=off, temporal_intervals_enabled=off)) == (
-        "b487b8d6bd10652be7e8721a0ed6938f18ce8dc1b75f75f7dda385b1d260dee8"
+        "665dced93db17aa180f2e2137224f0dce2e692b927f60eef41c9ad4725becdd6"
     )
     assert _sha(_extraction_prompt("C", intervals=False, ref_time=T0)) == (
         "9453a54647997bcd409059f504ae3ed35f08968c4a741b4caed20a1958a6db3e"
@@ -69,7 +69,7 @@ def test_w_off_prompts_are_byte_identical_to_main():
 def test_w_prompts_with_the_switch_off_are_byte_identical_to_main(switch):
     extra = {} if switch is None else {"temporal_exact_day_dates_enabled": switch}
     summary = _summary_prompt(temporal_extraction_enabled=True, temporal_intervals_enabled=True, **extra)
-    assert _sha(summary) == "0b807893c80702c7afd0b1221109ad0422a90e11d1c22c15a6912395ae6d29df"
+    assert _sha(summary) == "470e264470d3da55feb6c9a14bce7d8dda909a0b1398ee51e7413f803fbdd6e9"
     assert _sha(_extraction_prompt("C", intervals=True, ref_time=T0, exact_days=bool(switch))) == (
         "9b6e6502f15d804bacc650123b9036e7dacf4ed3b983a7c78af630fdeb4852f8"
     )
