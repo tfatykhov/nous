@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from sqlalchemy import String, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from nous.brain import intentions
+from nous.heart.job_runs import MAIL_KEY
 from nous.storage.database import Database
 from nous.storage.models import Goal, GoalSession, Subtask, TeamTask
 from nous.team_task import PRIVATE_READ_KEY, STAMP_KEY
@@ -114,6 +116,35 @@ class SubtaskManager:
             if marked.rowcount != 1:
                 raise ValueError("the team member's run is no longer active")
             await session.commit()
+
+    async def mark_read_mail(self, subtask_id: UUID) -> None:
+        """Record on the run's own row that it opened mail from an unverified sender (``MAIL_KEY``), before the
+        mail reaches its model. Every later write of the row merges its metadata, so the mark stays through a
+        retry, a failure and a timeout. Raises when no row was marked."""
+        async with self._db.session() as session:
+            marked = await session.execute(
+                update(Subtask)
+                .where(Subtask.id == subtask_id, Subtask.agent_id == self._agent_id)
+                .values(metadata_=_merge_metadata({MAIL_KEY: True}))
+            )
+            if marked.rowcount != 1:
+                raise ValueError("the run's row was not found")
+            await session.commit()
+
+    async def read_mail_marks(self, subtask_ids: Sequence[UUID]) -> set[UUID]:
+        """The runs among ``subtask_ids`` whose text may hold unverified mail: marked ones, and (fail closed) rows
+        that cannot be found or whose metadata is not an object. Raises when the read fails."""
+        async with self._db.session() as session:
+            rows = dict(
+                (
+                    await session.execute(
+                        select(Subtask.id, Subtask.metadata_).where(
+                            Subtask.agent_id == self._agent_id, Subtask.id.in_(list(subtask_ids))
+                        )
+                    )
+                ).all()
+            )
+        return {sid for sid in subtask_ids if not isinstance(meta := rows.get(sid), dict) or MAIL_KEY in meta}
 
     async def create(
         self,

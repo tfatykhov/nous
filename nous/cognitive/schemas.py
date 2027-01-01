@@ -273,6 +273,9 @@ class TurnContext(BaseModel):
     interactive: bool = False
     # A team's turn (ExecutionContext.writes_no_memory): nothing is stored from it by itself.
     writes_no_memory: bool = False
+    # The turn shows the text of a run that opened unverified mail (job_runs.MAIL_KEY), or one whose mark cannot be
+    # read: the runner holds it as after a mail read (ExecutionContext.read_mail_report).
+    reads_mail_report: bool = Field(default=False, exclude=True)
 
 
 class ToolResult(BaseModel):

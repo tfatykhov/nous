@@ -19,6 +19,7 @@ from nous import team_task, worker_options
 from nous.api.chat_screens import Screens
 from nous.api.tool_classes import BOX_TOOLS, google_tool
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
+from nous.heart.job_runs import FIX_KEY
 
 ContextKind = Literal[
     "interactive",         # REST /chat, /chat/stream — a person is in the loop
@@ -266,6 +267,8 @@ class ExecutionContext:
     # The owner pressed a next step that Nous had suggested. It has fewer rights than a message in the owner's own
     # words (tool_policy.suggested_step_violation), and what it starts is internal_only.
     suggested_step: bool = False
+    # A check-and-fix run (FIX_KEY on its row): a fire of its schedule that tool_policy.scheduled_run leaves out.
+    job_fix: bool = False
 
     def __post_init__(self) -> None:
         if self.suggested_step and self.kind != "interactive":
@@ -315,6 +318,12 @@ class ExecutionContext:
     def read_google(self, service: str, name: str) -> None:
         self.mail.google.add(service)
         self._read_mail(name)
+
+    def read_mail_report(self) -> None:
+        """The turn shows the report of a run that opened unverified mail (MAIL_KEY): it is held as after an opened
+        mail update."""
+        self.mail.from_update = True
+        self._read_mail("read_email")
 
     def _read_mail(self, name: str) -> None:
         self.mail.opened = self.mail.unknown = True
@@ -431,7 +440,7 @@ class ExecutionContext:
                 solo = team_task.SoloBox(run_id, root_intention_id)
             else:
                 worker_tools = worker_options.LOCKED
-        return cls(
+        ctx = cls(
             kind=kind,
             session_id=session_id,
             parent_session_id=getattr(subtask, "parent_session_id", None) or None,
@@ -453,7 +462,15 @@ class ExecutionContext:
             team_planning=team_task.PLANNING_KEY in meta,
             shared_out=team is not None and meta.get(team_task.SHARED_OUT_KEY) is True,
             review=team is not None and team_task.REVIEW_KEY in meta,
+            job_fix=FIX_KEY in meta,
         )
+        if kind == "scheduled" and isinstance(task := getattr(subtask, "task", None), str):
+            from nous.handlers.schedule_guard import RECEIPT_START
+
+            # The links of the schedule's own text are lookups after a mail read, as the owner's words are in chat.
+            # Not a guard's receipt the worker appends (its command's output), nor a retry's message.
+            ctx.mail.remember_links(task.partition(RECEIPT_START)[0])
+        return ctx
 
 
 def lineage_from_stamp(stamp: Any) -> tuple[UUID | None, UUID | None, str]:

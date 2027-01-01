@@ -59,15 +59,18 @@ def record_head(text: str) -> str:
 
 
 def render_run(run: JobRun, calls: Sequence[tuple[str, str]]) -> str:
-    """Render a run's own record, one field per line; empty fields are omitted and no score is shown."""
+    """Render a run's own record, one field per line; empty fields are omitted and no score is shown. A run that
+    opened unverified mail (``JobRun.mail``) keeps only its status, time and tool calls: its free text may hold the
+    mail's words."""
     when = run.finished_at.astimezone(UTC)
     lines = [f"[{run.subtask_id}] finished {when:%Y-%m-%d %H:%M} UTC", f"status: {run.status}"]
-    for label, value in (
+    free_text = (
         ("outcome", run.final_outcome),
         ("blocked", run.blocked_reason),
         ("error", run.error),
         ("result", run.result),
-    ):
+    )
+    for label, value in () if run.mail else free_text:
         head = record_head(value) if value else ""
         if head:
             lines.append(f"{label}: {head}")
