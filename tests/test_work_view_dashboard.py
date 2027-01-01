@@ -70,6 +70,7 @@ async def delete_agent_rows(db, agent_id: str) -> None:
     """Every scratch row of ``agent_id`` these tests write."""
     async with db.engine.begin() as conn:
         for table in (
+            "nous_system.retrieval_log",
             "nous_system.tool_call_log",
             "nous_system.agent_turn_log",
             "nous_system.model_call_log",  # its attempts and text refs go with it (ON DELETE CASCADE)
@@ -3563,3 +3564,134 @@ async def test_call_result_query_failure_is_a_plain_500(client, monkeypatch, cap
     assert resp.status_code == 500 and resp.json() == {"error": "work view query failed"}
     assert "secret detail" not in resp.text
     assert any(r.levelname == "WARNING" and r.exc_info for r in caplog.records)
+
+
+# The Retrieval page uses the same text store and owner guard as the Model calls page.
+
+
+async def retrieval_path(db, agent_id, at, path="context"):
+    entry = uuid.uuid4().hex[:16]
+    async with db.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO nous_system.retrieval_log (id,agent_id,session_id,turn_number,path,timestamp,query) "
+                "VALUES (:id,:agent,'test-session',3,:path,:at,'orchard')"
+            ),
+            {"id": entry, "agent": agent_id, "path": path, "at": at},
+        )
+    return f"/dashboard/retrieval/{entry}/sent"
+
+
+async def sent_call(db, agent_id, at, purpose="chat", sections=True):
+    call = await insert_model_call(
+        db, agent_id, session_id="test-session", turn_number=3, purpose=purpose, started_at=at
+    )
+    if sections:
+        await update_model_call(db, call, sections_present=["relevant_facts"])
+    return call
+
+
+async def test_retrieval_sent_preserves_blocks_and_matches_the_first_turn_call(
+    mct_client, db, agent_id, cleanup, text_store
+):
+    now = datetime.now(UTC) - timedelta(minutes=5)
+    path = await retrieval_path(db, agent_id, now)
+    await sent_call(db, agent_id, now - timedelta(seconds=1))
+    await sent_call(db, agent_id, now + timedelta(seconds=1), "action_gate")
+    await sent_call(db, agent_id, now + timedelta(seconds=2), "compaction")
+    await sent_call(db, agent_id, now + timedelta(seconds=3), sections=False)
+    call = await sent_call(db, agent_id, now + timedelta(seconds=4))
+    later = await retrieval_path(db, agent_id, now + timedelta(seconds=5))
+    await sent_call(db, agent_id, now + timedelta(seconds=6))
+    blocks = [
+        "Intro\r\n## Identity\nHelper\n\n## Relevant Facts\n- Pears\n\n## Session Profile\n- Ada\n",
+        "## Recent Conversations\n- Tree\n## Relevant Facts\n- Late\n## Recent Conversations\n- Bees   \n",
+    ]
+    await text_store.store(call, [("system", i, body, False) for i, body in enumerate(blocks)])
+    response = await mct_client.get(path)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["call"]["id"] == str(call) and data["call"]["input_total"] == 150
+    for i, block in enumerate(blocks):
+        assert "".join(s["text"] for s in data["sections"] if s["block"] == i) == block
+    assert [s["name"] for s in data["sections"] if s["memory"]] == [
+        "relevant_facts",
+        "session_profile",
+        "recent_conversations",
+        "relevant_facts",
+        "recent_conversations",
+    ]
+    assert (await mct_client.get(later)).json() == {"reason": "not_recorded"}
+
+
+async def test_retrieval_sent_scope_and_recording_off(mct_client, db, agent_id, cleanup, text_store):
+    path = await retrieval_path(db, agent_id, datetime.now(UTC))
+    assert (await mct_client.get("/dashboard/retrieval/invalid/sent")).status_code == 400
+    assert (await mct_client.get(path)).json() == {"reason": "not_found"}
+    async with _client(text_app(db, _agent(), text_store)) as other:
+        assert (await other.get(path)).status_code == 404
+    async with _client(text_app(db, agent_id, text_store, text_on=False)) as off:
+        assert (await off.get(path)).json() == {"reason": "off"}
+
+
+@pytest.mark.parametrize("tool", ["read_email", "mcp__gmail__get_message", "mcp__google-calendar__get_event"])
+async def test_retrieval_sent_private_history_and_retention(mct_client, db, agent_id, cleanup, text_store, tool):
+    at = datetime.now(UTC) - timedelta(days=1)
+    old = at - timedelta(days=9)
+    await insert_call(db, agent_id, uuid.uuid4(), 1, session_id="test-session", tool=tool, started_at=old)
+    expired = await retrieval_path(db, agent_id, old)
+    old_call = await sent_call(db, agent_id, old + timedelta(seconds=1))
+    current = await retrieval_path(db, agent_id, at)
+    await sent_call(db, agent_id, at + timedelta(seconds=1))
+    assert (await mct_client.get(current)).json() == {"reason": "private_mail"}
+    assert (await mct_client.get(expired)).json() == {"reason": "expired"}
+    await text_store.store(old_call, [("system", 0, "## User Profile\n- Still present", False)])
+    assert (await mct_client.get(expired)).json()["sections"][0]["name"] == "user_profile"
+
+
+@pytest.mark.parametrize("path", ["pipeline", "script"])
+@pytest.mark.parametrize("ambiguous", [True, False])
+async def test_retrieval_sent_only_unique_last_tool_exchange(
+    mct_client, db, agent_id, cleanup, text_store, path, ambiguous
+):
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    url = await retrieval_path(db, agent_id, at, path)
+    call = await sent_call(db, agent_id, at + timedelta(seconds=1))
+    use = {"type": "tool_use", "id": "abc", "name": "recall_deep", "input": {"query": "orchard"}}
+    if path == "script":
+        use.update(name="run_python", input={"code": "print(recall_deep('orchard'))"})
+    uses = [use, dict(use, id="xyz")] if ambiguous else [use]
+    result = {"type": "tool_result", "tool_use_id": "abc", "content": "Only the printed or compressed text"}
+    messages = [
+        {"role": "assistant", "content": [use]},
+        {"role": "user", "content": [dict(result, content="Earlier answer")]},
+        {"role": "assistant", "content": uses},
+        {"role": "user", "content": [result]},
+    ]
+    await text_store.store(call, [("messages", i, json.dumps(m), True) for i, m in enumerate(messages)])
+    data = (await mct_client.get(url)).json()
+    if ambiguous:
+        assert data == {"reason": "not_found"}
+    else:
+        assert data["result"] == result["content"] and len(data["blocks"]["messages"]) == 4
+
+
+async def test_retrieval_sent_stops_at_next_context_and_refuses_unrelated_result(
+    mct_client, db, agent_id, cleanup, text_store
+):
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    earlier = await retrieval_path(db, agent_id, at)
+    await retrieval_path(db, agent_id, at + timedelta(seconds=1))
+    pipeline = await retrieval_path(db, agent_id, at + timedelta(seconds=2), "pipeline")
+    call = await sent_call(db, agent_id, at + timedelta(seconds=3))
+    use = {"type": "tool_use", "id": "abc", "name": "recall_deep", "input": {"query": "some other query"}}
+    result = {"type": "tool_result", "tool_use_id": "abc", "content": "Unrelated answer"}
+    await text_store.store(
+        call,
+        [
+            ("messages", 0, json.dumps({"role": "assistant", "content": [use]}), True),
+            ("messages", 1, json.dumps({"role": "user", "content": [result]}), True),
+        ],
+    )
+    for path in (earlier, pipeline):
+        assert (await mct_client.get(path)).json() == {"reason": "not_found"}

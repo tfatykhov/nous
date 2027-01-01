@@ -12,6 +12,7 @@
   import StaleBadge from '../lib/ui/StaleBadge.svelte';
   import { Button } from '../lib/ui/button';
   import { legYield, unattributedSeed } from '../lib/retrievalLegs';
+  import SentText from './retrieval/SentText.svelte';
   import SaidDate from './retrieval/SaidDate.svelte';
 
   // Server-side, not a client filter over the fetched page: the `context` path
@@ -98,6 +99,7 @@
   let detailLoading = $state(false);
   let detailError = $state(false);
 
+  let sent = $state<ReturnType<typeof SentText>>();
   let detailReq = 0;
   let detailAbort: AbortController | null = null;
 
@@ -988,6 +990,11 @@
         {:else if detail === null}
           <p class="status-msg">Retrieval not found (it may have been pruned).</p>
         {:else}
+          {#key detail.id}
+            <SentText entry={detail} bind:this={sent} />
+          {/key}
+          <details class="found">
+          <summary>How it was found</summary>
           <p class="detail-query">{detail.query || '(no query)'}</p>
           <div class="detail-stats">
             <!-- The columns are NOT NULL DEFAULT 0, so an unsampled row stores
@@ -1226,7 +1233,13 @@
                             </span>
                           {/if}
                         </td>
-                        <td class="snippet-cell" title={c.snippet}>{c.snippet || '—'}</td>
+                        <td class="snippet-cell" title={c.snippet}>
+                          {#if disp === 'rendered' && c.snippet && sent?.canJump(c.snippet)}
+                            <button class="jump" onclick={() => sent?.jump(c.snippet)}>{c.snippet}</button>
+                          {:else}
+                            {c.snippet || '—'}
+                          {/if}
+                        </td>
                       </tr>
                     {/each}
                   </tbody>
@@ -1235,6 +1248,7 @@
               </details>
             {/each}
           {/if}
+          </details>
         {/if}
       {/if}
     </section>
@@ -1560,6 +1574,9 @@
   .rrow-meta .muted { opacity: 0.75; }
 
   /* ── Detail ──────────────────────────────────────────────── */
+  .found { border-top: 1px solid var(--border); margin-top: 1rem; }
+  .found > summary { padding: 1rem 0 0.3rem; cursor: pointer; font-weight: 600; }
+  .jump { color: var(--accent-text); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
   .detail-card { position: sticky; top: 1rem; max-height: 88vh; overflow-y: auto; }
   .data-table tr.silent td { color: var(--muted); }
   .data-table .err { color: var(--err-text); font-weight: 600; }

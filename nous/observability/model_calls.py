@@ -221,8 +221,13 @@ def _add_section(sections: dict[str, str], name: str, body: str) -> None:
     sections[name] = f"{sections[name]}\n\n{body}" if name in sections else body
 
 
-def parse_system_sections(system_prompt: str) -> dict[str, str]:
+def parse_system_sections(
+    system_prompt: str, *, ordered: list[tuple[str, str]] | None = None
+) -> dict[str, str]:
     """Split system prompt into named sections.
+
+    When supplied, append lossless (name, text) slices to ordered before normalizing for the
+    token breakdown. These retain headings, repeated sections, the preamble and every separator.
 
     A heading in ``SECTION_MARKERS`` starts the section it names; any other ``## Title Case`` heading starts the
     section ``title_case`` (outside ``FREE_TEXT_SECTIONS``), so it is never folded into the one before it. A name met
@@ -232,12 +237,18 @@ def parse_system_sections(system_prompt: str) -> dict[str, str]:
     sections: dict[str, str] = {}
     current_name = ""  # the text before the first heading; no heading is named ""
     current_lines: list[str] = []
+    start = offset = 0
     for line in system_prompt.split("\n"):
+        line_start = offset
+        offset += len(line) + 1
         name = _section_start(line, current_name)
         is_content = name is not None and line.strip().startswith(LINE_MARKERS)
         if name is None or (is_content and name == current_name):
             current_lines.append(line)
             continue
+        if ordered is not None and line_start > start:
+            ordered.append((current_name or "other", system_prompt[start:line_start]))
+        start = line_start
         if current_lines:
             text = "\n".join(current_lines).strip()
             if text:
@@ -248,6 +259,8 @@ def parse_system_sections(system_prompt: str) -> dict[str, str]:
         text = "\n".join(current_lines).strip()
         if text:
             _add_section(sections, current_name, text)
+    if ordered is not None:
+        ordered.append((current_name or "other", system_prompt[start:]))
     if "" in sections:
         _add_section(sections, "other", sections.pop(""))
     return sections
