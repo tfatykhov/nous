@@ -72,14 +72,14 @@ async def sql(d, stmt):
         return result
 
 
-async def events(d):
+async def events(d, event_type="dream_facts"):
     while d._tasks:
         await asyncio.gather(*tuple(d._tasks), return_exceptions=True)
     async with d.db.session() as s:
         return list(
             await s.scalars(
                 select(Event.data)
-                .where(Event.agent_id == d.agent, Event.event_type == "dream_facts")
+                .where(Event.agent_id == d.agent, Event.event_type == event_type)
                 .order_by(Event.created_at)
             )
         )
@@ -453,3 +453,177 @@ async def test_night_defers_an_embedding_from_another_agent_or_generation(servic
     await d._finish(uuid4(), "model", [(fid, 0, HIDDEN, [])])
     row = (await sql(d, "SELECT situation,embedding FROM heart.fact_dreams WHERE agent_id=:agent")).one()
     assert row.situation == HIDDEN and row.embedding is None
+
+
+async def test_extra_candidates_preserve_the_active_set_and_exclude_other_retirements(service):
+    d = service
+    ids = await populate(d, 75)
+    foreign = uuid4()
+    async with d.db.session() as s:
+        for i in range(50, 75):
+            note = await s.get(Fact, ids[i])
+            note.active = False
+            note.deactivation_reason = {
+                50: "merged",
+                51: "superseded",
+                52: "removed",
+                53: "user",
+                54: "rollback",
+                55: None,
+            }.get(i, "stale")
+            if i == 56:
+                note.superseded_by = ids[0]
+        s.add(
+            Fact(
+                id=foreign,
+                agent_id="other-" + d.agent,
+                content="Other household",
+                active=False,
+                deactivation_reason="stale",
+                embedding=await d.embeddings.embed("query"),
+            )
+        )
+        await s.commit()
+    try:
+        enable(d, "on")
+        d.client.result = {"notes": list(range(1, 51))}
+        async with d.db.session() as s:
+            plain = await d.choose(s, d.agent, "query", TODAY)
+            AutonomyStore(None, d.settings)._set("forgotten_notes_mode", "on")
+            extra = await d.choose(s, d.agent, "query", TODAY)
+        assert (plain.candidates, extra.candidates, len(extra.facts)) == (40, 50, 10)
+        old, other_old, new, other_new = [set(map(int, re.findall(r"Note (\d+) \(", p))) for _, p in d.client.calls]
+        assert old == other_old == set(range(40))
+        assert new == other_new == old | set(range(57, 67))
+        assert d.client.calls[2][1] != d.client.calls[3][1]
+        prompt = d.client.calls[-1][1]
+        assert "Other household" not in prompt and "forgotten" not in prompt.split("\nNotes:\n")[-1]
+        assert str(ids[57]) not in prompt and extra.forgotten_ms > 0
+    finally:
+        async with d.db.session() as s:
+            await s.delete(await s.get(Fact, foreign))
+            await s.commit()
+
+
+async def stale_note(d):
+    fid = uuid4()
+    async with d.db.session() as s:
+        s.add(
+            Fact(
+                id=fid,
+                agent_id=d.agent,
+                active=False,
+                deactivation_reason="stale",
+                learned_at=datetime(2024, 1, 2, tzinfo=UTC),
+                content="Old note",
+                embedding=await d.embeddings.embed("query"),
+            )
+        )
+        await s.commit()
+    return fid
+
+
+@pytest.mark.parametrize("dreaming", ["off", "shadow", "on"])
+@pytest.mark.parametrize("forgotten", ["off", "shadow", "on"])
+async def test_forgotten_modes(service, engine, dreaming, forgotten):  # noqa: F811
+    d = service
+    await add(engine, "Current note")
+    fid = await stale_note(d)
+    enable(d, dreaming)
+    AutonomyStore(None, d.settings)._set("forgotten_notes_mode", forgotten)
+    d.client.result = {"notes": [1, 2]}
+
+    async def snapshot():
+        async with d.db.session() as s:
+            row = await s.get(Fact, fid)
+            return (
+                row.active,
+                row.deactivation_reason,
+                row.recall_count,
+                row.last_recalled_at,
+                row.confirmation_count,
+                row.last_confirmed,
+                row.updated_at,
+            )
+
+    before = await snapshot()
+    await turn(engine, background=True)
+    await turn(engine, without_memory=True)
+    assert not await events(d) and not await events(d, "forgotten_facts")
+    result = await turn(engine, turn_number=4)
+    main, extra = await events(d), await events(d, "forgotten_facts")
+    assert before == await snapshot()
+    if dreaming == "off":
+        assert not d.client.calls and not main and not extra
+        return
+    assert len(d.client.calls) == (4 if forgotten == "shadow" else 2)
+    assert all(e["picker_answers"] == 2 for e in main + extra)
+    assert sum("Old note" in p for _, p in d.client.calls) == 2 * int(forgotten != "off")
+    assert ("Old note" in result.system_prompt) == (dreaming == forgotten == "on")
+    assert ("Current note" in result.system_prompt) == (dreaming == "on")
+    assert len(main) == 1 and len(extra) == int(forgotten == "shadow")
+    if forgotten != "on":
+        assert "picked_forgotten" not in main[0] and str(fid) not in str(main)
+    if forgotten == "off":
+        return
+    data = (extra or main)[0]
+    assert data["picked_forgotten"] == [str(fid)] and "Old note" not in json.dumps(data)
+    assert data["outcome"] == "ok" and data["forgotten_ms"] > 0 and data["tokens"] > 0
+    assert data["turn_number"] == 4 and data["elapsed_ms"] < 3000
+    assert data["mode"] == ("shadow" if extra else dreaming)
+    assert sorted(a["source"] for a in data["added"]) == (["forgotten"] if extra else ["forgotten", "search"])
+    if dreaming == forgotten == "on":
+        assert "2024-01-02" in result.system_prompt
+
+
+async def test_forgotten_watch_does_not_delay_or_change_prompt(service, engine, monkeypatch):  # noqa: F811
+    d = service
+    now = datetime.now(UTC)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr("nous.cognitive.context.datetime", Frozen)
+    await add(engine, "Current note")
+    await stale_note(d)
+    enable(d, "on")
+    d.client.result = {"notes": [1]}
+    first = await turn(engine)
+    await events(d)
+    AutonomyStore(None, d.settings)._set("forgotten_notes_mode", "shadow")
+    release = asyncio.Event()
+
+    async def block_comparison():
+        if "Old note" in d.client.calls[-1][1]:
+            await release.wait()
+
+    d.client.wait = block_comparison
+    try:
+        second = await turn(engine)
+        assert first.system_prompt == second.system_prompt and first.shown_facts == second.shown_facts
+    finally:
+        release.set()
+    [comparison] = await events(d, "forgotten_facts")
+    assert comparison["outcome"] == "ok"
+
+
+@pytest.mark.parametrize("reason", ["user", "removed"])
+async def test_forgetting_cannot_revive_a_removed_note(service, engine, reason):  # noqa: F811
+    d = service
+    fid = await stale_note(d)
+    d.client.result = {"notes": [1]}
+
+    async def remove():
+        await engine._heart.deactivate_fact(fid, reason=reason)
+
+    d.client.wait = remove
+    async with d.db.session() as s:
+        result = await d.choose(s, d.agent, "query", TODAY, include_forgotten=True)
+    assert len(d.client.calls) == 2
+    assert not result.facts and not result.forgotten
+    async with d.db.session() as s:
+        assert (await s.get(Fact, fid)).deactivation_reason == reason
+        await d.choose(s, d.agent, "query", TODAY, include_forgotten=True)
+    assert len(d.client.calls) == 2

@@ -1944,6 +1944,7 @@ SETTINGS: tuple[Setting, ...] = (
         ),
         Setting("more_facts_mode", "Show more relevant facts"),
         Setting("dreaming_mode", "Dreaming"),
+        Setting("forgotten_notes_mode", "Also look in forgotten notes", depends_on=("dreaming_mode",), advanced=False),
         Setting("dream_model", "Dream model", advanced=False),
         Setting("dream_max_calls_per_day", "Most dream calls a day", "calls", 0, 60),
         Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),

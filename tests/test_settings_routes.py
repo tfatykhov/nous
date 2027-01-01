@@ -223,6 +223,10 @@ async def test_dream_settings_are_live_and_use_connected_models(db, agent_id, cl
     path = "/autonomy/settings"
     data = (await _send(app, "GET", path, headers=OWNER)).json()
     assert _row(data, "dreaming_mode")["value"] == "off"
+    forgotten = _row(data, "forgotten_notes_mode")
+    assert forgotten["value"] == "off" and forgotten["choices"] == ["off", "shadow", "on"]
+    [parent] = forgotten["depends_on"]
+    assert parent["key"] == "dreaming_mode" and not parent["on"]
     assert _row(data, "dream_model")["choices"] == [FIRST, SECOND]
     for key, value, status in [
         ("dream_model", "missing/model", 400),
@@ -230,8 +234,9 @@ async def test_dream_settings_are_live_and_use_connected_models(db, agent_id, cl
         ("dream_max_calls_per_day", 61, 400),
         ("dream_max_calls_per_day", 12, 200),
         ("dreaming_mode", "shadow", 200),
+        ("forgotten_notes_mode", "on", 200),
     ]:
         response = await _send(app, "PUT", f"{path}/{key}", headers=OWNER, json={"value": value, "expected": None})
         assert response.status_code == status
     assert settings.dream_model == SECOND and settings.dream_max_calls_per_day == 12
-    assert settings.dreaming_mode == "shadow"
+    assert settings.dreaming_mode == "shadow" and settings.forgotten_notes_mode == "on"

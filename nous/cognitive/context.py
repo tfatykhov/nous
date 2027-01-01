@@ -1996,8 +1996,11 @@ class ContextEngine:
         if _searched_query is not None and not _memory_leg_failed:
             self._record_searched_query(session_id, _searched_query)
 
-        if dream_inputs and dreaming == "shadow" and self._settings.dreaming_mode == "shadow":
-            await self._heart.dreaming.day(**dream_inputs)
+        if dream_inputs and self._settings.dreaming_mode == dreaming:
+            if dreaming == "shadow":
+                await self._heart.dreaming.day(**dream_inputs)
+            if self._settings.forgotten_notes_mode == "shadow":
+                await self._heart.dreaming.day(**dream_inputs, comparison=True)
 
         if mode == "shadow" and (search_regular or search_profile):
             # Capture only turn inputs, never the caller's transaction or retrieval trace.

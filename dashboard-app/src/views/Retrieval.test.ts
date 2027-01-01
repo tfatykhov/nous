@@ -193,6 +193,18 @@ const sent = {
 
 describe('Stored retrieval text', () => {
   it.each([
+    ['shadow', 'would have been added, forgotten note'],
+    ['on', 'forgotten'],
+  ])('labels %s forgotten notes without including the mark in Final text', async (mode, label) => {
+    install({ ...sent, forgotten: [{ mode, fact_id: 'f', note: 'Old note' }] });
+    render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    expect((await screen.findByText(label)).closest('p')?.textContent).toContain('Old note');
+    await fireEvent.click(screen.getByRole('button', { name: 'Final text' }));
+    expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it.each([
     ['shadow', 'would have been added, through a dream'],
     ['on', 'added through a dream'],
   ])('keeps %s situations separate from the request', async (mode, label) => {

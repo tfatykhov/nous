@@ -106,6 +106,8 @@ class Selection:
     facts: list = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     origins: dict[UUID, UUID | None] = field(default_factory=dict)
+    forgotten: set[UUID] = field(default_factory=set)
+    forgotten_ms: float = 0
     picker_ms: int = 0
     picker_answers: int = 0
     candidates: int = 0
@@ -408,6 +410,7 @@ class Dreaming:
         render=None,
         selection=None,
         deadline=None,
+        include_forgotten=None,
     ) -> Selection:
         """Choose and budget real notes. No chat, counters, writes or retention of prompt text."""
         if deadline is None:
@@ -460,6 +463,32 @@ class Dreaming:
                 select(Fact.id, Fact.content, Fact.learned_at).where(*active, Fact.id.in_(list(origins)))
             )
         )
+        # Preserve all active candidates. The extra query must rank the eligible
+        # rows exactly, not filter the approximate index's shortlist after LIMIT.
+        if include_forgotten is None:
+            include_forgotten = self.settings.forgotten_notes_mode != "off"
+        forgotten = set()
+        stale = (
+            Fact.agent_id == agent_id,
+            Fact.active.is_(False),
+            Fact.deactivation_reason == "stale",
+            Fact.superseded_by.is_(None),
+        )
+        if include_forgotten:
+            started = asyncio.get_running_loop().time()
+            try:
+                extra_notes = await session.execute(
+                    select(Fact.id, Fact.content, Fact.learned_at)
+                    .where(*stale, column.is_not(None))
+                    .order_by(column.cosine_distance(vector) + 0.0, Fact.id)
+                    .limit(10)
+                )
+                for note in extra_notes:
+                    if note.id not in origins:
+                        notes.append(note)
+                        forgotten.add(note.id)
+            finally:
+                result.forgotten_ms = round((asyncio.get_running_loop().time() - started) * 1000, 2)
         if not notes:
             return result
         await slot(session, agent_id, vector)
@@ -469,10 +498,22 @@ class Dreaming:
         # A retirement, edit, or generation switch while the picker ran must not leak a stale note.
         await slot(session, agent_id, vector)
         original = {n.id: n.content for n in notes}
+        eligible = Fact.active.is_(True)
+        if forgotten:
+            eligible = (eligible & Fact.id.not_in(forgotten)) | (
+                Fact.id.in_(forgotten) & Fact.active.is_(False) & (Fact.deactivation_reason == "stale")
+            )
         rows = await session.execute(
             select(
-                Fact.id, Fact.content, Fact.confidence, Fact.subject, Fact.source, Fact.overrides_prior, Fact.category
-            ).where(*active, Fact.id.in_(chosen))
+                Fact.id,
+                Fact.content,
+                Fact.learned_at,
+                Fact.confidence,
+                Fact.subject,
+                Fact.source,
+                Fact.overrides_prior,
+                Fact.category,
+            ).where(Fact.agent_id == agent_id, Fact.superseded_by.is_(None), eligible, Fact.id.in_(chosen))
         )
         current = {row.id: row for row in rows if row.content == original[row.id]}
         for fid in chosen:
@@ -480,20 +521,21 @@ class Dreaming:
                 continue
             note = current[fid]
             line = render(note) if render else "- " + note.content
+            if fid in forgotten:
+                result.forgotten.add(fid)
+                line += f" ({note.learned_at.date()})"
             text_with_note = "\n".join([*result.lines, line])
             if len(text_with_note) > 800 * 4:
                 continue
             result.facts.append(note)
             result.lines.append(line)
-            result.origins[fid] = origins[fid]
+            result.origins[fid] = origins.get(fid)
         return result
 
-    async def _event(self, data):
+    async def _event(self, data, event_type):
         try:
             async with self.db.session() as session:
-                session.add(
-                    Event(agent_id=self.agent, session_id=data["session_id"], event_type="dream_facts", data=data)
-                )
+                session.add(Event(agent_id=self.agent, session_id=data["session_id"], event_type=event_type, data=data))
                 await session.commit()
         except Exception as exc:
             logger.warning("Dream event write failed (%s)", type(exc).__name__)
@@ -504,10 +546,20 @@ class Dreaming:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    async def day(self, *, message, query, visible, render, session_id, turn_number, entry_id):
-        mode = self.settings.dreaming_mode
-        if mode == "off" or self._closed:
+    async def day(self, *, message, query, visible, render, session_id, turn_number, entry_id, comparison=False):
+        dreaming = self.settings.dreaming_mode
+        if dreaming == "off" or self._closed:
             return Selection()
+        setting = self.settings.forgotten_notes_mode
+        if comparison and setting != "shadow":
+            return Selection()
+        include_forgotten = comparison or setting == "on"
+        mode = "shadow" if comparison else dreaming
+        event_type = "forgotten_facts" if comparison else "dream_facts"
+
+        def enabled():
+            return self.settings.dreaming_mode == dreaming and self.settings.forgotten_notes_mode == setting
+
         data = dict(
             session_id=session_id,
             turn_number=turn_number,
@@ -520,8 +572,10 @@ class Dreaming:
             picker_answers=0,
             elapsed_ms=0,
         )
+        if include_forgotten:
+            data.update(forgotten_ms=0, picked_forgotten=[])
         if mode == "shadow" and len(self._tasks) >= 22:
-            self._spawn(self._event(dict(data, outcome="dropped")))
+            self._spawn(self._event(dict(data, outcome="dropped"), event_type))
             return Selection()
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -531,7 +585,7 @@ class Dreaming:
 
         async def choose():
             async with self._slots:
-                if self.settings.dreaming_mode != mode or self._closed:
+                if not enabled() or self._closed:
                     return False
                 async with self.db.session() as session:
                     await self.choose(
@@ -544,8 +598,9 @@ class Dreaming:
                         render=render,
                         selection=selection,
                         deadline=deadline,
+                        include_forgotten=include_forgotten,
                     )
-                return self.settings.dreaming_mode == mode
+                return enabled()
 
         async def attempt():
             # Cancellation can spend seconds cleaning up an HTTP request or a DB session.
@@ -559,16 +614,24 @@ class Dreaming:
                 if not ready:
                     data["outcome"] = "dropped"
                     return Selection()
+                if include_forgotten:
+                    data["picked_forgotten"] = sorted(map(str, selection.forgotten))
+                lines = [
+                    line
+                    for fid, line in zip(selection.origins, selection.lines, strict=True)
+                    if not comparison or fid in selection.forgotten
+                ]
                 data.update(
                     outcome="ok",
-                    tokens=(len("\n".join(selection.lines)) + 3) // 4,
+                    tokens=(len("\n".join(lines)) + 3) // 4,
                     added=[
                         dict(
                             fact_id=str(fid),
-                            source="dream" if origin else "search",
+                            source="forgotten" if fid in selection.forgotten else "dream" if origin else "search",
                             dream_id=str(origin) if origin else None,
                         )
                         for fid, origin in selection.origins.items()
+                        if not comparison or fid in selection.forgotten
                     ],
                 )
                 return selection
@@ -589,7 +652,9 @@ class Dreaming:
                     picker_answers=selection.picker_answers,
                     elapsed_ms=round((loop.time() - started) * 1000),
                 )
-                self._spawn(self._event(data))
+                if include_forgotten:
+                    data["forgotten_ms"] = selection.forgotten_ms
+                self._spawn(self._event(data, event_type))
             return Selection()
 
         if mode == "on":

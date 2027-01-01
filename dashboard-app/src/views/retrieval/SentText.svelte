@@ -122,14 +122,18 @@
       <button class="copy" onclick={copy} aria-live="polite">{copied || 'Copy'}</button>
     {/if}
   </header>
-  {#if !final && data?.dreams?.length}
+  {#if !final && (data?.dreams?.length || data?.forgotten?.length)}
     <h4>Dreaming</h4>
-    {#each data.dreams as dream (dream.fact_id)}
+    {#each data.dreams ?? [] as dream (dream.fact_id)}
       <details>
         <summary>{dream.note} <strong>{dream.mode === 'shadow'
           ? 'would have been added, through a dream' : 'added through a dream'}</strong></summary>
         <pre>Imagined situation: {dream.situation}</pre>
       </details>
+    {/each}
+    {#each data.forgotten ?? [] as fact (fact.fact_id)}
+      <p>{fact.note} <strong>{fact.mode === 'shadow'
+        ? 'would have been added, forgotten note' : 'forgotten'}</strong></p>
     {/each}
   {/if}
   {#if failed}
