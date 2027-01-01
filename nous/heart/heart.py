@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -96,6 +97,10 @@ class Heart:
         self.db = database
         self.settings = settings
         self.agent_id = settings.agent_id
+        self._more_facts_tasks: set[asyncio.Task] = set()
+        self._more_facts_slots = asyncio.Semaphore(2)
+        self._more_facts_closed = False
+        self.more_facts_dropped = 0
         self._embeddings = embedding_provider
         self._owns_embeddings = owns_embeddings
         self.chat_transcript = ChatTranscript(database, settings.agent_id)  # F127
@@ -186,9 +191,43 @@ class Heart:
         (owns_embeddings=True). When Brain and Heart share a provider,
         the caller should set owns_embeddings=False.
         """
+        self._more_facts_closed = True
+        checks = tuple(self._more_facts_tasks)
+        for check in checks:
+            check.cancel()
+        await asyncio.gather(*checks, return_exceptions=True)
         await self.facts.close_replacements()
         if self._owns_embeddings and self._embeddings:
             await self._embeddings.close()
+
+    async def watch_more_facts(self, compare: Callable[[], Awaitable[dict]]) -> None:
+        """Schedule a read-only comparison after rendering. Two can run and twenty can wait."""
+        if self._more_facts_closed:
+            return
+        if len(self._more_facts_tasks) >= 22:
+            self.more_facts_dropped += 1
+            logger.info("More facts queue full, dropped %d comparisons so far", self.more_facts_dropped)
+            return
+        task = asyncio.create_task(self._compare_facts(compare))
+        self._more_facts_tasks.add(task)
+        task.add_done_callback(self._more_facts_tasks.discard)
+
+    async def _compare_facts(self, compare: Callable[[], Awaitable[dict]]) -> None:
+        async with self._more_facts_slots:
+            try:
+                if self.settings.more_facts_mode != "shadow":
+                    return
+                started = time.monotonic()
+                async with asyncio.timeout(30):
+                    data = await compare()
+                    if self.settings.more_facts_mode != "shadow":
+                        return
+                    data["elapsed_ms"] = round((time.monotonic() - started) * 1000, 1)
+                    async with self.db.session() as session:
+                        await self.facts._emit_event(session, "more_facts", data)
+                        await session.commit()
+            except Exception as exc:
+                logger.warning("More facts comparison failed (%s)", type(exc).__name__)
 
     async def __aenter__(self) -> Heart:
         return self

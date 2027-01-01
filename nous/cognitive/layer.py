@@ -1044,6 +1044,7 @@ class CognitiveLayer:
                     ),
                     # F119 PR 3: only passed when set, so every other turn calls build exactly as before.
                     **({"entity_profiles": True} if entity_profiles else {}),
+                    **({"background": True} if not interactive else {}),
                     **({"without_memory": True} if without_memory else {}),  # F123
                     **({"without_rules": True} if without_rules else {}),  # F124
                 )
