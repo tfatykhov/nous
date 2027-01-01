@@ -458,11 +458,13 @@ FactDeactivationReason = Literal["stale", "superseded", "merged", "removed", "us
 def mark_fact_inactive(fact: Fact, reason: FactDeactivationReason) -> None:
     """Deactivate ``fact`` and record when and why on the row.
 
-    The stamp records the active-to-inactive transition: a fact that is
-    already inactive keeps the time and reason it went inactive with.
+    Keep the original transition time and reason, except that a later
+    removal takes precedence over staleness for forgotten-note selection.
     """
     if fact.active is not False:
         fact.deactivated_at = datetime.now(UTC)
+        fact.deactivation_reason = reason
+    elif fact.deactivation_reason == "stale" and reason != "stale":
         fact.deactivation_reason = reason
     fact.active = False
 

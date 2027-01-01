@@ -1575,6 +1575,7 @@ export interface RetrievalData {
 }
 
 export type RetrievalSent = {
+  forgotten?: { mode: 'shadow' | 'on'; fact_id: string; note: string }[];
   dreams?: { mode: 'shadow' | 'on'; fact_id: string; note: string; situation: string }[];
 } & ({
   reason: 'off' | 'not_found' | 'expired' | 'private_mail' | 'not_recorded';

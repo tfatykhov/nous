@@ -567,6 +567,10 @@ class Settings(BaseSettings):
         default="off",
         description="Watch only measures which notes could help. On also includes those notes in chat.",
     )
+    forgotten_notes_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description="Requires Dreaming. Watch only compares a second selection. On includes notes retired for disuse.",
+    )
     dream_max_calls_per_day: int = Field(
         default=60, ge=0, le=60, description="Maximum batches sent to the dream model in any rolling 24 hours."
     )

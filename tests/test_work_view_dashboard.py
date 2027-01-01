@@ -3797,3 +3797,30 @@ async def test_dream_marks_are_owner_annotations_for_one_retrieval(mct_client, d
             await s.delete(event)
             await s.delete(await s.get(Fact, fid))
             await s.commit()
+
+
+@pytest.mark.parametrize("event_type, mode", [("dream_facts", "on"), ("forgotten_facts", "shadow")])
+async def test_retrieval_marks_only_still_stale_notes(mct_client, db, agent_id, cleanup, event_type, mode):
+    from nous.storage.models import Event, Fact
+
+    path = await retrieval_path(db, agent_id, datetime.now(UTC))
+    async with db.session() as s:
+        fid = uuid.uuid4()
+        fact = Fact(id=fid, agent_id=agent_id, content="Older note", active=False, deactivation_reason="stale")
+        event = Event(
+            agent_id=agent_id, event_type=event_type, session_id="test-session",
+            data=dict(mode=mode, retrieval_id=path.split("/")[-2], turn_number=3, outcome="ok",
+                      added=[dict(fact_id=str(fid), source="forgotten", dream_id=None)]),
+        )
+        s.add_all([fact, event])
+        await s.commit()
+        try:
+            expected = [dict(mode=mode, fact_id=str(fid), note="Older note")]
+            assert (await mct_client.get(path)).json()["forgotten"] == expected
+            fact.deactivation_reason = "user"
+            await s.commit()
+            assert "forgotten" not in (await mct_client.get(path)).json()
+        finally:
+            await s.delete(fact)
+            await s.delete(event)
+            await s.commit()

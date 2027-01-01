@@ -124,6 +124,9 @@ def _switches_on(settings: Settings, off: frozenset[str] = frozenset()) -> None:
     for key in _ON_HIDES:
         store._set(key, False)
     for key in keys:
+        if key == "dreaming_mode":
+            store._set(key, "off" if key in off else "shadow")
+            continue
         is_text = Settings.model_fields[key].annotation is str
         store._set(key, ("false" if is_text else False) if key in off else ("true" if is_text else True))
 
@@ -186,7 +189,6 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
     _switches_on(settings, off)
     # Two switches no row of ours depends on, which the cross-episode pass needs besides its own.
     AutonomyStore(None, settings)._set("chunk_consolidation_enabled", True)
-    AutonomyStore(None, settings)._set("dreaming_mode", "shadow")
     AutonomyStore(None, settings)._set("dream_max_calls_per_day", 0)
     register_shared_settings(settings)
     brain = Brain(database=db, settings=settings, embedding_provider=mock_embeddings)
@@ -332,7 +334,13 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
             dens = _build(lambda: GraphDensifier(db, MagicMock(), None, settings, agent))
             await dens.backfill_chunks_cross_episode_live()
             await _stores(db, heart, brain, layer, settings, agent, off, decision)
-        await Dreaming(db, settings, mock_embeddings, MagicMock()).sleep()
+        dreaming = Dreaming(db, settings, mock_embeddings, MagicMock())
+        await dreaming.sleep()
+        await dreaming.day(
+            message=question, query=None, visible=(), render=None, session_id="sess-spy",
+            turn_number=2, entry_id=None, comparison=True,
+        )
+        await dreaming.close()
         seen = READS
     finally:
         READS = None
