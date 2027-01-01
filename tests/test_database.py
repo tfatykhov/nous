@@ -170,6 +170,8 @@ async def test_all_tables_exist(db):
         # episode <-> decision now derived from the shared session_id)
         ("heart", "episode_chunks"),  # F067
         ("heart", "facts"),
+        ("heart", "fact_dreams"),
+        ("heart", "dream_batches"),
         ("heart", "fact_entity_keys"),  # F085
         ("heart", "procedures"),
         # heart.episode_procedures dropped by migration 067 (never wired)
