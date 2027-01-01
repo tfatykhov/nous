@@ -3695,3 +3695,63 @@ async def test_retrieval_sent_stops_at_next_context_and_refuses_unrelated_result
     )
     for path in (earlier, pipeline):
         assert (await mct_client.get(path)).json() == {"reason": "not_found"}
+
+
+async def test_late_context_write_finds_first_call_not_followup(mct_client, db, agent_id, cleanup, text_store):
+    at = datetime.now(UTC) - timedelta(minutes=2)
+    url = await retrieval_path(db, agent_id, at)
+    await sent_call(db, agent_id, at - timedelta(seconds=2))
+    first = await sent_call(db, agent_id, at - timedelta(milliseconds=350))
+    second = await sent_call(db, agent_id, at + timedelta(seconds=5))
+    for call in [first, second]:
+        await text_store.store(call, [("system", 0, "## Relevant Facts\\n- Orchard", False)])
+    assert (await mct_client.get(url)).json()["call"]["id"] == str(first)
+
+
+async def test_delayed_pipeline_insert_keeps_commit_time_and_finds_result(
+    mct_client, db, agent_id, cleanup, text_store
+):
+    import asyncio
+
+    from nous.main import _build_retrieval_logger
+
+    ring = _build_retrieval_logger(_settings(agent_id), db)
+    writer = ring._db_writer
+    release = asyncio.Event()
+
+    async def delayed(payload):
+        await release.wait()
+        await writer(payload)
+
+    ring._db_writer = delayed
+    trace = ring.start(query="orchard", path="pipeline", session_id="test-session", turn_number=3)
+    trace.finalize([])
+    before = datetime.now(UTC)
+    ring.commit(trace)
+    started = datetime.now(UTC)
+    entry = ring.get_recent()[0]
+    committed = datetime.fromisoformat(entry["timestamp"])
+    assert before <= committed <= started
+    json.dumps(entry)
+    try:
+        call = await sent_call(db, agent_id, started)
+        use = {"type": "tool_use", "id": "a", "name": "recall_deep", "input": {"query": "orchard"}}
+        result = {"type": "tool_result", "tool_use_id": "a", "content": "Bring gloves"}
+        await text_store.store(
+            call,
+            [
+                ("messages", 0, json.dumps({"role": "assistant", "content": [use]}), True),
+                ("messages", 1, json.dumps({"role": "user", "content": [result]}), True),
+            ],
+        )
+    finally:
+        release.set()
+        await ring.drain()
+    async with db.session() as session:
+        stored = await session.scalar(
+            text("SELECT timestamp FROM nous_system.retrieval_log WHERE agent_id=:agent AND id=:id"),
+            {"agent": agent_id, "id": entry["id"]},
+        )
+    assert stored == committed
+    url = f"/dashboard/retrieval/{entry['id']}/sent"
+    assert (await mct_client.get(url)).json()["result"] == "Bring gloves"

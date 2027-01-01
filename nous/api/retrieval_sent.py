@@ -1,6 +1,7 @@
 """Connect one retrieval to its stored model request without recording another copy."""
 
 import json
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -37,7 +38,7 @@ _NEXT_CALL = text("""
       AND NOT EXISTS (
           SELECT 1 FROM nous_system.retrieval_log r
           WHERE r.agent_id = c.agent_id AND r.session_id = c.session_id AND r.turn_number = c.turn_number
-            AND r.path = 'context' AND r.timestamp > :at AND r.timestamp <= c.started_at
+            AND r.path = 'context' AND r.id <> :entry AND r.timestamp > :at AND r.timestamp <= c.started_at
       )
     ORDER BY c.started_at LIMIT 2
 """)
@@ -115,6 +116,9 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
             return None
         if not store:
             return {"reason": "off"}
+        # Older rows used the background INSERT time. Only a context may need to
+        # reach back. A tool retrieval must never match the preceding exchange.
+        lower = row.timestamp - timedelta(seconds=1) if row.path == "context" else row.timestamp
         calls = (
             (
                 await session.execute(
@@ -123,7 +127,8 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
                         "agent": agent,
                         "sid": row.session_id,
                         "turn": row.turn_number,
-                        "at": row.timestamp,
+                        "at": lower,
+                        "entry": entry_id,
                         "purposes": _TURN_PURPOSES,
                         "path": row.path,
                         "days": days,

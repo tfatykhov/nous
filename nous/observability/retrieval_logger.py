@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import random
 from collections import deque
+from datetime import UTC, datetime
 from typing import Any
 
 from nous.observability.retrieval_trace import NULL_TRACE, NullTrace, RetrievalTrace
@@ -98,7 +99,10 @@ class RetrievalLogger:
         if not self._enabled or isinstance(trace, NullTrace):
             return
         try:
+            # The write may run after the model request that uses this retrieval.
+            committed = datetime.now(UTC)
             payload = trace.to_dict()
+            payload["timestamp"] = committed.isoformat()
         except Exception:
             logger.debug("F091: trace serialization failed", exc_info=True)
             return
