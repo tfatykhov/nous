@@ -311,6 +311,10 @@ def _is_own_session_episode(episode, session_id: str | None) -> bool:
     )
 
 
+def _no_trace(*args, **kwargs) -> None:
+    """Background comparisons never register hits or drops on the turn's retrieval trace."""
+
+
 class ContextEngine:
     """Assembles context from Brain and Heart within token budgets."""
 
@@ -376,6 +380,7 @@ class ContextEngine:
         without_memory: bool = False,  # F123
         turn_model: str | None = None,
         without_rules: bool = False,  # F124
+        background: bool = False,
     ) -> BuildResult:
         """Build system prompt + context sections within budget.
 
@@ -1205,14 +1210,25 @@ class ContextEngine:
                 tr.leg("context_decisions", attempted=True, error=short_error(e))
                 _failed_legs.append(("decision recall", e))
 
+        mode = getattr(self._settings, "more_facts_mode", "off")
+        more = mode == "on"
+        fact_query = _query_texts.get("fact", _default_query)
+        fact_limit = _limits.get("fact", DEFAULT_FETCH_LIMITS.get("fact", 5))
+        fact_anchor = {"keyword_text": _keyword_texts["fact"]} if "fact" in _keyword_texts else {}
+        search_regular = budget.facts > 0 and "fact" not in skip_types
+        search_profile = (
+            getattr(self._settings, "profile_intent_leg_enabled", False)
+            and "fact" not in skip_types
+            and self._settings.profile_intent_leg_budget > 0
+        )
         facts_injected = False
         # 6. Facts (F10: retrieve -> dedup -> usage_boost -> truncate)
-        if not (budget.facts > 0 and "fact" not in skip_types):
+        if not search_regular:
             _tr_skip("context_facts", budget.facts, "fact")
-        if budget.facts > 0 and "fact" not in skip_types:
+        if search_regular:
             try:
-                limit = _limits.get("fact", DEFAULT_FETCH_LIMITS.get("fact", 5))
-                q_text = _query_texts.get("fact", _default_query)
+                limit = max(8, fact_limit) if more else fact_limit
+                q_text = fact_query
                 # Tier 3: exclude Tier 1 categories from semantic search
                 _kw_facts: list = []
                 facts = await with_keyword_stats(
@@ -1230,94 +1246,10 @@ class ContextEngine:
                 _tr_enter(facts or [], "fact", "context_facts", query=q_text)
                 _tr_keyword("context_facts", _kw_facts)
                 if facts:
-                    # Gap-2: resolve same-subject current-vs-stale conflicts (demote +
-                    # tag) BEFORE the staleness/boost/relevance pipeline, so a superseded
-                    # value drops out of the injected set and the agent sees the current one.
-                    # _resolve_recency DEMOTES (score *= 0.3) rather than
-                    # removing, so the diff below sees nothing. Record the score
-                    # change instead: without it, a fact later cut by the
-                    # relevance gap shows `sliced_off` against its ORIGINAL
-                    # entry score, hiding the resolver that actually caused the
-                    # loss. The diff stays as a belt in case it ever removes.
-                    _pre_recency = {
-                        str(getattr(f, "id", "")): getattr(f, "score", None)
-                        for f in (facts or [])
-                    }
-                    _before = facts
-                    facts = self._resolve_recency(facts)
-                    _tr_filtered(_before, facts, "fact", FILTER_DROPPED, "recency_resolver")
-                    for _f in (facts or []):
-                        _fid = str(getattr(_f, "id", ""))
-                        _was = _pre_recency.get(_fid)
-                        _now = getattr(_f, "score", None)
-                        if _fid and _was is not None and _now != _was:
-                            tr.mutate(_fid, "fact", "recency_resolver", _was, _now,
-                                      reason=SUPERSEDED)
-                    pin_k = _clamp_pin_k(getattr(self._settings, "fact_pin_top_k", 0), limit)
-                    # A result set shorter than the limit must not be pinned whole either.
-                    pin_k = min(pin_k, max(len(facts) - 1, 0))
-                    pinned_facts = list(facts[:pin_k]) if pin_k > 0 else []
-                    # The pins _reinsert_pinned guarantees, for the trace's
-                    # `pinned` stage.
-                    _pinned_fact_ids = {
-                        str(getattr(p, "id", ""))
-                        for p in pinned_facts
-                        if getattr(p, "recency_status", None) != "superseded"
-                    }
-                    # F017: Staleness penalty (before boosts)
-                    _before = facts
-                    facts = self._apply_staleness_penalty(facts)
-                    _tr_rescored(_before, facts, "fact", "staleness")
-                    # The recency resolver demotes in place and staleness sorts only when enabled,
-                    # but diversity keeps the first facts per subject.
-                    facts = sorted(facts, key=lambda f: getattr(f, "score", None) or 0, reverse=True)
-                    # Every fact's score after all the modifiers (the usage boost
-                    # below gives survivors the same values), so a re-inserted pin
-                    # carries the score a survivor would, also when diversity or
-                    # dedup dropped it before the usage boost ran.
-                    _scored_by_id = {
-                        str(getattr(f, "id", "")): f for f in self._apply_usage_boost(facts, usage_tracker)
-                    }
-
-                    # 007.2: Diversity filter — use subject as topic key
-                    _before = facts
-                    facts = self._enforce_diversity(facts, "subject", max_per_subject=2)
-                    _tr_filtered(_before, facts, "fact", FILTER_DROPPED, "diversity")
-
-                    # Dedup against conversation
-                    _before = facts
-                    facts = await self._apply_dedup(facts, _conv_msgs, "content")
-                    _tr_filtered(_before, facts, "fact", FILTER_DROPPED, "conversation_dedup")
-
-                    # Usage boost
-                    _before = facts
-                    facts = self._apply_usage_boost(facts, usage_tracker)
-                    _tr_rescored(_before, facts, "fact", "usage_boost")
-                    # Adaptive relevance filter (min/max K + gap detection)
-                    # NOTE: this is the max_k=5 cap at _apply_relevance_filter:1420 —
-                    # the single largest silent drop on this path.
-                    _before = facts
-                    facts = self._apply_relevance_filter(facts, "fact", trace=tr)
-                    _tr_filtered(_before, facts, "fact", SLICED_OFF, "relevance_filter")
-                    if pinned_facts:
-                        pinned_facts = [_scored_by_id.get(str(getattr(p, "id", "")), p) for p in pinned_facts]
-                        facts = self._reinsert_pinned(pinned_facts, facts)
-
-                    # Supersession lineage: build a str(id)->contents dict for
-                    # _format_facts.  Never mutate fact objects (may be
-                    # _ScoredWrapper with __slots__).
-                    _lineage_by_id: dict[str, list[str]] = {}
-                    lineage_mode = getattr(self._settings, "supersession_lineage_mode", "off")
-                    if lineage_mode != "off" and facts:
-                        try:
-                            _fact_uuids = [f.id for f in facts if getattr(f, "id", None)]
-                            _lineage_raw = await self._heart.get_superseded_contents(
-                                _fact_uuids, session=session
-                            )
-                            _lineage_by_id = {str(k): v for k, v in _lineage_raw.items()}
-                        except Exception:
-                            logger.debug("Supersession lineage fetch failed", exc_info=True)
-
+                    facts, lineage, _pinned_fact_ids = await self._context_facts(
+                        facts, limit, _conv_msgs, usage_tracker, session,
+                        tr=tr, filtered=_tr_filtered, rescored=_tr_rescored,
+                    )
                     # F1: Collect recalled IDs AFTER filtering (P1-1 fix:
                     # collecting before dedup would penalize deduped memories
                     # in the usage tracker as "retrieved but not referenced")
@@ -1330,13 +1262,8 @@ class ContextEngine:
 
                     logger.info("Tier3 facts after pipeline: %d remaining", len(facts))
                     facts_injected = bool(facts)
-                    facts_text = self._format_facts(
-                        facts, shown=shown_facts,
-                        full_top_n=getattr(self._settings, "fact_format_full_top_n", 0),
-                        lineage=_lineage_by_id or None,
-                        dated=getattr(self._settings, "temporal_render_enabled", False) is True,
-                        budget_tokens=self._scaled_budget(budget.facts, turn_model),
-                        said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
+                    facts_text = self._render_context_facts(
+                        facts, shown_facts, lineage, self._scaled_budget(budget.facts, turn_model),
                     )
                     _tr_budget(facts, "fact", facts_text)
                     sections.append(
@@ -1374,83 +1301,15 @@ class ContextEngine:
             if _ep_section is not None and _ep_mode == "on":
                 sections.append(_ep_section)
 
-        # 6a. Session Profile intent leg (Task 2, land dark): intent-selected
-        # tier-1 domain facts (trading stances, sailing contacts, project
-        # conventions) — the tier-1 facts the always-on core never shows and
-        # Tier-3 search excludes. Own budget setting, independent of
-        # budget.user_profile. priority=6 TIES Relevant Facts above; sorted() is
-        # stable, so this renders immediately after (mirrors the priority-1
-        # Identity/User-Profile tie note at the top of build()).
+        # 6a. Session Profile uses the same query as the regular fact search.
         _profile_leg_ids: set[str] = set()
-        if (
-            getattr(self._settings, "profile_intent_leg_enabled", False)
-            # codex r1: respect the retrieval plan's fact skip (greetings /
-            # short acks set skip_types={"fact"} — a no-fact turn must not
-            # grow a profile leg) and the budget=0 operator disable, matching
-            # every other section's gating conventions.
-            and "fact" not in skip_types
-            and self._settings.profile_intent_leg_budget > 0
-        ):
+        if search_profile:
             try:
-                # Mirror the Tier-3 fact leg EXACTLY: same query text (topic-
-                # prefixed _default_query unless a per-type query was supplied).
-                q_text = _query_texts.get("fact", _default_query)
-                # Conditional mode embeds the user's words but keeps the keyword
-                # bag as the lexical anchor: the keyword leg needs EVERY word,
-                # so "what do we know about sailing?" must not also need "know".
-                _anchor = {"keyword_text": _keyword_texts["fact"]} if "fact" in _keyword_texts else {}
-                leg_facts = await self._heart.search_facts(
-                    q_text,
-                    limit=self._settings.profile_intent_leg_limit,
-                    session=session,
-                    include_categories=TIER1_FACT_CATEGORIES,
-                    # codex r3: domain facts require a LEXICAL anchor in the
-                    # turn — the RRF missing-leg penalty is nearly free
-                    # (vector-only rank-0 normalizes to ~0.97), so the score
-                    # floor alone cannot exclude nearest-neighbor noise.
-                    require_keyword_hit=True,
-                    **_anchor,
+                leg_facts, leg_text = await self._session_facts(
+                    fact_query, fact_anchor, profile_fact_ids, shown_facts, session,
+                    more=more, enter=_tr_enter, filtered=_tr_filtered,
                 )
-                # Outside the `if` — see the decisions leg above.
-                _tr_enter(leg_facts or [], "fact", "context_profile_intent")
                 if leg_facts:
-                    # Pipeline parity with the Tier-3 fact path: staleness then
-                    # the adaptive relevance floor (hybrid RRF always returns
-                    # something — without the floor, marginal facts inject on
-                    # every domain-ish turn).
-                    leg_facts = self._apply_staleness_penalty(leg_facts)
-                    # codex r2/r4: absolute score floor as belt-and-braces on
-                    # top of the keyword-anchor gate — applied ONLY when
-                    # embeddings exist (same convention as the Tier-3
-                    # thresholds: keyword-only ts_rank_cd scores live on a much
-                    # lower scale and would be wrongly filtered).
-                    if self._has_embeddings:
-                        _floor = self._settings.profile_intent_leg_min_score
-                        _before = leg_facts
-                        leg_facts = [
-                            f for f in leg_facts
-                            if (getattr(f, "score", 0) or 0) >= _floor
-                        ]
-                        _tr_filtered(_before, leg_facts, "fact", BELOW_FLOOR, "profile_intent_min_score")
-                    _before = leg_facts
-                    leg_facts = self._apply_relevance_filter(leg_facts, "fact")
-                    _tr_filtered(_before, leg_facts, "fact", SLICED_OFF, "relevance_filter")
-                    # Double-injection guard: drop facts already rendered in the
-                    # User Profile section (Task 1's profile_fact_ids). The
-                    # recalled_ids["fact"] set holds only non-tier-1 facts
-                    # (category-disjoint from this leg), so excluding it would be
-                    # a documented no-op — profile_fact_ids is the real guard.
-                    _before = leg_facts
-                    leg_facts = [
-                        f for f in leg_facts
-                        if str(getattr(f, "id", "")) not in profile_fact_ids
-                    ]
-                    _tr_filtered(_before, leg_facts, "fact", DEDUPED, "user_profile_dedup")
-                if leg_facts:
-                    leg_text = self._format_facts(
-                        leg_facts, shown=shown_facts, whole_lines=True,
-                        budget_tokens=self._settings.profile_intent_leg_budget,
-                    )
                     _tr_budget(leg_facts, "fact", leg_text)
                     sections.append(
                         ContextSection(
@@ -2105,6 +1964,24 @@ class ContextEngine:
         if _searched_query is not None and not _memory_leg_failed:
             self._record_searched_query(session_id, _searched_query)
 
+        if mode == "shadow" and (search_regular or search_profile):
+            # Capture only turn inputs, never the caller's transaction or retrieval trace.
+            shown_ids = {fid for fid, _, _ in shown_facts}
+            fact_budget = self._scaled_budget(budget.facts, turn_model)
+
+            async def compare() -> dict:
+                return await self._extra_facts(
+                    fact_query, fact_limit, fact_anchor,
+                    regular=search_regular, profile=search_profile, profile_ids=profile_fact_ids,
+                    shown_ids=shown_ids, messages=_conv_msgs, usage_tracker=usage_tracker,
+                    budget=fact_budget, background=background,
+                )
+
+            try:
+                await self._heart.watch_more_facts(compare)
+            except Exception as exc:
+                logger.warning("Cannot schedule more facts comparison (%s)", type(exc).__name__)
+
         return BuildResult(
             # Finalized but NOT committed — pre_turn commits once it knows the
             # prompt is actually going to be sent (a censor block discards it).
@@ -2118,6 +1995,188 @@ class ContextEngine:
             sections_by_tier=sections_by_tier,
             entity_profiles=entity_profile_record,
         )
+
+    async def _context_facts(
+        self, facts: list, limit: int, messages: list[str] | None,
+        usage_tracker: UsageTracker | None, session: AsyncSession | None, *,
+        tr=NULL_TRACE, filtered=_no_trace, rescored=_no_trace,
+    ) -> tuple[list, dict[str, list[str]], set[str]]:
+        """Rank the regular facts identically for the prompt and Watch only."""
+        # Gap-2: resolve same-subject current-vs-stale conflicts (demote +
+        # tag) BEFORE the staleness/boost/relevance pipeline, so a superseded
+        # value drops out of the injected set and the agent sees the current one.
+        # _resolve_recency DEMOTES (score *= 0.3) rather than
+        # removing, so the diff below sees nothing. Record the score
+        # change instead: without it, a fact later cut by the
+        # relevance gap shows `sliced_off` against its ORIGINAL
+        # entry score, hiding the resolver that actually caused the
+        # loss. The diff stays as a belt in case it ever removes.
+        _pre_recency = {
+            str(getattr(f, "id", "")): getattr(f, "score", None)
+            for f in (facts or [])
+        }
+        _before = facts
+        facts = self._resolve_recency(facts)
+        filtered(_before, facts, "fact", FILTER_DROPPED, "recency_resolver")
+        for _f in (facts or []):
+            _fid = str(getattr(_f, "id", ""))
+            _was = _pre_recency.get(_fid)
+            _now = getattr(_f, "score", None)
+            if _fid and _was is not None and _now != _was:
+                tr.mutate(_fid, "fact", "recency_resolver", _was, _now,
+                          reason=SUPERSEDED)
+        pin_k = _clamp_pin_k(getattr(self._settings, "fact_pin_top_k", 0), limit)
+        # A result set shorter than the limit must not be pinned whole either.
+        pin_k = min(pin_k, max(len(facts) - 1, 0))
+        pinned_facts = list(facts[:pin_k]) if pin_k > 0 else []
+        # The pins _reinsert_pinned guarantees, for the trace's
+        # `pinned` stage.
+        _pinned_fact_ids = {
+            str(getattr(p, "id", ""))
+            for p in pinned_facts
+            if getattr(p, "recency_status", None) != "superseded"
+        }
+        # F017: Staleness penalty (before boosts)
+        _before = facts
+        facts = self._apply_staleness_penalty(facts)
+        rescored(_before, facts, "fact", "staleness")
+        # The recency resolver demotes in place and staleness sorts only when enabled,
+        # but diversity keeps the first facts per subject.
+        facts = sorted(facts, key=lambda f: getattr(f, "score", None) or 0, reverse=True)
+        # Every fact's score after all the modifiers (the usage boost
+        # below gives survivors the same values), so a re-inserted pin
+        # carries the score a survivor would, also when diversity or
+        # dedup dropped it before the usage boost ran.
+        _scored_by_id = {
+            str(getattr(f, "id", "")): f for f in self._apply_usage_boost(facts, usage_tracker)
+        }
+
+        # 007.2: Diversity filter — use subject as topic key
+        _before = facts
+        facts = self._enforce_diversity(facts, "subject", max_per_subject=2)
+        filtered(_before, facts, "fact", FILTER_DROPPED, "diversity")
+
+        # Dedup against conversation
+        _before = facts
+        facts = await self._apply_dedup(facts, messages, "content")
+        filtered(_before, facts, "fact", FILTER_DROPPED, "conversation_dedup")
+
+        # Usage boost
+        _before = facts
+        facts = self._apply_usage_boost(facts, usage_tracker)
+        rescored(_before, facts, "fact", "usage_boost")
+        # Adaptive relevance filter (min/max K + gap detection)
+        _before = facts
+        facts = self._apply_relevance_filter(facts, "fact", trace=tr)
+        filtered(_before, facts, "fact", SLICED_OFF, "relevance_filter")
+        if pinned_facts:
+            pinned_facts = [_scored_by_id.get(str(getattr(p, "id", "")), p) for p in pinned_facts]
+            facts = self._reinsert_pinned(pinned_facts, facts)
+
+        # Supersession lineage: build a str(id)->contents dict for
+        # _format_facts.  Never mutate fact objects (may be
+        # _ScoredWrapper with __slots__).
+        _lineage_by_id: dict[str, list[str]] = {}
+        lineage_mode = getattr(self._settings, "supersession_lineage_mode", "off")
+        if lineage_mode != "off" and facts:
+            try:
+                _fact_uuids = [f.id for f in facts if getattr(f, "id", None)]
+                _lineage_raw = await self._heart.get_superseded_contents(
+                    _fact_uuids, session=session
+                )
+                _lineage_by_id = {str(k): v for k, v in _lineage_raw.items()}
+            except Exception:
+                logger.debug("Supersession lineage fetch failed", exc_info=True)
+
+        return facts, _lineage_by_id, _pinned_fact_ids
+
+    def _render_context_facts(self, facts, shown_facts, lineage, fact_budget) -> str:
+        return self._format_facts(
+            facts, shown=shown_facts,
+            full_top_n=getattr(self._settings, "fact_format_full_top_n", 0),
+            lineage=lineage or None,
+            dated=getattr(self._settings, "temporal_render_enabled", False) is True,
+            budget_tokens=fact_budget,
+            said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
+        )
+
+    async def _session_facts(
+        self, query, anchor, profile_ids, shown, session, *, more, shadow=False,
+        enter=_no_trace, filtered=_no_trace,
+    ):
+        facts = await self._heart.search_facts(
+            query, limit=5 if more else self._settings.profile_intent_leg_limit,
+            session=session, include_categories=TIER1_FACT_CATEGORIES,
+            require_keyword_hit=not more, **anchor, **({"track_access": False} if shadow else {}),
+        )
+        enter(facts or [], "fact", "context_profile_intent")
+        if not facts:
+            return [], ""
+        facts = self._apply_staleness_penalty(facts)
+        if not more and self._has_embeddings:
+            floor = self._settings.profile_intent_leg_min_score
+            before = facts
+            facts = [f for f in facts if (getattr(f, "score", 0) or 0) >= floor]
+            filtered(before, facts, "fact", BELOW_FLOOR, "profile_intent_min_score")
+        before = facts
+        facts = self._apply_relevance_filter(facts, "fact")
+        filtered(before, facts, "fact", SLICED_OFF, "relevance_filter")
+
+        # The user profile claims even the lines cut by its budget. An expanded search
+        # must also avoid any already rendered item, including those in the regular leg.
+        before = facts
+        excluded = set(profile_ids)
+        if more:
+            excluded.update(fid for fid, _, _ in shown)
+        facts = []
+        for fact in before:
+            fid = str(getattr(fact, "id", ""))
+            if fid not in excluded:
+                facts.append(fact)
+                if more:
+                    excluded.add(fid)
+        filtered(before, facts, "fact", DEDUPED, "user_profile_dedup")
+        if not facts:
+            return [], ""
+        content = self._format_facts(
+            facts, shown=shown, whole_lines=True, full_top_n=5 if more else 0,
+            budget_tokens=None if more else self._settings.profile_intent_leg_budget,
+        )
+        return facts, content
+
+    async def _extra_facts(
+        self, query: str, limit: int, anchor: dict, *, regular: bool, profile: bool, profile_ids: set[str],
+        shown_ids: set[str], messages: list[str] | None, usage_tracker: UsageTracker | None,
+        budget: int, background: bool,
+    ) -> dict:
+        """Compare rendered IDs. Neither search tracks access or participates in prompt telemetry."""
+        preview = []
+        if regular:
+            limit = max(8, limit)
+            facts = await self._heart.search_facts(
+                query, limit=limit, exclude_categories=TIER1_FACT_CATEGORIES, track_access=False,
+            )
+            if facts:
+                facts, lineage, _ = await self._context_facts(facts, limit, messages, usage_tracker, None)
+                self._render_context_facts(facts, preview, lineage, budget)
+        split = len(preview)
+        if profile:
+            await self._session_facts(query, anchor, profile_ids, preview, None, more=True, shadow=True)
+
+        added = {"facts": [], "session_profile": []}
+        tokens = 0
+        for index, (fid, body, _) in enumerate(preview):
+            if fid in shown_ids:
+                continue
+            shown_ids.add(fid)
+            added["facts" if index < split else "session_profile"].append(fid)
+            tokens += self._estimate_tokens(body)
+        return {
+            "added": added,
+            "count": sum(map(len, added.values())),
+            "estimated_tokens": tokens,
+            "turn_kind": "background" if background else "chat",
+        }
 
     async def _apply_dedup(
         self,
@@ -2847,12 +2906,12 @@ class ContextEngine:
                 pairs = pairs[:keep]
             order = [i for i, _ in sort_dated(pairs, lambda pair: pair[1])]
         full = "\n".join(lines[i] for i in order)
-        if shown is None or budget_tokens is None:
+        if shown is None:
             return full
 
         # Only the part of each fact that survived both cuts can be quoted.
         truncate = self._truncate_to_budget_lines if whole_lines else self._truncate_to_budget
-        rendered = truncate(full, budget_tokens)
+        rendered = full if budget_tokens is None else truncate(full, budget_tokens)
         end = len(rendered) - (3 if rendered != full and rendered.endswith("...") else 0)
         for i in order:
             key, start, body, whole = bodies[i]

@@ -563,6 +563,13 @@ class Settings(BaseSettings):
         ge=0,
         description="Untagged tier-1 facts learned within this many days join the core as probation (0 disables probation).",
     )
+    more_facts_mode: Literal["off", "shadow", "on"] = Field(
+        default="shadow",
+        description=(
+            "Watch only records which extra facts would fit a turn. On also shows them, including profile facts "
+            "that match only part of the question."
+        ),
+    )
     # Session Profile intent leg (Task 2, land dark). A per-turn hybrid-search
     # leg restricted to tier-1 categories, surfacing domain facts (trading,
     # sailing, project conventions) only when the turn is about that domain —

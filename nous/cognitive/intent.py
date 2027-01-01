@@ -374,6 +374,11 @@ class IntentClassifier:
                     )
                 )
 
+        if getattr(self._settings, "more_facts_mode", "off") == "on":
+            for query in plan.queries:
+                if query.memory_type == "fact":
+                    query.limit = max(8, query.limit)
+
         # Frame-based budget overrides
         if signals.frame_type == "conversation":
             ep_budget = 600 if self._settings.followup_episode_budget_enabled else 0

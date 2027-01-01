@@ -1942,6 +1942,7 @@ SETTINGS: tuple[Setting, ...] = (
             50,
             depends_on=("profile_card_writer_enabled",),
         ),
+        Setting("more_facts_mode", "Show more relevant facts"),
         Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),
         Setting(
             "profile_intent_leg_limit",
