@@ -386,7 +386,7 @@ class Dreaming:
                 timed_out |= isinstance(request.exception(), TimeoutError)
                 continue
             ids, finished = request.result()
-            answers.append(ids)
+            answers.append(ids[:10])
             result.picker_ms = max(result.picker_ms, round((finished - started) * 1000))
         result.picker_answers = len(answers)
         if not answers:
@@ -394,7 +394,7 @@ class Dreaming:
                 raise TimeoutError
             raise ValueError("Neither picker answered")
         interleaved = (fid for pair in zip_longest(*answers) for fid in pair if fid is not None)
-        return list(dict.fromkeys(interleaved))[:10]
+        return list(dict.fromkeys(interleaved))
 
     async def choose(
         self,
@@ -464,7 +464,8 @@ class Dreaming:
             return result
         await slot(session, agent_id, vector)
         result.candidates = len(notes)
-        chosen = await self._pick_pair(notes, message, today, deadline, result)
+        ranked = await self._pick_pair(notes, message, today, deadline, result)
+        chosen = [fid for fid in ranked if str(fid) not in visible][:10]
         # A retirement, edit, or generation switch while the picker ran must not leak a stale note.
         await slot(session, agent_id, vector)
         original = {n.id: n.content for n in notes}
@@ -475,7 +476,7 @@ class Dreaming:
         )
         current = {row.id: row for row in rows if row.content == original[row.id]}
         for fid in chosen:
-            if fid not in current or str(fid) in visible:
+            if fid not in current:
                 continue
             note = current[fid]
             line = render(note) if render else "- " + note.content

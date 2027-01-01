@@ -167,7 +167,7 @@ async def test_picker_uses_twenty_plus_twenty_whole_notes_and_refreshes(service)
         assert HIDDEN not in prompt
         numbers = {int(i): int(n) for n, i in re.findall(r"(\d+)\. Note (\d+) \(", prompt)}
         seen.update(numbers)
-        return {"notes": [0, 99, numbers[40], numbers[40], numbers[0], *range(1, 41)]}
+        return {"notes": [0, 99, numbers[40], *(numbers[i] for i in range(9))]}
 
     d.client.result = pick
     async with d.db.session() as s:
@@ -300,6 +300,42 @@ async def test_picker_pair(service, other):
     assert data["outcome"] == "ok" and data["picker_answers"] == (2 if other == "ok" else 1)
     if other == "slow":
         assert data["picker_ms"] < 1000 and 2500 < data["elapsed_ms"] <= 3000
+
+
+@pytest.mark.parametrize(
+    "visible,expected",
+    [
+        ([], [0, 10, 1, 11, 2, 12, 3, 13, 4, 14]),
+        ([0, 1, 10, 11], [2, 12, 3, 13, 4, 14, 5, 15, 6, 16]),
+        # A's eleventh and twelfth picks never get a place, even if space remains.
+        ([*range(9), 10, 11], [12, 13, 14, 15, 16, 17, 18, 9, 19]),
+    ],
+)
+async def test_each_answer_is_capped_then_visible_notes_leave_room(service, visible, expected):
+    d = service
+    enable(d, "on")
+    ids = await populate(d, 22)
+    answers = iter([[*range(10), 20, 21], range(10, 20)])
+
+    def reply(prompt):
+        numbers = {int(i): int(n) for n, i in re.findall(r"(\d+)\. Note (\d+) \(", prompt)}
+        return {"notes": [numbers[i] for i in next(answers)]}
+
+    d.client.result = reply
+    result = await d.day(
+        message="query",
+        query=None,
+        visible={str(ids[i]) for i in visible},
+        render=None,
+        session_id="s",
+        turn_number=1,
+        entry_id="entry",
+    )
+    assert [f.id for f in result.facts] == [ids[i] for i in expected]
+    [data] = await events(d)
+    assert data["picker_answers"] == 2 and len(data["added"]) <= 10
+    assert [a["fact_id"] for a in data["added"]] == [str(ids[i]) for i in expected]
+    assert data["tokens"] == (len("\n".join(result.lines)) + 3) // 4
 
 
 async def test_two_try_limit_covers_pairs(service):
