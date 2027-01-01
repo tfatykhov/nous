@@ -305,6 +305,21 @@ class TestEpisodeSummarizer:
         return summarizer, heart, bus, llm_client
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit, calls", [(16000, 1), (50, 2)])
+    async def test_each_summary_prompt_pairs_the_result_with_its_reason(self, limit, calls):
+        summarizer, _, _, client = self._make_summarizer(
+            settings=_mock_settings(transcript_max_chars=limit), llm_client=_mock_llm_client("{}")
+        )
+        transcript = "User: I tried the evening class.\n\nUser: I quit because I missed the last bus."
+        await summarizer._generate_summary(transcript)
+
+        assert client.call.await_count == calls
+        for call in client.call.await_args_list:
+            prompt = call.args[0]["messages"][0]["content"][0]["text"]
+            assert "write the result and its reason as ONE fact" in prompt
+            assert 'Example: "The user left the rowing club' in prompt
+
+    @pytest.mark.asyncio
     async def test_generates_summary_on_session_ended(self):
         """9. Generates summary on session_ended with transcript (mock httpx response)."""
         summary_json = {

@@ -107,7 +107,13 @@ For key_points: Focus on WHAT WAS LEARNED, not what happened. Ask yourself:
 "If this agent faces a similar situation, what from this episode would help?"
 
 For candidate_facts: Extract concrete, reusable knowledge (tool configs, preferences,
-architectural decisions, API behaviors) that should persist as standalone facts."""
+architectural decisions, API behaviors) that should persist as standalone facts.""" + (
+    "\n\nIf the user tells how an earlier plan, try or purchase turned out, "
+    "write the result and its reason as ONE fact: what happened ("
+    "how far, how often, how much, whether it worked) and why.\n"
+    'Example: "The user left the rowing club after five of twelve sessions, '
+    'because the 6 a.m. start made them tired at work."'
+)
 
 
 # F075: optional addendum appended to _SUMMARY_PROMPT when
