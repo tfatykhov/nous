@@ -192,6 +192,23 @@ const sent = {
 };
 
 describe('Stored retrieval text', () => {
+  it.each([
+    ['shadow', 'would have been added, through a dream'],
+    ['on', 'added through a dream'],
+  ])('keeps %s situations separate from the request', async (mode, label) => {
+    install({ ...sent, dreams: [{ mode, fact_id: 'f', note: 'True note', situation: '<img> imaginary' }] });
+    const { container } = render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    const summary = (await screen.findByText(label)).closest('summary')!;
+    expect(summary.textContent).toContain('True note');
+    expect(summary.closest('details')!.open).toBe(false);
+    await fireEvent.click(summary);
+    expect(summary.closest('details')!.textContent).toContain('<img> imaginary');
+    expect(container.querySelector('.sent img')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Final text' }));
+    expect(container.querySelector('.sent')!.textContent).not.toContain('imaginary');
+  });
+
   it('loads only on open, shows complete escaped memory, and jumps from the candidate', async () => {
     install(sent);
     const { container } = render(Retrieval);

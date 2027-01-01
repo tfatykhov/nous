@@ -87,6 +87,8 @@ def _other_value(setting: Setting, now):
     """A valid value of ``setting`` that differs from ``now``."""
     if isinstance(now, bool):
         return not now
+    if setting.key == "dream_model":
+        return "claude-haiku-5-5"
     if setting.key == "promise_gate_classifier_model":
         return "claude-test-model"
     if isinstance(now, str):  # a choice: another of its words
@@ -188,7 +190,9 @@ def test_the_candidate_holds_a_new_value_of_every_registered_key(setting):
 
 
 @pytest.mark.parametrize("setting", registry.SETTINGS, ids=lambda s: s.key)
-async def test_every_registered_key_is_saved_and_reset_through_the_store(db, agent_id, cleanup, setting):
+async def test_every_registered_key_is_saved_and_reset_through_the_store(db, agent_id, cleanup, setting, monkeypatch):
+    if setting.key == "dream_model":
+        monkeypatch.setattr(AutonomyStore, "dream_models", lambda self: ["claude-haiku-5-5"])
     # mutant: a key the write path cannot hold (an alias, a type or a validator the scan missed)
     settings, store = await _store(db, agent_id)
     server = store.setting_host[setting.key]

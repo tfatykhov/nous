@@ -85,6 +85,8 @@ PURPOSES: frozenset[str] = frozenset(
         "pdf_transcription",
         "file_analysis",  # read_file asked a question about a workspace file: another model reads it
         "email_classify",
+        "dream_night",
+        "dream_picker",
         "promise_repeat_check",  # F111: one promise repeated across workflow reports?
         "promise_backing_check",  # F111: does one later call cover an overdue promise?
         "promise_gate_classifier",  # F111 stage 2: is one flagged sentence a promise (promise_classifier.py)
@@ -99,7 +101,8 @@ PURPOSES: frozenset[str] = frozenset(
 )
 # The purposes whose calls' text is never stored, whatever the setting.
 # file_analysis: a workspace file read for read_file's question, its text or pages, is never kept as text.
-PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge", "file_analysis"})
+DREAM_PURPOSES = frozenset({"dream_night", "dream_picker"})
+PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge", "file_analysis"}) | DREAM_PURPOSES
 # The runner's own calls: what /context/log*, /dashboard/cache and /dashboard/observability list.
 MAIN_LOOP_PURPOSES: frozenset[str] = frozenset(
     {
@@ -469,6 +472,11 @@ class CallContext:
     effort: str = ""  # Requested by the owner, before translating for each attempt.
 
     @property
+    def single_attempt(self) -> bool:
+        """A dream reservation covers exactly one model request, including transport attempts."""
+        return self.purpose in DREAM_PURPOSES
+
+    @property
     def job(self) -> str:
         """Keep the recorded purpose while applying the job's own routing policy."""
         if self.purpose == "chat" and self.plan_origin == "agent_action":
@@ -824,7 +832,8 @@ class ModelCallScope:
                     "duration_ms": None if duration_ms is None else round(duration_ms),
                     "http_status": http_status,
                     "error_type": error_type,
-                    "error_text": None if error_text is None else _clip_error(str(error_text)),
+                    "error_text": None if self._purpose in DREAM_PURPOSES or error_text is None
+                    else _clip_error(str(error_text)),
                 }
             )
         except Exception as exc:
@@ -923,7 +932,7 @@ class ModelCallScope:
             "model": self._model,
             "status": self._status or "ok",
             "http_status": http_status,
-            "error_text": self._error_text,
+            "error_text": None if self._purpose in DREAM_PURPOSES else self._error_text,
             "stop_reason": self._stop_reason,
             "duration_ms": round((time.perf_counter() - self._t0) * 1000),
             "attempts": max(1, len(self._attempts)),

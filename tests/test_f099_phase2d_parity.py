@@ -205,7 +205,7 @@ def test_2d_added_no_migration_and_no_setting():  # PIN: changes when a later PR
     # steps 162, chat files 163, uploads 164, updates 165, action checks 166, read aloud 167, mail receipts 168,
     # decision model 169, model providers 170, search generations 171, browser setup 172, estimated usage 173.
     # No migration in 2d.
-    assert sorted(migrations.glob("*.sql"))[-1].name == "181_mcp_read_only_hint.sql"
+    assert sorted(migrations.glob("*.sql"))[-1].name == "182_dreaming.sql"
     named = {name for name in Settings.model_fields if "proposal" in name or "owner_action" in name}
     assert named == {"intention_proposal_ttl_hours"}
 

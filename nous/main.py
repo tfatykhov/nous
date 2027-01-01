@@ -1298,6 +1298,9 @@ async def create_components(settings: Settings) -> dict:
 
     # F027: Wire supersession classifier LLM client
     heart.facts.set_llm_client(api_client, model=settings.contradiction_model)
+    from nous.heart.dreaming import Dreaming
+
+    heart.dreaming = Dreaming(database, settings, embedding_provider, api_client)
 
     # F075 L3: Wire the date-window parser (reuses the shared api_client)
     from nous.heart.date_window import DateWindowParser

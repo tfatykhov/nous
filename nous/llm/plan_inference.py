@@ -306,7 +306,7 @@ async def read(response, ref, generation, key, limit, effort=False, cache=False,
 
 async def chunks(directory, ctx, data, log):
     cached = True
-    for _ in range(3):  # At most one refusal per optional feature.
+    for _ in range(1 if ctx.single_attempt else 3):  # At most one refusal per optional feature.
         async with aclosing(_attempt(directory, ctx, data, log, cached)) as events:
             try:
                 async for event in events:

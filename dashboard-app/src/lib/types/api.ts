@@ -1575,6 +1575,8 @@ export interface RetrievalData {
 }
 
 export type RetrievalSent = {
+  dreams?: { mode: 'shadow' | 'on'; fact_id: string; note: string; situation: string }[];
+} & ({
   reason: 'off' | 'not_found' | 'expired' | 'private_mail' | 'not_recorded';
 } | {
   call: Pick<ModelCallRow, 'id' | 'started_at' | 'purpose' | 'model' | 'input_total' | 'output_tokens'
@@ -1582,7 +1584,7 @@ export type RetrievalSent = {
   sections: { name: string; text: string; memory: boolean; block: number; tokens_est: number }[];
   blocks: { messages?: string[]; tools?: string[]; response?: string[] };
   result: string | null;
-};
+});
 
 export interface RetrievalDetail extends Omit<RetrievalEntry, 'has_candidates'> {
   /** null when this retrieval was not sampled — NOT the same as "found nothing". */

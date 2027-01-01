@@ -879,7 +879,7 @@ class SleepHandler:
                 if success:
                     phases_completed.append("evolve_rubric")
 
-            # Optional: registered only when the entity profile writer is wired. Last: its model calls come after every
+            # Optional: registered only when the entity profile writer is wired. Late: its model calls come after every
             # other phase, and it sees the facts this sleep merged or retired.
             if not self._interrupted and self._entity_profile_writer is not None:
                 success = await self._run_phase(
@@ -894,6 +894,16 @@ class SleepHandler:
                 )
                 if success:
                     phases_completed.append("entity_profile")
+
+            if (not self._interrupted and getattr(self._settings, "dreaming_mode", "off") in ("shadow", "on")
+                    and self._heart.dreaming is not None):
+                async def dream():
+                    stats = await self._heart.dreaming.sleep(lambda: self._interrupted)
+                    sleep_stats["dreaming"] = stats
+                    return stats["outcome"] == "ok"
+
+                if await self._run_phase("dreaming", dream):
+                    phases_completed.append("dreaming")
 
             await self._bus.emit(
                 Event(

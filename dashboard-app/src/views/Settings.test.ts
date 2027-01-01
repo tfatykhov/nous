@@ -150,6 +150,19 @@ describe('Settings: the list', () => {
 });
 
 describe('Settings: saving', () => {
+  it('shows an unavailable dream model and saves a connected one', async () => {
+    const choice = row({ key: 'dream_model', label: 'Dream model', type: 'choice',
+      value: 'gone', choices: ['desk/tiny', 'spare/large'] });
+    rows = [choice];
+    handlers['PUT /autonomy/settings/dream_model'] = () =>
+      [200, { enabled: true, changed: true, setting: { ...choice, value: 'desk/tiny' } }];
+    await shown();
+    const select = await screen.findByLabelText('Dream model') as HTMLSelectElement;
+    expect(select.options[0].disabled).toBe(true);
+    await fireEvent.change(select, { target: { value: 'desk/tiny' } });
+    expect(sent('PUT')[0].body).toMatchObject({ value: 'desk/tiny' });
+  });
+
   it('a number sends its value and the id of the change read, then takes the row from the answer', async () => {
     handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = (body) => {
       const value = (body as { value: number }).value;
