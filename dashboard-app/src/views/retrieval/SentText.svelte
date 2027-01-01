@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { apiGet } from '../../lib/api';
+  import { fmtUtc } from '../../lib/harness';
   import { routeHref } from '../../lib/router';
   import type { RetrievalEntry, RetrievalSent } from '../../lib/types/api';
   import CallBlock from '../modelcalls/CallBlock.svelte';
@@ -128,7 +129,7 @@
   {:else if sent}
     {@const call = sent.call}
     <div class="meta">
-      <span>{title(call.purpose)} · {call.model ?? 'Unknown model'} · {new Date(call.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      <span>{title(call.purpose)} · {call.model ?? 'Unknown model'} · {fmtUtc(call.started_at)}
         {#if call.input_total != null} · {call.input_total.toLocaleString('en-US')} tokens{/if}
       </span>
       <a href={routeHref('model-calls', 'c/' + encodeURIComponent(call.id))}>View model call</a>
@@ -192,9 +193,9 @@
   .meta, .count, h4 { color: var(--muted); font-size: 0.78rem; }
   .meta { margin: 0.45rem 0 1rem; line-height: 1.55; }
   a { color: var(--accent-text); }
-  button { font: inherit; cursor: pointer; border-radius: 6px; padding: 0.35rem 0.75rem; font-size: 0.82rem; color: var(--text); }
+  button { font: inherit; cursor: pointer; border-radius: var(--radius-sm); padding: 0.35rem 0.75rem; font-size: 0.82rem; color: var(--text); }
   .copy, .switch { border: 1px solid var(--border); }
-  .switch { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--bg); margin-bottom: 0.7rem; }
+  .switch { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius-sm); background: var(--bg); margin-bottom: 0.7rem; }
   button[aria-pressed="true"] { background: var(--accent-glow); color: var(--accent-text); font-weight: 600; }
   button:hover, summary:hover { background: var(--surface-hover); }
   summary { cursor: pointer; padding: 0.7rem 0; font-size: 0.88rem; }
@@ -204,8 +205,8 @@
   details pre { padding: 0 0 0.6rem 1.1rem; }
   pre { margin: 0; color: var(--text); font: 0.84rem/1.62 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   h4 { font-weight: 600; margin: 1rem 0 0.45rem; text-transform: uppercase; letter-spacing: 0.05em; }
-  .request pre { padding-left: 0.65rem; border-left: 3px solid transparent; }
-  .request pre.memory { border-color: var(--accent-dim); background: var(--accent-glow); }
+  .request pre { padding: 0 0.65rem; }
+  .request pre.memory { background: var(--accent-glow); border-radius: var(--radius-sm); }
   .notice { display: block; color: var(--warn-text, var(--text)); font-size: 0.8rem; margin-bottom: 0.35rem; }
   mark { background: var(--accent-glow); color: var(--accent-text); outline: 1px solid var(--accent-dim); }
 </style>
