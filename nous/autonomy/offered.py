@@ -70,6 +70,7 @@ def context_for(place: Place) -> ExecutionContext:
         kind=place.kind,  # type: ignore[arg-type]
         authority=place.authority,
         **(lineage if place.kind == "continuation" else {}),
+        **({"schedule_id": _PLACEHOLDER_ROOT.hex} if place.kind == "scheduled" else {}),  # a fire's row names one
     )
 
 
@@ -91,7 +92,7 @@ def why_not_offered(
     tools."""
     ctx = context_for(place)
     if tool == "read_email" and not tool_policy.mail_available(ctx):
-        return "Only the owner's chat and the dedicated mailbox check may read mail."
+        return tool_policy.MAIL_REFUSED
     if tool in BOX_TOOLS:
         return "Only a team member whose task has the sandbox gets it."
     if tool in MEMBER_ONLY_TOOLS:

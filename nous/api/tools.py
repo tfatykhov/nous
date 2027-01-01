@@ -48,7 +48,13 @@ from nous.api.tool_classes import (
     google_tool,
     mcp_tool_background,
 )
-from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner, mail_refusal
+from nous.api.tool_policy import (
+    INTERNAL_ONLY_LOGGED_TOOLS,
+    lineage_runs_build,
+    lineage_runs_runner,
+    mail_refusal,
+    scheduled_run,
+)
 from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
 from nous.brain.decision_basis import ShownFact, basis_warning, match_basis
@@ -886,6 +892,8 @@ class ToolDispatcher:
                 if why := mail_refusal(ctx, name, args, None):
                     return why, True
                 args["_mail"] = ctx.mail
+                if scheduled_run(ctx):
+                    args["_lock_search"] = True
             if name == "send_file" and ctx.chat_delivery is not None:
                 args["_chat_delivery"] = ctx.chat_delivery
             if name == "send_file" and is_background and self.background_files is not None:

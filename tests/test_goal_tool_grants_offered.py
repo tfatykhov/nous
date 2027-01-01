@@ -35,7 +35,7 @@ BEFORE = {
     "Its server is not connected.",
     "Only a team member whose task has the sandbox gets it.",
     "Only a team member's run gets it.",
-    "Only the owner's chat and the dedicated mailbox check may read mail.",
+    "Only the owner's chat, the owner's scheduled tasks and the mailbox check may read mail.",
     "Its server is not available to background work.",
 }
 

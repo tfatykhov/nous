@@ -89,7 +89,7 @@ SINCE = frozenset(
         "box_keep",
         "read_goal_file",
         "read_skill",
-        "read_email",  # only owner chat and the dedicated mailbox check
+        "read_email",  # only owner chat, the owner's scheduled runs and the dedicated mailbox check
         "show_chart",  # only an owner chat stream offers charts
         "show_web_media",
         "ask_with_card",

@@ -32,7 +32,7 @@ from nous.api.tool_classes import (
     mcp_tool_read_only,
     tool_class,
 )
-from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.brain.intentions import AUTHORITY_INTERNAL, AUTHORITY_OWNER
 from nous.cognitive.bash_side_effect import (
     GlobWord,
     classify_bash_command,
@@ -2625,10 +2625,28 @@ def evaluate(
 MAIL_TOOLS = frozenset({"read_email", "recall_deep", "get_procedure", "list_decisions", "learn_fact"})
 
 
-def mail_available(ctx: ExecutionContext) -> bool:
-    return (ctx.kind == "interactive" and not ctx.suggested_step and ctx.box is None) or (
-        ctx.kind == "heartbeat_triage" and ctx.mail.allowed is not None
+def scheduled_run(ctx: ExecutionContext) -> bool:
+    """A run of one of the owner's schedules (heart.schedules): ``for_subtask`` read a ``schedule_id`` and no DAG or
+    companion stamp from its row, and its lineage has owner authority (a schedule made under internal_only has an
+    internal_only container, so its runs do not). No team task or box, though neither carries the kind today."""
+    return (
+        ctx.kind == "scheduled"
+        and bool(ctx.schedule_id)
+        and ctx.authority == AUTHORITY_OWNER
+        and ctx.team_task is None
+        and ctx.box is None
     )
+
+
+def mail_available(ctx: ExecutionContext) -> bool:
+    return (
+        (ctx.kind == "interactive" and not ctx.suggested_step and ctx.box is None)
+        or (ctx.kind == "heartbeat_triage" and ctx.mail.allowed is not None)
+        or scheduled_run(ctx)
+    )
+
+
+MAIL_REFUSED = "Only the owner's chat, the owner's scheduled tasks and the mailbox check may read mail."
 
 
 # Google Calendar MCP uses notificationLevel (default ALL) for both create_event and update_event.
@@ -2679,7 +2697,9 @@ def mail_refusal(ctx, name, args, settings):
                 return "Create a draft without attachments or other options. " + _ask_after_read(ctx)
         return None
     if name == "read_email" and not mail_available(ctx):
-        return "Only the owner's chat and the mailbox check may read mail."
+        return MAIL_REFUSED
+    if name == "read_email" and scheduled_run(ctx) and args.get("save_attachments"):
+        return "A scheduled task cannot save attachments. Read the message and name its attachments in your report."
     if ctx.mail.allowed is not None:
         if name not in MAIL_TOOLS:
             return "The mailbox check can only read its mail and consult or record memory."
@@ -2694,7 +2714,8 @@ def mail_refusal(ctx, name, args, settings):
     if name in {"create_censor", "store_identity", "learn_skill", "record_decision", "resolve_decisions"}:
         if ctx.mail_lookups:
             return _ask_after_read(ctx)
-        return f"{ctx.mail.source_name} cannot change identity, rules, procedures or decisions. Ask in a new message."
+        later = "Put the change in your report instead." if scheduled_run(ctx) else "Ask in a new message."
+        return f"{ctx.mail.source_name} cannot change identity, rules, procedures or decisions. {later}"
     if ctx.mail.unknown:
         if ctx.mail_lookups:
             if name == "web_search":
@@ -2722,5 +2743,10 @@ def mail_refusal(ctx, name, args, settings):
                 return _ask_after_read(ctx)
             if ctx.mail.calendar_only:
                 return "I read your calendar. Ask in a new message before I send or start work."
+            if scheduled_run(ctx):
+                return (
+                    "This task opened mail from an unverified sender, so it cannot send or start work. "
+                    "Put the open action in your report."
+                )
             return "I opened mail from an unverified sender. Ask in a new message before I send or start work."
     return None
