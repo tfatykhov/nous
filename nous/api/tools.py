@@ -1185,7 +1185,7 @@ class ToolDispatcher:
                             ctx.outside.set()
             if name == "read_email" and not is_error and isinstance(ctx.outside, OutsideMark):
                 ctx.outside.set()
-            if not is_error and ctx.mail_lookups:
+            if not is_error and (ctx.mail_lookups or scheduled_run(ctx)):  # Google tools: the chat's only
                 if name == "web_search":
                     # The heading repeats the model's own query, even for a search with no results.
                     query = args.get("query", "")

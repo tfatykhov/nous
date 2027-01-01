@@ -297,6 +297,9 @@ def skip_text(spec: GuardSpec, result: GuardResult) -> str:
     return f"skipped_by_guard: {spec.command} exit=0 stdout=empty stderr=empty ({result.duration_ms} ms)"
 
 
+RECEIPT_START = "\n\n[Run guard receipt]"  # how the text receipt() returns starts
+
+
 def receipt(spec: GuardSpec, result: GuardResult) -> str:
     """What the model is told about a guard that did not certify the run as a no-op."""
     if result.error is not None:

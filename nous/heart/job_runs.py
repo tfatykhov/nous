@@ -33,13 +33,17 @@ GOOD_OUTCOMES: tuple[str, ...] = tuple(o for o in OUTCOMES if o.startswith("done
 LESSONS_KEY = "job_lessons"  # schedule metadata key: {"reviewed_until": iso, "retry": {"run": str, "n": int}}
 FIX_KEY = "job_fix"  # schedule metadata key written by check-and-fix; subtask metadata flag on fix runs
 FIX_SCHEMA_KEY = "job_fix_schema"  # on a fix run: the schema of the verdict its report carries as ``payload``
+# Subtask metadata flag: the run opened mail from an unverified sender (SubtaskManager.mark_read_mail), so its free
+# text may hold that mail's words. Only its presence counts.
+MAIL_KEY = "read_unverified_mail"
 
 _BAD_SQL = ", ".join(f"'{o}'" for o in BAD_OUTCOMES)
 _GOOD_SQL = ", ".join(f"'{o}'" for o in GOOD_OUTCOMES)
 
 _COLUMNS = """
  s.id AS subtask_id, replace(CAST(sch.id AS text), '-', '') AS schedule_id, ts.finished_at, ts.outcome,
-       s.status, s.final_outcome, s.report_jsonb->>'blocked_reason' AS blocked_reason, s.error, s.result
+       s.status, s.final_outcome, s.report_jsonb->>'blocked_reason' AS blocked_reason, s.error, s.result,
+       (s.metadata -> CAST(:mail_key AS text)) IS NOT NULL AS mail
 """
 _SELECT = "SELECT" + _COLUMNS
 
@@ -77,6 +81,7 @@ class JobRun:
     blocked_reason: str | None
     error: str | None
     result: str | None
+    mail: bool = False  # MAIL_KEY on its row: job_lessons.render_run leaves out its free text
 
 
 def _run(row: Mapping[str, Any]) -> JobRun:
@@ -90,6 +95,7 @@ def _run(row: Mapping[str, Any]) -> JobRun:
         blocked_reason=row["blocked_reason"],
         error=row["error"],
         result=row["result"],
+        mail=bool(row["mail"]),
     )
 
 
@@ -121,7 +127,7 @@ class JobRunReader:
         self._version = scorer_version
 
     def _params(self, **extra: Any) -> dict[str, Any]:
-        return {"agent_id": self._agent_id, "v": self._version, "fix_key": FIX_KEY, **extra}
+        return {"agent_id": self._agent_id, "v": self._version, "fix_key": FIX_KEY, "mail_key": MAIL_KEY, **extra}
 
     async def _rows(self, sql: str, params: dict[str, Any]) -> list[Mapping[str, Any]]:
         async with self._db.session() as session:

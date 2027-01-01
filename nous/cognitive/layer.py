@@ -569,6 +569,7 @@ class CognitiveLayer:
         system_prompt: str,
         sections_by_tier: dict | None,
         about: OwnerUpdate | None = None,
+        shown_runs: list[UUID] | None = None,
     ) -> str:
         """F098: claim this channel's/session's inbox rows and inject them.
 
@@ -577,7 +578,7 @@ class CognitiveLayer:
         the legacy path, rows are marked delivered when injected, not when
         the turn succeeds. Only the newest ``result_inbox_max_items`` come
         back with their bodies; older ones are claimed and counted. Never
-        raises.
+        raises. The subtasks whose rows are shown with their bodies are added to ``shown_runs``.
         """
         if str(session_id or "").startswith(INTENT_SESSION_PREFIX):
             return system_prompt
@@ -622,6 +623,9 @@ class CognitiveLayer:
             if not rows:
                 return system_prompt
         text = format_inbox_messages(rows, self._settings.result_inbox_max_items, older)
+        if shown_runs is not None:  # the rows format_inbox_messages shows with their bodies
+            newest = sorted(rows, key=lambda r: r.created_at)[-self._settings.result_inbox_max_items :]
+            shown_runs.extend(r.source_id for r in newest if r.source_kind == "subtask")
         # Audit CL-1: the F036 cache-split path reads only the tiers, so the
         # results must land in the dynamic tier too or they are lost.
         if sections_by_tier:
@@ -631,6 +635,23 @@ class CognitiveLayer:
             "F098: injected %d inbox results (channel=%s, session=%s)", len(rows), channel, session_id,
         )
         return system_prompt + "\n\n" + text
+
+    async def _reads_mail_report(self, shown_runs: list[UUID], about: OwnerUpdate | None) -> bool:
+        """Whether the turn shows the text of a run that opened unverified mail: one of ``shown_runs``, or the run an
+        opened ``subtask:<id>:<status>`` update names. A mark that cannot be read counts as one. Never raises."""
+        runs = list(shown_runs)
+        if about is not None and about.source_key.startswith("subtask:"):
+            try:
+                runs.append(UUID(about.source_key.split(":")[1]))
+            except ValueError:
+                return True
+        if not runs:
+            return False
+        try:
+            return bool(await self._heart.subtasks.read_mail_marks(runs))
+        except Exception:
+            logger.warning("Could not read the mail marks of %d shown runs; the turn is held", len(runs), exc_info=True)
+            return True
 
     async def pre_turn(
         self,
@@ -1073,6 +1094,7 @@ class CognitiveLayer:
         # through one channel-keyed inbox instead of the session-keyed
         # get_undelivered (which lost every result finishing after a
         # Telegram session rolled over). Off: the legacy path, unchanged.
+        shown_runs: list[UUID] = []  # runs whose text this turn shows: a mail mark on one holds the turn
         if getattr(self._settings, "result_inbox_enabled", False) is True:
             # F099: a continuation turn and an intent-<root> session read their rows by
             # intention (the runner stamps delivery in its fenced commit), never by claim.
@@ -1083,6 +1105,7 @@ class CognitiveLayer:
                     system_prompt,
                     sections_by_tier,
                     about,
+                    shown_runs,
                 )
         else:
             try:
@@ -1110,6 +1133,7 @@ class CognitiveLayer:
                             len(delivered_ids), session_id, exc_info=True,
                         )
                     if subtask_context:
+                        shown_runs.extend(row.id for row in shown)
                         system_prompt = system_prompt + "\n\n" + subtask_context
                         # Audit CL-1 (2026-06-09): also route into the dynamic tier.
                         # The F036 cache-split path (default-on) ignores the flat
@@ -1144,6 +1168,7 @@ class CognitiveLayer:
             system_prompt += "\n\n" + block
             if sections_by_tier:
                 sections_by_tier["dynamic"] = (sections_by_tier.get("dynamic") or "") + "\n\n" + block
+        reads_mail_report = await self._reads_mail_report(shown_runs, about)
 
         # F110 PR 4: the channel's last reply, on a new session's first turn. Age None = an in-session
         # text (the model has it in its history), so no section.
@@ -1459,6 +1484,7 @@ class CognitiveLayer:
             trace_id=new_event_id(),  # F108: the turn's trace (post_turn's turn_completed is its root)
             interactive=interactive,
             writes_no_memory=writes_no_memory,
+            reads_mail_report=reads_mail_report,
         )
 
     async def post_turn(

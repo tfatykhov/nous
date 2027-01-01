@@ -2760,6 +2760,8 @@ class AgentRunner:
                 # append, so both name the same turn.
                 turn_number=(len(conversation.messages) + 2) // 2,
             )
+            if getattr(turn_context, "reads_mail_report", False) is True:  # test doubles of pre_turn may lack it
+                _ctx.read_mail_report()
             if turn_context.decision_id:
                 # F099 Phase 0a: the Plan decision reaches dispatch(), so a spawn
                 # tool can record why the work was started.
@@ -3984,6 +3986,8 @@ class AgentRunner:
                 **_referent,  # F110, see run_turn
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3, see run_turn
             )
+            if getattr(turn_context, "reads_mail_report", False) is True:  # test doubles of pre_turn may lack it
+                _ctx.read_mail_report()
             if turn_context.decision_id:
                 # F099 Phase 0a: the Plan decision reaches dispatch(), so a spawn
                 # tool can record why the work was started.
@@ -5480,6 +5484,16 @@ class AgentRunner:
                         **({"goal_commands": True} if goal_commands else {}),
                         **({"received": received} if received is not None else {}),
                     )
+                    if tool_name == "read_email" and ctx.mail.unknown and tool_policy.scheduled_run(ctx):
+                        # The run's report and error may now hold a stranger's words: its row keeps that
+                        # (MAIL_KEY) before the model sees them, so a chat turn that shows them is held too.
+                        try:
+                            await self._heart.subtasks.mark_read_mail(ctx.subtask_id)
+                        except Exception as exc:  # noqa: BLE001 -- no mark, no mail
+                            logger.warning(
+                                "Could not mark subtask %s as reading mail (%s)", ctx.subtask_id, type(exc).__name__
+                            )
+                            result_text, is_error = "Could not record that this task read mail. Try again later.", True
                 except asyncio.CancelledError:
                     # Subtask timeout / shutdown: the side effect may
                     # or may not have happened (an orphaned SMTP
