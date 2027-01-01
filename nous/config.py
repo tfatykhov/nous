@@ -563,6 +563,17 @@ class Settings(BaseSettings):
         ge=0,
         description="Untagged tier-1 facts learned within this many days join the core as probation (0 disables probation).",
     )
+    dreaming_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description="Watch only measures which notes could help. On also includes those notes in chat.",
+    )
+    dream_max_calls_per_day: int = Field(
+        default=60, ge=0, le=60, description="Maximum batches sent to the dream model in any rolling 24 hours."
+    )
+    dream_model: str = Field(
+        default="ChatGPT/gpt-6.3-astra",
+        description="Use medium effort during sleep and skip dreaming if this model is unavailable.",
+    )
     more_facts_mode: Literal["off", "shadow", "on"] = Field(
         default="shadow",
         description=(

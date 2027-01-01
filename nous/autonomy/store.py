@@ -788,6 +788,14 @@ class AutonomyStore:
             raise AutonomyRefused(404, f"There is no setting named {key[:40]!r}.")
         return entry
 
+    def dream_models(self) -> list[str]:
+        directory = getattr(self._settings, "_model_providers", None)
+        choices = registry._available_models(self._settings)
+        if directory is None:
+            return list(choices)
+        profile = directory.profile
+        return [name for name in dict.fromkeys([*choices, *profile._plan]) if profile.available(name, directory.claude)]
+
     def uses_models_page(self, key: str) -> bool:
         return getattr(self._settings, "_model_providers", None) is not None and key in {
             "goal_review_model", "file_analysis_model", "brief_check_model", "promise_gate_classifier_model",
@@ -1206,6 +1214,8 @@ class AutonomyStore:
         problem = setting_problem(setting, value)
         if problem is not None:
             raise AutonomyRefused(400, problem)
+        if key == "dream_model" and value not in self.dream_models():
+            raise AutonomyRefused(400, "Choose a connected dream model.")
         return await asyncio.shield(self._write_setting(setting, value, actor, expected))
 
     async def clear_setting(self, key: str, actor: str, *, expected: Any = ANY) -> bool:

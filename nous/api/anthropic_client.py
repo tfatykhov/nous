@@ -515,16 +515,19 @@ class HttpxAnthropicClient(_ModelCallRecording):
 
         payload = with_default_thinking(payload)
         with self._open_scope(payload, call_context, "call") as scope:
-            response = await self._call(payload, scope)
+            retries = 0 if call_context and call_context.single_attempt is True else _MAX_RETRIES
+            response = await self._call(payload, scope, retries)
             if scope is not None:
                 scope.finish(response)
             return response
 
-    async def _call(self, payload: dict[str, Any], scope: ModelCallScope | None) -> ApiResponse:
+    async def _call(
+        self, payload: dict[str, Any], scope: ModelCallScope | None, retries: int = _MAX_RETRIES
+    ) -> ApiResponse:
         """``call``'s retry loop (``self._http`` is started); each HTTP try is reported to ``scope`` when the call is
         recorded."""
         last_error: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             t0 = time.perf_counter()
             try:
                 response = await self._http.post(
@@ -565,14 +568,14 @@ class HttpxAnthropicClient(_ModelCallRecording):
                         dict(response.headers),
                     )
 
-                if _should_retry(response.status_code, response.headers) and attempt < _MAX_RETRIES:
+                if _should_retry(response.status_code, response.headers) and attempt < retries:
                     delay = _retry_delay(attempt, response)
                     logger.warning(
                         "API error %d (%s), retry %d/%d in %.1fs: %s",
                         response.status_code,
                         error_type,
                         attempt + 1,
-                        _MAX_RETRIES,
+                        retries,
                         delay,
                         error_msg,
                     )
@@ -590,9 +593,9 @@ class HttpxAnthropicClient(_ModelCallRecording):
                 if scope is not None:
                     scope.attempt(None, type(e).__name__, str(e), _ms_since(t0))
                 last_error = RuntimeError(f"API request timed out: {e}")
-                if attempt < _MAX_RETRIES:
+                if attempt < retries:
                     delay = _retry_delay(attempt)
-                    logger.warning("API timeout, retry %d/%d in %.1fs: %s", attempt + 1, _MAX_RETRIES, delay, e)
+                    logger.warning("API timeout, retry %d/%d in %.1fs: %s", attempt + 1, retries, delay, e)
                     await asyncio.sleep(delay)
                     continue
             except httpx.HTTPError as e:
@@ -1074,7 +1077,10 @@ class SdkAnthropicClient(_ModelCallRecording):
         # Bound for the whole call: the response hook reports each of the SDK's retries to it.
         with self._open_scope(payload, call_context, "call") as scope, _bound(scope):
             try:
-                message = await self._client.messages.create(**kwargs)
+                client = self._client
+                if call_context and call_context.single_attempt is True:
+                    client = client.with_options(max_retries=0)
+                message = await client.messages.create(**kwargs)
             except Exception as e:
                 if scope is not None:
                     scope.fail(e)  # the SDK error carries the HTTP status; the RuntimeError below does not

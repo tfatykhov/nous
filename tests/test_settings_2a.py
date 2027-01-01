@@ -108,7 +108,7 @@ def _set(settings: Settings, key: str, value) -> None:
 
 def test_every_row_is_placed_in_a_card_and_a_group():
     # mutant: a row registered without its card or group, or in a recall group the screen does not know
-    assert len(ADDED) == 150
+    assert len(ADDED) == 153
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS
@@ -183,8 +183,8 @@ def test_a_str_choice_has_its_words_and_no_other_field_has_any():
     # mutant: a str field registered without choices (any word could be saved) or a bool or number with choices
     for row in registry.SETTINGS:
         kind = Settings.model_fields[row.key].annotation
-        if row.key == "promise_gate_classifier_model":
-            assert not row.choices  # Validated Claude model IDs, including new releases.
+        if row.key in {"promise_gate_classifier_model", "dream_model"}:
+            assert not row.choices  # Model IDs are validated against the provider configuration.
         elif kind is str:
             assert row.choices and Settings.model_fields[row.key].default in row.choices, row.key
         else:

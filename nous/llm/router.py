@@ -95,6 +95,20 @@ class Router:
     def configured_model(self, name):
         return self.directory.profile.available(name, self.directory.claude)
 
+    def dream_available(self, model):
+        # Check before consuming a reservation. The transport rechecks permissions on send.
+        d = self.directory
+        if d.stays_home("dream_night") and not d.profile.local(model):
+            return False
+        if model.startswith("ChatGPT/"):
+            plan = d.plan(d.profile)
+            if not any(
+                a["id"] == plan.get("active") and a["status"] == "ready" and "memory" in a["grants"]
+                for a in plan["accounts"]
+            ):
+                return False
+        return self.configured_model(model)
+
     def _require_claude(self, payload):
         if "/" in payload["model"] or not self.directory.claude or not self.directory.profile.claude:
             raise ProviderError("This job needs an enabled Claude model")
@@ -271,6 +285,8 @@ class Router:
         ctx = scoped_call(call_context or current_fallback() or CallContext())
         if ctx.job in LOOPS and self.directory.revision:
             return await self._turn(payload, ctx, "call")
+        if ctx.single_attempt:
+            return await self.route(payload, ctx)
         if not self.routes(ctx.job):
             self._require_claude(payload)
             await self._check_goal(ctx, payload["model"])
@@ -285,11 +301,11 @@ class Router:
         d = self.directory
         ctx = scoped_call(ctx)
         job = ctx.job
-        choice = d.profile.effort_for(job)
+        choice = "medium" if ctx.single_attempt else d.profile.effort_for(job)
         if choice:
             ctx = dataclasses.replace(ctx, effort=choice)
         target = payload["model"]
-        backup = d.fallback(job, target) if has_room is None or has_room(2) else None
+        backup = None if ctx.single_attempt or (has_room and not has_room(2)) else d.fallback(job, target)
         if backup and not ctx.group_id:
             ctx = dataclasses.replace(ctx, group_id=uuid.uuid4())
         limit = d.limit(job)

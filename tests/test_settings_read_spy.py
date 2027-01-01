@@ -172,6 +172,7 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
     from nous.handlers.exemplar_ingest import ingest_exemplars
     from nous.heart import FactInput, Heart
     from nous.heart.date_window import DateWindowParser
+    from nous.heart.dreaming import Dreaming
     from nous.heart.entity_profile import EntityProfileWriter
     from nous.heart.profile_card import ProfileCardWriter
     from nous.heart.query_expansion import QueryExpander
@@ -185,6 +186,8 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
     _switches_on(settings, off)
     # Two switches no row of ours depends on, which the cross-episode pass needs besides its own.
     AutonomyStore(None, settings)._set("chunk_consolidation_enabled", True)
+    AutonomyStore(None, settings)._set("dreaming_mode", "shadow")
+    AutonomyStore(None, settings)._set("dream_max_calls_per_day", 0)
     register_shared_settings(settings)
     brain = Brain(database=db, settings=settings, embedding_provider=mock_embeddings)
     heart = Heart(db, settings, embedding_provider=mock_embeddings)
@@ -329,6 +332,7 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
             dens = _build(lambda: GraphDensifier(db, MagicMock(), None, settings, agent))
             await dens.backfill_chunks_cross_episode_live()
             await _stores(db, heart, brain, layer, settings, agent, off, decision)
+        await Dreaming(db, settings, mock_embeddings, MagicMock()).sleep()
         seen = READS
     finally:
         READS = None

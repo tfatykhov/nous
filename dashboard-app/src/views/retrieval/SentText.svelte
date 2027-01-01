@@ -88,7 +88,7 @@
 
   async function copy() {
     if (!sent) return;
-    const openSections = panel.querySelectorAll('details');
+    const openSections = panel.querySelectorAll<HTMLDetailsElement>('details.memory-section');
     const text = final ? [
       sent.sections.map((s, i) => (i && sent.sections[i-1].block !== s.block ? '\n\n' : '') + s.text).join(''),
       ...messages.map((m) => m.role + '\n' + m.text),
@@ -122,6 +122,16 @@
       <button class="copy" onclick={copy} aria-live="polite">{copied || 'Copy'}</button>
     {/if}
   </header>
+  {#if !final && data?.dreams?.length}
+    <h4>Dreaming</h4>
+    {#each data.dreams as dream (dream.fact_id)}
+      <details>
+        <summary>{dream.note} <strong>{dream.mode === 'shadow'
+          ? 'would have been added, through a dream' : 'added through a dream'}</strong></summary>
+        <pre>Imagined situation: {dream.situation}</pre>
+      </details>
+    {/each}
+  {/if}
   {#if failed}
     <p role="alert">Could not load the stored text.</p>
   {:else if data && 'reason' in data}
@@ -146,7 +156,7 @@
         {@const heading = entry.path === 'context' ? s.text.match(/^## ([^\n]+)\n/) : null}
         {@const body = heading ? s.text.slice(heading[0].length) : s.text}
         {@const notes = body.match(/^- /gm)?.length ?? 0}
-        <details open>
+        <details open class="memory-section">
           <summary><strong>{heading ? heading[1] : title(s.name)}</strong>
             <span class="count">{#if notes}{notes} {notes === 1 ? 'note' : 'notes'} · {/if}~{s.tokens_est.toLocaleString('en-US')} tokens</span>
           </summary>

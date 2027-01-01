@@ -66,6 +66,16 @@ async def app(issuer, monkeypatch):  # noqa: F811
     return router
 
 
+async def test_dreaming_obeys_the_memory_grant_before_spending_a_batch(app):
+    assert not app.dream_available(PLAN)
+    await manage("consent", group="memory", allow=True)
+    assert app.dream_available(PLAN)
+    await app.call(PAYLOAD, call_context=CallContext(purpose="dream_night"))
+    assert len(app.requests) == 1
+    await manage("consent", group="memory", allow=False)
+    assert not app.dream_available(PLAN)
+
+
 async def test_site_and_permissions(app):
     d = app.directory
     d.settings._model_providers = d

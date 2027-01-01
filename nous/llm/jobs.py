@@ -151,6 +151,8 @@ LABELS = {
 
 def plan_group(job, origin=None):
     """Required plan access for a job. None means the plan cannot run it."""
+    if job == "dream_night":
+        return "memory"
     if job not in JOBS or job == "mcp" or job in MEDIA_JOBS:
         return None
     if origin == "team" or job in ("team_lead", "goal_help", "brief_judge", "outside_judge"):

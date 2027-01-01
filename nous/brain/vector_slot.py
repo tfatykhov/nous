@@ -61,6 +61,11 @@ class Slot:
         self.check(vector)
         return {self.column: vector}
 
+    def stamped(self, vector):
+        """For disposable hints with the generation on each row instead of two live columns."""
+        self.check(vector)
+        return {"embedding": vector, "generation": self.generation}
+
     async def refresh(self, vector, provider, document):
         """After acquiring the writer lock, retry a stale document once."""
         try:

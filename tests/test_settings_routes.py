@@ -209,3 +209,29 @@ async def test_a_saved_row_that_is_not_applied_is_shown_and_can_be_reset(db, age
     assert reset.status_code == 200 and reset.json()["changed"] is True and reset.json()["setting"]["saved"] is None
     forged = await _send(app, "DELETE", "/autonomy/settings/fact_pin_top_k", headers=OWNER, json={"expected": None})
     assert forged.json()["changed"] is True and forged.json()["setting"]["saved"] is None
+
+
+async def test_dream_settings_are_live_and_use_connected_models(db, agent_id, cleanup):
+    from nous.llm.directory import Directory
+    from tests.test_model_providers import FIRST, SECOND, profile
+
+    settings, _, app = await _setup(db, agent_id)
+    directory = Directory(settings, db)
+    directory.claude = False
+    directory.publish(1, profile(), {}, {})
+    settings._model_providers = directory
+    path = "/autonomy/settings"
+    data = (await _send(app, "GET", path, headers=OWNER)).json()
+    assert _row(data, "dreaming_mode")["value"] == "off"
+    assert _row(data, "dream_model")["choices"] == [FIRST, SECOND]
+    for key, value, status in [
+        ("dream_model", "missing/model", 400),
+        ("dream_model", SECOND, 200),
+        ("dream_max_calls_per_day", 61, 400),
+        ("dream_max_calls_per_day", 12, 200),
+        ("dreaming_mode", "shadow", 200),
+    ]:
+        response = await _send(app, "PUT", f"{path}/{key}", headers=OWNER, json={"value": value, "expected": None})
+        assert response.status_code == status
+    assert settings.dream_model == SECOND and settings.dream_max_calls_per_day == 12
+    assert settings.dreaming_mode == "shadow"

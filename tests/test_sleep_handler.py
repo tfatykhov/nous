@@ -268,6 +268,15 @@ class TestPhasesCompleted:
         emitted = bus.emit.call_args[0][0]
         # F065 Phase 2 adds prune_hub_snapshots + R2.1 adds sweep_key_conflicts → 11 phases.
         assert len(emitted.data["phases_completed"]) == 11
+        assert "dreaming" not in emitted.data
+        handler._settings.dreaming_mode = "shadow"
+        handler._entity_profile_writer = MagicMock()
+        handler._phase_entity_profile = AsyncMock(return_value=True)
+        heart.dreaming.sleep = AsyncMock(return_value={"outcome": "ok", "calls": 1})
+        await handler._run_sleep(_make_event("sleep_started"))
+        stats = bus.emit.call_args[0][0].data
+        assert stats["phases_completed"][-2:] == ["entity_profile", "dreaming"]
+        assert stats["dreaming"]["calls"] == 1
 
 
 # ===========================================================================

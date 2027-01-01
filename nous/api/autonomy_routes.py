@@ -280,6 +280,8 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
     running = store.entry_value(setting.key)
     literal = get_origin(field.annotation) is Literal
     choices = list(get_args(field.annotation)) if literal else list(setting.choices) or None
+    if setting.key == "dream_model":
+        choices = store.dream_models()
     parents = []
     for key in setting.depends_on:
         parent = registry.setting_by_key(key)
@@ -299,7 +301,7 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
         **({"models_page": True} if store.uses_models_page(setting.key) else {}),
         "label": setting.label,
         "help": field.description or "",
-        "type": "choice" if choices else getattr(field.annotation, "__name__", "value"),
+        "type": "choice" if choices is not None else getattr(field.annotation, "__name__", "value"),
         "choices": choices,
         "low": setting.low,
         "high": setting.high,

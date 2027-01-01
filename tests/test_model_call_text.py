@@ -559,6 +559,23 @@ async def test_secret_masked_before_hash(db):
 
 
 @pytest.mark.postgres_only
+@pytest.mark.parametrize("purpose", ["dream_picker", "dream_night"])
+async def test_dreaming_keeps_only_call_metadata(db, purpose):
+    agent = _agent()
+    writer, store, recorder = _stack(db, agent, text_on=True)
+    try:
+        payload = _payload([{"role": "user", "content": "private notes"}])
+        with recorder.scope(payload, CallContext(purpose=purpose, session_id="c1"), "call") as scope:
+            scope.finish(ApiResponse(content=_text_reply("imagined"), stop_reason="end_turn", usage=dict(_USAGE)))
+        await asyncio.wait_for(writer.drain(5.0), 10)
+        call_id = await _call_id(db, agent, "c1")
+        assert await _refs(db, call_id) == [] and await _blocks(db, agent) == {}
+        assert store.stats.written == 0 and recorder.stats.written == 1
+    finally:
+        await _delete(db, agent)
+
+
+@pytest.mark.postgres_only
 async def test_text_disabled_writes_no_blocks(db, monkeypatch):
     agent = _agent()
     writer, store, recorder = _stack(db, agent, text_on=False)

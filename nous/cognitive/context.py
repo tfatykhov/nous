@@ -1302,7 +1302,7 @@ class ContextEngine:
                 sections.append(_ep_section)
 
         # 6a. Session Profile uses the same query as the regular fact search.
-        _profile_leg_ids: set[str] = set()
+        _extra_fact_ids: set[str] = set()
         if search_profile:
             try:
                 leg_facts, leg_text = await self._session_facts(
@@ -1323,7 +1323,7 @@ class ContextEngine:
                     # Rendered, for the trace only (see finalize below). Kept out
                     # of recalled_ids: that feeds procedure seeds, usage rows and
                     # next turn's working memory, which this leg never fed.
-                    _profile_leg_ids = {str(f.id) for f in leg_facts if getattr(f, "id", None)}
+                    _extra_fact_ids = {str(f.id) for f in leg_facts if getattr(f, "id", None)}
             except Exception as e:
                 logger.warning("Session Profile intent leg failed during context build: %s", e)
                 tr.leg("context_profile_intent", attempted=True, error=short_error(e))
@@ -1891,6 +1891,38 @@ class ContextEngine:
         if without_memory:
             sections = [s for s in sections if s.label in MEMORY_FREE_SECTIONS]
 
+        # Only a real chat with ordinary note recall can use the picker. Both modes use
+        # the same visible IDs, search input, whole-line formatting and independent budget.
+        dreaming = getattr(self._settings, "dreaming_mode", "off")
+        dream_inputs = None
+        if (dreaming in ("shadow", "on") and search_regular and not background and not without_memory
+                and self._heart.dreaming is not None):
+            visible = {fid for fid, _, _ in shown_facts}
+            if card_section is not None:
+                visible.update(profile_fact_ids)
+            dream_inputs = dict(
+                message=input_text, query=fact_query if len(input_text.split()) <= 4 else input_text,
+                visible=visible, render=lambda note: self._format_facts([note], full_top_n=1),
+                session_id=session_id, turn_number=turn_number, entry_id=getattr(tr, "id", None),
+            )
+            if dreaming == "on":
+                selected = await self._heart.dreaming.day(**dream_inputs)
+                if selected.facts:
+                    sections = [s for s in sections if s.label != "Memory Retrieval Notice"]
+                    _tr_enter(selected.facts, "fact", "dream_picker")
+                    extra = "\n".join(selected.lines)
+                    section = next((s for s in sections if s.label == "Relevant Facts"), None)
+                    if section is None:
+                        section = ContextSection(priority=6, label="Relevant Facts", content="", token_estimate=0)
+                        sections.append(section)
+                    section.content = f"{section.content}\n{extra}" if section.content else extra
+                    section.token_estimate = self._estimate_tokens(section.content)
+                    for note in selected.facts:
+                        fid = str(note.id)
+                        shown_facts.append((fid, note.content, True))
+                        _extra_fact_ids.add(fid)
+                        _tr_budget_cut.discard((fid, "fact"))
+
         # Assemble system prompt with markdown headers
         parts: list[str] = []
         for section in sorted(sections, key=lambda s: s.priority):
@@ -1950,10 +1982,10 @@ class ContextEngine:
                 _rendered.extend(
                     _RenderedRef(mid, "episode") for mid in _temporal_episode_ids
                 )
-                # Same for the Session Profile leg's facts: in the prompt, kept
+                # Same for Session Profile and picker facts: in the prompt, kept
                 # out of recalled_ids. A budget-cut one did not reach the model.
                 _rendered.extend(
-                    _RenderedRef(mid, "fact") for mid in _profile_leg_ids if (mid, "fact") not in _tr_budget_cut
+                    _RenderedRef(mid, "fact") for mid in _extra_fact_ids if (mid, "fact") not in _tr_budget_cut
                 )
                 tr.finalize(_rendered, duration_ms=(time.monotonic() - _tr_t0) * 1000.0)
             except Exception:
@@ -1963,6 +1995,9 @@ class ContextEngine:
         # retrieval, so a failed leg is searched again on the next turn.
         if _searched_query is not None and not _memory_leg_failed:
             self._record_searched_query(session_id, _searched_query)
+
+        if dream_inputs and dreaming == "shadow" and self._settings.dreaming_mode == "shadow":
+            await self._heart.dreaming.day(**dream_inputs)
 
         if mode == "shadow" and (search_regular or search_profile):
             # Capture only turn inputs, never the caller's transaction or retrieval trace.

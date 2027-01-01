@@ -101,6 +101,7 @@ class Heart:
         self._more_facts_slots = asyncio.Semaphore(2)
         self._more_facts_closed = False
         self.more_facts_dropped = 0
+        self.dreaming = None  # Wired with the shared model client at startup.
         self._embeddings = embedding_provider
         self._owns_embeddings = owns_embeddings
         self.chat_transcript = ChatTranscript(database, settings.agent_id)  # F127
@@ -196,6 +197,8 @@ class Heart:
         for check in checks:
             check.cancel()
         await asyncio.gather(*checks, return_exceptions=True)
+        if self.dreaming is not None:
+            await self.dreaming.close()
         await self.facts.close_replacements()
         if self._owns_embeddings and self._embeddings:
             await self._embeddings.close()

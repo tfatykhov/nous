@@ -102,6 +102,32 @@ def _tool_result(messages: list[str], path: str, query: str) -> str | None:
     return None
 
 
+async def _dream_marks(session, agent, entry_id, row):
+    """Owner-only annotations from live notes, separate from the recorded request."""
+    from nous.cognitive.ledger_store import redact_output
+
+    rows = await session.execute(
+        text("""
+            SELECT e.data->>'mode' AS mode, f.id, f.content, d.situation
+            FROM nous_system.events e
+            CROSS JOIN LATERAL jsonb_array_elements(e.data->'added') WITH ORDINALITY AS a(item,ord)
+            JOIN heart.fact_dreams d ON d.id=(a.item->>'dream_id')::uuid AND d.agent_id=e.agent_id
+            JOIN heart.facts f ON f.id=(a.item->>'fact_id')::uuid AND f.agent_id=e.agent_id
+                AND f.active AND f.superseded_by IS NULL AND (d.fact_id=f.id OR f.id=ANY(d.also))
+            WHERE e.event_type='dream_facts' AND e.agent_id=:agent AND e.session_id=:sid
+              AND e.data->>'retrieval_id'=:entry AND e.data->>'turn_number'=:turn
+              AND e.data->>'outcome'='ok' AND a.item->>'source'='dream'
+            ORDER BY a.ord
+        """),
+        dict(agent=agent, sid=row.session_id, entry=entry_id, turn=str(row.turn_number)),
+    )
+    marks = [
+        dict(mode=r.mode, fact_id=str(r.id), note=redact_output(r.content), situation=redact_output(r.situation))
+        for r in rows
+    ]
+    return {"dreams": marks} if marks else {}
+
+
 async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) -> dict[str, Any] | None:
     async with database.session() as session:
         await _set_timeout(session)
@@ -114,8 +140,9 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
         ).one_or_none()
         if row is None:
             return None
+        marks = await _dream_marks(session, agent, entry_id, row) if row.path == "context" else {}
         if not store:
-            return {"reason": "off"}
+            return {**marks, "reason": "off"}
         # Older rows used the background INSERT time. Only a context may need to
         # reach back. A tool retrieval must never match the preceding exchange.
         lower = row.timestamp - timedelta(seconds=1) if row.path == "context" else row.timestamp
@@ -139,19 +166,19 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
             .all()
         )
     if not calls or (len(calls) == 2 and calls[0]["started_at"] == calls[1]["started_at"]):
-        return {"reason": "not_found"}
+        return {**marks, "reason": "not_found"}
     call = dict(calls[0])
     call_id = call["id"]
     # The text store opens its own sessions. Release the lookup connection before reading it.
     blocks = await store.load(call_id)
     if not blocks:
-        return {"reason": await _missing(database, agent, row.session_id, call, days)}
+        return {**marks, "reason": await _missing(database, agent, row.session_id, call, days)}
 
     result = None
     if row.path != "context":
         result = _tool_result(blocks.get("messages", [])[-2:], row.path, row.query)
         if result is None:
-            return {"reason": "not_found"}
+            return {**marks, "reason": "not_found"}
 
     # One copy of each system block in the response. The memory view filters these same slices.
     sections = []
@@ -171,4 +198,4 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
 
     call.pop("expired")
     call.update(id=str(call_id), started_at=call["started_at"].isoformat())
-    return {"call": call, "sections": sections, "blocks": blocks, "result": result}
+    return {**marks, "call": call, "sections": sections, "blocks": blocks, "result": result}

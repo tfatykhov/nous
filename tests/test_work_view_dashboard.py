@@ -3755,3 +3755,45 @@ async def test_delayed_pipeline_insert_keeps_commit_time_and_finds_result(
     assert stored == committed
     url = f"/dashboard/retrieval/{entry['id']}/sent"
     assert (await mct_client.get(url)).json()["result"] == "Bring gloves"
+
+
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+async def test_dream_marks_are_owner_annotations_for_one_retrieval(mct_client, db, agent_id, cleanup, text_store, mode):
+    from nous.storage.models import Event, Fact
+
+    at = datetime.now(UTC)
+    path = await retrieval_path(db, agent_id, at)
+    other = await retrieval_path(db, agent_id, at + timedelta(seconds=2))
+    fid = uuid.uuid4()
+    async with db.session() as s:
+        s.add(Fact(id=fid, agent_id=agent_id, content="Real note"))
+        await s.flush()
+        did = await s.scalar(
+            text("""INSERT INTO heart.fact_dreams(agent_id, fact_id, position, situation, generation, model)
+                VALUES (:agent, :fid, 0, 'Imagined hint', 0, 'mock') RETURNING id"""),
+            {"agent": agent_id, "fid": fid},
+        )
+        data = dict(
+            mode=mode, retrieval_id=path.split("/")[-2], turn_number=3, outcome="ok",
+            added=[dict(fact_id=str(fid), source="dream", dream_id=str(did))],
+        )
+        event = Event(agent_id=agent_id, event_type="dream_facts", session_id="test-session", data=data)
+        s.add(event)
+        await s.commit()
+        try:
+            marks = [dict(mode=mode, fact_id=str(fid), note="Real note", situation="Imagined hint")]
+            assert (await mct_client.get(path)).json() == {"reason": "not_found", "dreams": marks}
+            assert (await mct_client.get(other)).json() == {"reason": "not_found"}
+            async with _client(text_app(db, agent_id, text_store, text_on=False)) as off:
+                assert (await off.get(path)).json() == {"reason": "off", "dreams": marks}
+            async with _client(text_app(db, _agent(), text_store)) as foreign:
+                assert (await foreign.get(path)).status_code == 404
+            call = await sent_call(db, agent_id, at + timedelta(seconds=1))
+            await text_store.store(call, [("system", 0, "## Relevant Facts\n- Real note", False)])
+            answer = (await mct_client.get(path)).json()
+            assert answer.pop("dreams") == marks
+            assert "Imagined hint" not in str(answer)
+        finally:
+            await s.delete(event)
+            await s.delete(await s.get(Fact, fid))
+            await s.commit()

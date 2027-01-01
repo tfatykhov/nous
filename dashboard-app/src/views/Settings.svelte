@@ -167,6 +167,16 @@
           </label>
         {/each}
       </fieldset>
+    {:else if row.key === 'dream_model'}
+      <select class="value" aria-label={row.label} aria-describedby={described} value={String(row.value)}
+        disabled={busy !== null || killed} onchange={(event) => void pick(row, event.currentTarget.value)}>
+        {#if !row.choices?.includes(row.value)}
+          <option disabled value={String(row.value)}>{row.value} (unavailable)</option>
+        {/if}
+        {#each row.choices ?? [] as model (String(model))}
+          <option value={String(model)}>{model}</option>
+        {/each}
+      </select>
     {:else if row.type === 'choice'}
       <!-- shortcut: radios for every choice, a native select from 5 words; no setting has more than 3 yet. -->
       <fieldset class="choice" disabled={busy !== null || killed}>

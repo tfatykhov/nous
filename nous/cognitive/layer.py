@@ -711,6 +711,10 @@ class CognitiveLayer:
         # 1b. Track user input for significance (005.5 Phase A)
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
         interactive = context_kind == "interactive" and not is_subtask and not is_background_session(session_id)
+        if interactive and getattr(self._settings, "dreaming_mode", "off") in ("shadow", "on"):
+            # Independent of the sleep bus. A new chat only interrupts dreaming.
+            if self._heart.dreaming is not None:
+                self._heart.dreaming.chat_count += 1
         # Only a wholly interactive transcript can be used as a unit.
         meta.interactive_only = interactive and (not meta.transcript or meta.interactive_only)
         self._note_user_input(meta, user_input)
