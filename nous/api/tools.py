@@ -37,7 +37,7 @@ from nous import cancel_provenance, worker_options
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
-from nous.api.execution_context import ExecutionContext, OutsideMark, resolve_context
+from nous.api.execution_context import ExecutionContext, OutsideMark, is_background_session, resolve_context
 from nous.api.script_process import HEADER, MAX_APP_BYTES
 from nous.api.tool_classes import (
     BOX_TOOLS,
@@ -67,6 +67,7 @@ from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, ren
 from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
 from nous.heart.job_runs import MAIL_KEY
+from nous.heart.later_news import retrieve as retrieve_news
 from nous.heart.profile_card import PROFILE_CORE_TAG
 from nous.heart.profile_card import TIER1_CATEGORIES as PROFILE_CATEGORIES
 from nous.heart.result_memory import schedule_subtask_memory
@@ -1086,6 +1087,9 @@ class ToolDispatcher:
                 # tool_start first. An earlier contextvar attempt at this was
                 # therefore inert on the streaming path.
                 args = {**args, "_turn_number": turn_number}
+            if name == "recall_deep":
+                outcome = outcome or CallOutcome()
+                outcome.interactive_recall = ctx.kind == "interactive" and not is_background_session(session_id)
             if session_id is not None and name == "recall_deep":
                 # F051.4 / F055: inject session_id into recall_deep so
                 # F055's Cross-Turn Residual Activation can read it via
@@ -2647,6 +2651,22 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                         SLICED_OFF,
                         "formatter_scope_filter",
                     )
+            news_mode = getattr(settings, "later_news_mode", "off")
+            if outcome and outcome.interactive_recall and news_mode in ("on", "shadow"):
+                from nous.cognitive.context import ContextEngine
+
+                news = await retrieve_news(
+                    heart, news_mode, [str(fid) for fid, kind in _emitted if kind == "fact"],
+                    ContextEngine(brain, heart, settings).render_news, _session_id, _turn_number, _tr,
+                )
+                if news.facts:
+                    text += "\n\n=== Later news ===\n" + "\n".join(news.lines)
+                    outcome.facts.extend((str(note.id), note.content) for note in news.facts)
+                    if _tr is not None:
+                        _tr.leg("later_news", attempted=True, n_returned=len(news.facts))
+                        for rank, note in enumerate(news.facts, 1):
+                            _tr.add(note.id, "fact", "later_news", rank=rank, content=note.content)
+                            _tr.mark_rendered(note.id, "fact", "later_news")
             if _rl is not None and _tr is not None:
                 try:
                     _rl.commit(_tr)

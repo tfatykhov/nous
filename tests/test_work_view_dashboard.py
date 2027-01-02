@@ -3891,3 +3891,34 @@ async def test_shelf_life_only_for_the_matching_retrieval_and_note_version(mct_c
             await s.delete(fact)
             await s.delete(event)
             await s.commit()
+
+
+@pytest.mark.parametrize("kind", ["context", "pipeline"])
+async def test_later_news_only_for_the_matching_retrieval_and_agent(mct_client, db, agent_id, cleanup, kind):
+    from nous.storage.models import Event, Fact
+
+    path = await retrieval_path(db, agent_id, datetime.now(UTC), kind)
+    other = await retrieval_path(db, agent_id, datetime.now(UTC), kind)
+    dep, update, foreign = [uuid.uuid4() for _ in range(3)]
+    async with db.session() as s:
+        old = Fact(id=dep, agent_id=agent_id, content="Transfer")
+        new = Fact(id=update, agent_id=agent_id, content="New rent")
+        outside = Fact(id=foreign, agent_id="other-" + agent_id, content="Private")
+        links = [dict(dependent_id=str(dep), news_id=str(fid), present=False) for fid in (update, foreign)]
+        event = Event(
+            agent_id=agent_id, event_type="later_news", session_id="test-session",
+            data=dict(mode="shadow", retrieval_id=path.split("/")[-2], turn_number=3, links=links),
+        )
+        s.add_all([old, new, outside, event])
+        await s.commit()
+        try:
+            expected = [dict(links[0], mode="shadow", old="Transfer", news="New rent")]
+            assert (await mct_client.get(path)).json()["later_news"] == expected
+            assert "later_news" not in (await mct_client.get(other)).json()
+            new.active = False
+            await s.commit()
+            assert "later_news" not in (await mct_client.get(path)).json()
+        finally:
+            for row in (old, new, outside, event):
+                await s.delete(row)
+            await s.commit()

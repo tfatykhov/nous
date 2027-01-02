@@ -312,3 +312,80 @@ describe('Stored retrieval text', () => {
     expect(await screen.findByText(sentence)).toBeTruthy();
   });
 });
+
+describe('Added memory lines', () => {
+  const names = ['Door', 'Window', 'Leaves', 'Rent increased'];
+  const memory = '## Relevant Facts\n' + names.map((s) => '- ' + s + ' [confidence: 0.80]').join('\n');
+  const additions = {
+    ...sent,
+    sections: [{ ...sent.sections[1], text: memory }],
+    search: [{ mode: 'on', fact_id: 'a', note: names[0] }],
+    dreams: [{ mode: 'on', fact_id: 'b', note: names[1], situation: 'Synthetic' }],
+    forgotten: [{ mode: 'on', fact_id: 'c', note: names[2] }],
+    later_news: [{ mode: 'on', dependent_id: 'a', old: 'Door', news_id: 'd', news: names[3], present: false }],
+    blocks: { messages: [JSON.stringify({ role: 'user', content: memory })] },
+  };
+
+  it('jumps to the added line in the active view and copies only recorded text', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      install(additions);
+      const { container } = render(Retrieval);
+      await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+      await screen.findByText('Later news');
+      for (const view of ['Memory only', 'Final text']) {
+        await fireEvent.click(screen.getByRole('button', { name: view }));
+        const badges = container.querySelectorAll('.sent mark .badge');
+        expect(Array.from(badges, (b) => b.textContent)).toEqual([
+          'through search', 'through a dream', 'forgotten note', 'later news',
+        ]);
+        for (const name of names) {
+          await fireEvent.click(screen.getAllByRole('button', { name })[0]);
+          await waitFor(() => expect(document.activeElement?.tagName).toBe('MARK'));
+          expect(document.activeElement?.textContent).toContain('- ' + name);
+          expect(screen.getByRole('button', { name: view }).getAttribute('aria-pressed')).toBe('true');
+        }
+        await fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        expect(writeText).toHaveBeenLastCalledWith(view === 'Memory only' ? memory : memory + '\n\nuser\n' + memory);
+      }
+      expect(container.querySelector('.request pre:not(.memory) mark')).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('does not guess missing, repeated or redacted locations and leaves comparisons plain', async () => {
+    const text = '- Door\n- Door\n- Window\n- [REDACTED]';
+    install({ ...additions, sections: [{ ...sent.sections[1], text }],
+      dreams: [{ mode: 'shadow', fact_id: 'b', note: 'Window', situation: 'Synthetic' }],
+      forgotten: [{ mode: 'on', fact_id: 'c', note: '[REDACTED]' }],
+      later_news: [{ ...additions.later_news[0], mode: 'shadow' }],
+    });
+    const { container } = render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    await screen.findByText('would be added');
+    expect(container.querySelector('.sent .note-link')).toBeNull();
+    expect(container.querySelector('.sent mark')).toBeNull();
+  });
+
+  it('jumps inside only the matched recall result, including its JSON in Final text', async () => {
+    const result = '1. Door\n\n=== Later news ===\n- Rent increased [confidence: 0.80]';
+    const raw = JSON.stringify({ role: 'user', content: [{ type: 'tool_result', content: result }] });
+    install({ ...sent, result, later_news: additions.later_news, blocks: { messages: [raw, raw] } },
+      { ...DETAIL, path: 'pipeline' });
+    const { container } = render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    await screen.findByText('Later news');
+    for (const view of ['Memory only', 'Final text']) {
+      await fireEvent.click(screen.getByRole('button', { name: view }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Rent increased' }));
+      expect(container.querySelectorAll('.sent mark')).toHaveLength(1);
+      expect(document.activeElement?.textContent).toContain('Rent increased');
+    }
+    const pres = container.querySelectorAll('.request pre');
+    expect(pres[pres.length - 1].querySelector('mark')).toBe(document.activeElement);
+  });
+});

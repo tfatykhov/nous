@@ -252,6 +252,9 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "system is [preamble, own prompt]; test_the_request_opens_with_the_claude_code_preamble sends it",
     ),
+    ("nous/heart/later_news.py", "_ask", "client.call"): (
+        1, "uses the shared _payload and appends the instruction after the preamble, checked in test_later_news",
+    ),
     ("nous/heart/shelf_life.py", "label_notes", "client.call"): (
         1, "uses the shared _payload with the preamble first, checked in test_shelf_life",
     ),

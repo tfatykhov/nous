@@ -925,6 +925,27 @@ class SleepHandler:
                 if await self._run_phase("shelf_life", label):
                     phases_completed.append("shelf_life")
 
+            if (
+                not self._interrupted
+                and sleep_stats.get("dreaming", {}).get("outcome") != "interrupted"
+                and sleep_stats.get("shelf_life", {}).get("outcome") != "interrupted"
+                and getattr(self._settings, "later_news_mode", "off") in ("shadow", "on")
+                and self._heart.dreaming is not None
+            ):
+                from nous.heart.later_news import find_during_sleep
+
+                async def later_news():
+                    try:
+                        stats = await find_during_sleep(self._heart.dreaming, lambda: self._interrupted)
+                    except Exception as exc:
+                        logger.warning("Later news stopped (%s)", type(exc).__name__)
+                        stats = {"outcome": "error"}
+                    sleep_stats["later_news"] = stats
+                    return stats["outcome"] == "ok"
+
+                if await self._run_phase("later_news", later_news):
+                    phases_completed.append("later_news")
+
             await self._bus.emit(
                 Event(
                     type="sleep_completed",

@@ -69,7 +69,8 @@ def profile():
 
 def test_all_purposes_known():
     assert set(JOBS) - {"goal_review", "team_lead"} | {
-        "browser_task", "embedding", "rerank", "unlabelled", "dream_night", "dream_picker", "wide_picker", "shelf_life",
+        "browser_task", "embedding", "rerank", "unlabelled", "dream_night", "dream_picker", "wide_picker",
+        "shelf_life", "later_news",
     } == PURPOSES
 
 
