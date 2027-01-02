@@ -53,6 +53,8 @@ async def night(service, engine):  # noqa: F811
 async def prepare(d, engine, known=True):  # noqa: F811
     d.dep, d.earlier, d.news = await seed(d, engine, known=known)
     assert (await find_during_sleep(d))["outcome"] == "ok"
+    # Some cases simulate a reservation just before local midnight. The link must predate it.
+    await sql(d, "UPDATE heart.later_news SET created_at=now()-interval '1 day' WHERE agent_id=:agent")
     d.client.calls.clear()
     d.client.result = {"n": 1, "question": QUESTION}
 
@@ -157,16 +159,91 @@ async def test_watch_then_on(night, engine):  # noqa: F811
     assert len(d.client.calls) == 2
 
 
-async def test_calendar_day_and_three_attempts(night, engine):  # noqa: F811
+async def test_calendar_day_and_three_failures(night, engine):  # noqa: F811
     d = night
     await prepare(d, engine)
-    d.client.result = {"n": 0}
+    d.client.result = {"n": 9}
     midnight = d.morning.replace(hour=0).astimezone(UTC)
-    assert await nq.ask_during_sleep(d, now=midnight - timedelta(seconds=1)) == "none"
-    assert sorted(await asyncio.gather(*(nq.ask_during_sleep(d, now=midnight) for _ in range(2)))) == ["idle", "none"]
-    assert await nq.ask_during_sleep(d, now=midnight + timedelta(days=1)) == "none"
+    assert await nq.ask_during_sleep(d, now=midnight - timedelta(seconds=1)) == "failed"
+    assert sorted(await asyncio.gather(*(nq.ask_during_sleep(d, now=midnight) for _ in range(2)))) == ["failed", "idle"]
+    assert await nq.ask_during_sleep(d, now=midnight + timedelta(days=1)) == "failed"
     assert await nq.ask_during_sleep(d, now=midnight + timedelta(days=2)) == "idle"
     assert len(d.client.calls) == 3 and d.dep in (await latest(d)).candidates
+
+
+@pytest.mark.parametrize("first", ["none", "shadow", "on", "failed"])
+async def test_new_link_renews_eligibility_except_after_live_question(night, engine, first):  # noqa: F811
+    d = night
+    await prepare(d, engine, known=False)
+    if first == "shadow":
+        enable(d, "shadow")
+    if first == "none":
+        d.client.result = {"n": 0}
+    if first == "failed":
+        d.client.result = {"n": 9}
+    for i in range(3 if first == "failed" else 1):
+        expected = first if first in ("none", "failed") else "asked"
+        assert await nq.ask_during_sleep(d, now=d.morning + timedelta(days=i)) == expected
+    if first == "on":
+        await nq.sweep(d.surfaces, now=d.morning)
+        card = await _surface_row(d.db, (await latest(d)).surface_id)
+        assert (await tap(d, card, skip=True))[0] == 200
+    next_day = d.morning + timedelta(days=3)
+    assert await nq.ask_during_sleep(d, now=next_day) == "idle"
+    fresh = await add(engine, "The rent now includes utilities.")
+    async with d.db.session() as session:
+        row = await session.get(Fact, UUID(fresh))
+        row.mentioned_at = next_day - timedelta(hours=1)
+        await session.flush()
+        await session.execute(
+            text("""
+            INSERT INTO heart.later_news (agent_id,news_id,news_hash,changed_id,changed_hash,
+                                          dependent_id,dependent_hash,created_at)
+            SELECT l.agent_id,n.id,sha256(convert_to(n.content,'UTF8')),l.changed_id,l.changed_hash,
+                   l.dependent_id,l.dependent_hash,n.mentioned_at
+            FROM heart.later_news l JOIN heart.facts n ON n.agent_id=l.agent_id AND n.id=:fresh
+            WHERE l.agent_id=:agent AND l.dependent_id IS NOT NULL
+        """),
+            dict(agent=d.agent, fresh=row.id),
+        )
+        await session.commit()
+    d.client.result = {"n": 1, "question": QUESTION}
+    assert await nq.ask_during_sleep(d, now=next_day) == ("idle" if first == "on" else "asked")
+    if first != "on":
+        assert (await latest(d)).news_id == UUID(fresh)
+
+
+async def test_unselected_candidates_rest_and_overflow_waits(night, engine):  # noqa: F811
+    from test_dreaming import populate
+
+    d = night
+    await prepare(d, engine)
+    others = await populate(d, 32)
+    await sql(
+        d,
+        """
+        INSERT INTO heart.later_news (agent_id,news_id,news_hash,changed_id,changed_hash,
+                                      dependent_id,dependent_hash,created_at)
+        SELECT l.agent_id,l.news_id,l.news_hash,l.changed_id,l.changed_hash,
+               f.id,sha256(convert_to(f.content,'UTF8')),l.created_at
+        FROM heart.later_news l JOIN heart.facts f ON f.agent_id=l.agent_id
+        WHERE l.agent_id=:agent AND f.content LIKE 'Note %' AND l.dependent_id IS NOT NULL
+    """,
+    )
+    enable(d, "shadow")
+    assert await nq.ask_during_sleep(d, now=d.morning) == "asked"
+    first = await latest(d)
+    assert len(first.candidates) == 30
+    d.client.result = {"n": 0}
+    assert await nq.ask_during_sleep(d, now=d.morning + timedelta(days=1)) == "none"
+    rest = await latest(d)
+    assert len(rest.candidates) == 3
+    assert set(first.candidates) | set(rest.candidates) == {d.dep, *map(str, others)}
+    assert await nq.ask_during_sleep(d, now=d.morning + timedelta(days=2)) == "idle"
+    enable(d, "on")
+    assert await nq.ask_during_sleep(d, now=d.morning + timedelta(days=2)) == "none"
+    assert set((await latest(d)).candidates) == {str(first.dependent_id)}
+    assert await nq.ask_during_sleep(d, now=d.morning + timedelta(days=3)) == "idle"
 
 
 async def test_daytime_window_expiry_and_notice(night, engine):  # noqa: F811
@@ -266,7 +343,8 @@ async def test_refusal_or_change_during_interpretation(night, engine, monkeypatc
         engine._heart._bus.emit.assert_not_awaited()
 
 
-async def test_interruption(night, engine):  # noqa: F811
+@pytest.mark.parametrize("result", [{"n": 0}, {"n": 1, "question": QUESTION}])
+async def test_interruption(night, engine, result):  # noqa: F811
     d = night
     await prepare(d, engine)
     assert await nq.ask_during_sleep(d, lambda: True) == "off"
@@ -275,9 +353,14 @@ async def test_interruption(night, engine):  # noqa: F811
     async def interrupt():
         d.chat_count += 1
 
+    d.client.result = result
     d.client.wait = interrupt
     assert await nq.ask_during_sleep(d) == "interrupted"
-    assert not (await latest(d)).question
+    reservation = await latest(d)
+    assert reservation.outcome == "failed" and not reservation.question
+    d.client.wait = None
+    d.client.result = {"n": 0}
+    assert await nq.ask_during_sleep(d, now=datetime.now(UTC) + timedelta(days=1)) == "none"
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -373,7 +456,7 @@ async def test_context_and_purpose(night, engine):  # noqa: F811
     purposes = []
 
     async def check(payload, call_context):
-        purposes.append(call_context.purpose)
+        purposes.append((call_context.purpose, payload["max_tokens"]))
         return await call(payload, call_context)
 
     d.client.call = check
@@ -384,7 +467,7 @@ async def test_context_and_purpose(night, engine):  # noqa: F811
     await nq.sweep(d.surfaces, now=d.morning)
     d.client.result = {"state": "unclear"}
     assert (await tap(d, await _surface_row(d.db, (await latest(d)).surface_id)))[0] == 200
-    assert purposes == ["night_question", "night_question"]
+    assert purposes == [("night_question", 4096)] * 2
 
 
 async def test_only_server_can_publish_and_disable_retires_card(night, engine):  # noqa: F811

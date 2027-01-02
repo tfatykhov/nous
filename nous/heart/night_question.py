@@ -57,7 +57,7 @@ def mode(settings):
 
 
 async def _call(client, model, instruction, message):
-    payload = _payload(model, message, 1024)
+    payload = _payload(model, message, 4096)
     payload["system"].append({"type": "text", "text": instruction})
     async with asyncio.timeout(120):
         reply = await client.call(
@@ -93,6 +93,8 @@ _VALID = """
       AND sha256(convert_to(n.content,'UTF8'))=l.news_hash
       AND sha256(convert_to(c.content,'UTF8'))=l.changed_hash
 """
+# A live selection retires this version. Other decisions and failures belong to the latest link.
+# A preview is the one exception for On, and only for the chosen note in that batch.
 _CANDIDATES = text(
     _VALID
     + """
@@ -100,10 +102,17 @@ _CANDIDATES = text(
       AND NOT EXISTS (
           SELECT FROM heart.night_questions q WHERE q.agent_id=:agent
             AND q.dependent_id=d.id AND q.dependent_hash=l.dependent_hash AND q.outcome='asked'
-            AND (q.mode='on' OR :mode='shadow')
+            AND q.mode='on'
       )
-      AND (SELECT count(*) FROM heart.night_questions q WHERE q.agent_id=:agent
-           AND q.candidates->>d.id::text=encode(l.dependent_hash,'hex')) < 3
+      AND NOT EXISTS (
+          SELECT FROM heart.night_questions q
+          WHERE q.agent_id=:agent AND q.created_at>=l.created_at
+            AND q.candidates->>d.id::text=encode(l.dependent_hash,'hex')
+          HAVING count(*) FILTER (WHERE q.outcome='failed') >= 3
+              OR bool_or(q.outcome IN ('none','asked') AND (
+                  q.mode='on' OR :mode='shadow' OR q.dependent_id IS DISTINCT FROM d.id
+              ))
+      )
     ORDER BY n.learned_at DESC,l.id LIMIT 30
 """
 )
@@ -226,11 +235,12 @@ async def ask_during_sleep(service, interrupted=lambda: False, *, now=None):
                     WHERE agent_id=:agent AND id=:id AND NOT EXISTS (
                         SELECT FROM heart.night_questions WHERE agent_id=:agent AND (
                             state='open' OR (dependent_id=:dep AND dependent_hash=:dh AND outcome='asked'
-                                             AND (mode='on' OR :preview))))
+                                             AND (mode='on' OR (:preview AND created_at>=:linked)))))
                 """),
                     dict(
                         p,
                         preview=setting == "shadow",
+                        linked=choice.created_at,
                         link=choice.id,
                         dep=choice.dependent_id,
                         dh=choice.dependent_hash,
@@ -244,6 +254,8 @@ async def ask_during_sleep(service, interrupted=lambda: False, *, now=None):
                 )
                 if wrote.rowcount:
                     outcome = "asked"
+        if awake() and outcome == "none":
+            outcome = "failed"
         if outcome == "none":
             await session.execute(text("UPDATE heart.night_questions SET outcome='none' WHERE id=:id"), p)
         _event(session, service.agent, qid, outcome)

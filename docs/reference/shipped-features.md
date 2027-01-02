@@ -211,7 +211,7 @@ Warnings begin **after** 7 days for days, 30 for weeks, 90 for months or 730 for
 
 **Let Nous ask you questions** starts Off in Memory. Choose Watch only to see possible questions in **Memory / Night questions**, or On to get a companion card. Both choices need [later news](#later-news) in Watch only or On and a valid server time zone in `NOUS_GOALS_TIMEZONE`. Goal pacing can stay off.
 
-During sleep, Nous can ask Sonnet to pick one older note put in doubt by news from the past week. It can also pick none. Each local day allows one attempt, including failures. A version of a note can enter three attempts at most. A preview appears only once and can still be selected later with the setting On. The model call log omits the text of both selection and answer calls.
+During sleep, Nous can ask Sonnet to pick one older note put in doubt by news from the past week. It can also pick none. Each local day allows one attempt, including failures. A completed review covers up to 30 notes. The rest stay eligible for another day. Nous reviews a note again only when newer news arrives or when a Watch only preview can be offered with the setting On. After three failed or interrupted attempts, the note waits for newer news. Once asked in On, that version of the note stays out of future selections. The model call log omits the text of both selection and answer calls.
 
 The companion checks for a question between 08:00 and 20:00 local time. Its notification leaves the question private. An open question blocks another and expires three days after selection. Changing a linked note or turning either setting down so that delivery is disabled retires the question. The server checks the notes again before using an answer.
 
