@@ -816,6 +816,7 @@ async def test_picker_transport_and_recheck_on_a_fresh_transaction(service, wide
     assert list(result.origins) == [ids[2]]
     assert held == ([False] if wide else [False, False])
     for body in sent:
+        assert body["system"][0] == {"type": "text", "text": CLAUDE_CODE_PREAMBLE}
         assert body["model"] == ("claude-sonnet-5-6" if wide else PICKER)
         assert body["output_config"] == {"effort": "low" if wide else "medium"}
         assert body["max_tokens"] == (4096 if wide else 512)

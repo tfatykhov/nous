@@ -256,7 +256,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1, "the shared _payload opens with the preamble, tested in test_dreaming",
     ),
     ("nous/heart/dreaming.py", "Dreaming._pick", "self.client.call"): (
-        1, "the shared _payload opens with the preamble, tested in test_dreaming",
+        2, "both picker branches use _payload, with system block 0 checked at the HTTP transport in test_dreaming",
     ),
     ("nous/heart/replacement.py", "judge", "client.call"): (
         1,
