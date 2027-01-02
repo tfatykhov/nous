@@ -2589,6 +2589,12 @@ def create_app(
             logger.error("Dashboard loop numbers error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
 
+    async def dashboard_night_questions(request: Request) -> JSONResponse:
+        from nous.heart.night_question import history, mode
+
+        questions = [] if mode(settings) == "off" else await history(database, settings.agent_id)
+        return JSONResponse({"questions": questions}, headers={"Cache-Control": "no-store"})
+
     async def dashboard_memory_write_health(request: Request) -> JSONResponse:
         """GET /dashboard/memory-write-health — P4: the daily write-health rollup, every rule evaluated now and the
         latest acknowledgements. Read-only; ``days`` 1 to 90, default 30. With the check off: 200 {"enabled": false}
@@ -4639,6 +4645,7 @@ def create_app(
             dashboard_memory_write_health_acknowledge,
             methods=["POST"],
         ),
+        owner_guard.route("/dashboard/night-questions", dashboard_night_questions, methods=["GET"]),
         Route("/dashboard/memory-write-health", dashboard_memory_write_health),
         # F118: the outside judge's numbers (its disagreements carry the judge's sentence)
         owner_guard.route("/dashboard/outside-judge", dashboard_outside_judge, methods=["GET"]),

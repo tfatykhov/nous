@@ -799,7 +799,7 @@ async def test_the_app_login_is_refused_as_the_reader():
 @pytest.mark.parametrize(
     "table", [
         "heart.fact_dreams", "heart.dream_batches", "heart.fact_shelf_life", "heart.shelf_life_batches",
-        "heart.later_news", "heart.later_news_attempts",
+        "heart.later_news", "heart.later_news_attempts", "heart.night_questions",
     ]
 )
 async def test_reader_cannot_read_private_dream_data(db, reader_role, table):

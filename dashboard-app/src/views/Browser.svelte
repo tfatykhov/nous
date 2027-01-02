@@ -28,7 +28,7 @@
 
   // ── Tab definitions ───────────────────────────────────────────────────────
 
-  type TabId = 'facts' | 'episodes' | 'decisions' | 'procedures' | 'censors' | 'chunks' | 'profiles';
+  type TabId = 'facts' | 'episodes' | 'decisions' | 'procedures' | 'censors' | 'chunks' | 'profiles' | 'questions';
 
   const TABS: { id: TabId; label: string }[] = [
     { id: 'facts',      label: 'Facts' },
@@ -38,7 +38,14 @@
     { id: 'censors',    label: 'Censors' },
     { id: 'chunks',     label: 'Chunks' },
     { id: 'profiles',   label: TAB_LABEL },
+    { id: 'questions',  label: 'Night questions' },
   ];
+
+  type NightQuestion = { day: string; question: string; state: string; mode: string; note: string | null };
+
+  function nightQuestions() {
+    return apiGet<{ questions: NightQuestion[] }>('/dashboard/night-questions');
+  }
 
   const PAGE_SIZE = 20;
 
@@ -835,6 +842,34 @@
         </div>
       {/if}
     {/if}
+  {:else if activeTab === 'questions'}
+    {#await nightQuestions()}
+      <p class="status-msg">Loading…</p>
+    {:then data}
+      {#if data.questions.length}
+        <div class="table-card">
+          <DataTable
+            mode="cards"
+            columns={[
+              { key: 'day', label: 'Date' },
+              { key: 'question', label: 'Question' },
+              { key: 'state', label: 'State' },
+              { key: 'note', label: 'Note' },
+            ]}
+            rows={data.questions.map(q => ({
+              ...q,
+              state: q.mode === 'shadow' ? 'Watch only' : q.state,
+              note: q.note ?? 'Note has changed',
+            }))}
+            rowKey={(q: NightQuestion) => q.day}
+          />
+        </div>
+      {:else}
+        <p class="empty">No recent questions.</p>
+      {/if}
+    {:catch}
+      <p class="status-msg error">Could not load night questions.</p>
+    {/await}
   {/if}
 
 </div>

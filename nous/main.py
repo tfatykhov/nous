@@ -523,6 +523,15 @@ async def _owner_chat_retention_loop(owner_chat: OwnerChat) -> None:
             logger.warning("F127: chat retention sweep failed (%s)", type(exc).__name__)
 
 
+async def _sweep_night_questions(surface_service, *, disable=False):
+    from nous.heart.night_question import sweep
+
+    try:
+        await sweep(surface_service, disable=disable)
+    except Exception as exc:
+        logger.warning("Night question sweep failed (%s)", type(exc).__name__)
+
+
 async def _a2ui_sweep_loop(settings: Settings, surface_service: SurfaceService) -> None:
     """Expire companion surfaces: once at startup, then every sweep interval."""
     # Sweep once at startup, then periodically. The sweep must run
@@ -543,6 +552,7 @@ async def _a2ui_sweep_loop(settings: Settings, surface_service: SurfaceService) 
                     logger.info("F092: invalidated %d stale heartbeat surface(s)", stale)
             else:
                 await asyncio.sleep(settings.a2ui_sweep_interval_seconds)
+            await _sweep_night_questions(surface_service)
             expired = await surface_service.expire_sweep()
             if expired:
                 logger.info("F092: expiry sweep expired %d surface(s)", expired)
@@ -2538,6 +2548,18 @@ async def create_components(settings: Settings) -> dict:
             except Exception:
                 logger.warning("Harness: startup pending-card sweep failed", exc_info=True)
 
+        if autonomy is not None:
+
+            def question_setting_changed(current, old, new):
+                if old == "on" and new != "on":
+                    surface_service._schedule_bg(_sweep_night_questions(surface_service, disable=True))
+
+            def news_setting_changed(current, old, new):
+                if old != "off" and new == "off" and current.night_question_mode == "on":
+                    surface_service._schedule_bg(_sweep_night_questions(surface_service, disable=True))
+
+            autonomy.on_apply("night_question_mode", question_setting_changed)
+            autonomy.on_apply("later_news_mode", news_setting_changed)
         a2ui_sweep_task = asyncio.create_task(_a2ui_sweep_loop(settings, surface_service))
         logger.info("F092: A2UI companion enabled (push_surface + /a2ui routes + sweep)")
 

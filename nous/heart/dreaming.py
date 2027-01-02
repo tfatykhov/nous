@@ -120,6 +120,20 @@ _ACTIVE = "f.agent_id = :agent AND f.active AND f.superseded_by IS NULL"
 _WITH_STALE = "f.agent_id = :agent AND (f.active OR f.deactivation_reason = 'stale') AND f.superseded_by IS NULL"
 
 
+def nearest_notes(column, limit):
+    """The closest active notes to any seed. The vector column comes from slot()."""
+    return f"""
+        SELECT hit.id FROM heart.facts seed
+        CROSS JOIN LATERAL (
+            SELECT f.id, f.{column} <=> seed.{column} AS distance FROM heart.facts f
+            WHERE {_ACTIVE} AND f.id <> ALL(:ids) AND f.{column} IS NOT NULL
+            ORDER BY f.{column} <=> seed.{column} LIMIT {limit}
+        ) hit
+        WHERE seed.agent_id=:agent AND seed.id=ANY(:ids) AND seed.{column} IS NOT NULL
+        GROUP BY hit.id ORDER BY min(distance) LIMIT {limit}
+    """
+
+
 def _alternate(plain, hints, limit):
     origins = {}
     for fid, hint in zip_longest(plain, hints):
@@ -203,14 +217,7 @@ class Dreaming:
                 await session.execute(
                     text(f"""
                 WITH nearest AS (
-                    SELECT hit.id FROM heart.facts seed
-                    CROSS JOIN LATERAL (
-                        SELECT f.id, f.{column} <=> seed.{column} AS distance FROM heart.facts f
-                        WHERE {_ACTIVE} AND f.id <> ALL(:ids) AND f.{column} IS NOT NULL
-                        ORDER BY f.{column} <=> seed.{column} LIMIT 100
-                    ) hit
-                    WHERE seed.agent_id=:agent AND seed.id=ANY(:ids) AND seed.{column} IS NOT NULL
-                    GROUP BY hit.id ORDER BY min(distance) LIMIT 100
+                    {nearest_notes(column, 100)}
                 ), sampled AS (
                     SELECT f.id FROM heart.facts f WHERE {_ACTIVE} AND f.id <> ALL(:ids)
                       AND NOT EXISTS (SELECT 1 FROM nearest n WHERE n.id=f.id)

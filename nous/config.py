@@ -570,6 +570,13 @@ class Settings(BaseSettings):
             "Nous also sees the news. Watch only records what would be added without changing answers."
         ),
     )
+    night_question_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description=(
+            "After sleep Nous may ask about one outdated note. Most days it asks nothing. Watch only saves a preview "
+            "in Memory. Needs later news on or watching and the goals time zone set on the server."
+        ),
+    )
     shelf_life_mode: Literal["off", "shadow", "on"] = Field(
         default="off",
         description=(

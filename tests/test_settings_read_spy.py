@@ -124,7 +124,7 @@ def _switches_on(settings: Settings, off: frozenset[str] = frozenset()) -> None:
     for key in _ON_HIDES:
         store._set(key, False)
     for key in keys:
-        if key in {"dreaming_mode", "wide_choice_mode"}:
+        if key in {"dreaming_mode", "wide_choice_mode", "later_news_mode"}:
             store._set(key, "off" if key in off else "shadow")
             continue
         is_text = Settings.model_fields[key].annotation is str
@@ -177,6 +177,7 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
     from nous.heart.date_window import DateWindowParser
     from nous.heart.dreaming import Dreaming
     from nous.heart.entity_profile import EntityProfileWriter
+    from nous.heart.night_question import ask_during_sleep
     from nous.heart.profile_card import ProfileCardWriter
     from nous.heart.query_expansion import QueryExpander
     from nous.heart.residual_activation import ResidualActivator
@@ -344,6 +345,7 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
             message=question, query=None, visible=(), render=None, session_id="sess-spy",
             turn_number=2, entry_id=None, watch_wide=True,
         )
+        await ask_during_sleep(dreaming)
         await dreaming.close()
         seen = READS
     finally:

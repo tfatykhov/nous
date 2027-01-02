@@ -1944,6 +1944,9 @@ SETTINGS: tuple[Setting, ...] = (
         ),
         Setting("more_facts_mode", "Show more relevant facts"),
         Setting("later_news_mode", "Show later news beside old notes", advanced=False),
+        Setting(
+            "night_question_mode", "Let Nous ask you questions", depends_on=("later_news_mode",), advanced=False,
+        ),
         Setting("shelf_life_mode", "Mark notes that may be outdated", advanced=False),
         Setting("dreaming_mode", "Dreaming"),
         Setting("wide_choice_mode", "Wider memory choice", depends_on=("dreaming_mode",), advanced=False),

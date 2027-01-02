@@ -182,6 +182,7 @@ class ActionRouter:
         _register_phase2_handlers(self)
         _register_intention_handlers(self)
         _register_audit_handlers(self)
+        _register_night_question_handlers(self)
         _register_memory_write_health_handlers(self)
         _register_default_functions(self)
         _register_micro_app_handlers(self)
@@ -609,6 +610,10 @@ class ActionRouter:
         source_component_id: str | None = None,
     ) -> Any:
         async with self._db.session() as session:
+            if getattr(surface, "kind", None) == "night_question":
+                context, data_model, source_component_id = {}, None, None
+                if rejection_reason:
+                    rejection_reason = "Question action refused"
             row = A2uiAction(
                 agent_id=surface.agent_id,
                 surface_id=surface.surface_id,
@@ -1284,6 +1289,47 @@ def _register_audit_handlers(router: ActionRouter) -> None:
         )
 
     router.register(AUDIT_VERDICT_ACTION, audit_verdict, mutating=True, owner_proof=False)
+
+
+def _register_night_question_handlers(router: ActionRouter) -> None:
+    async def handle(ctx: ActionContext) -> ActionResult:
+        from nous.a2ui.builders.night_question import PREFIX, receipt
+        from nous.heart.night_question import answer
+
+        surface = ctx.surface
+        key = (surface.data_model or {}).get("question_id")
+        if (
+            surface.kind != "night_question"
+            or not isinstance(key, str)
+            or surface.dedup_key != PREFIX + key
+            or ctx.context.get("questionId") != key
+        ):
+            return ActionResult(ok=False, message="This question does not match the card.")
+        reply = None
+        if ctx.name == "memory.answer":
+            reply = ctx.context.get("text")
+            if not isinstance(reply, str) or not reply.strip() or len(reply) > 2000:
+                return ActionResult(ok=False, message="Please enter a short answer.")
+        try:
+            state, note = await answer(router._heart, UUID(key), surface.surface_id, reply)
+        except Exception as exc:
+            logger.warning("Night answer failed (%s)", type(exc).__name__)
+            return ActionResult(ok=False, message="Could not record the answer.")
+        if state == "closed":
+            return ActionResult(ok=False, message="This question is no longer open.")
+        if state == "skipped":
+            return ActionResult(resolve_surface=True)
+        try:
+            built = receipt(state, note)
+            await router._service.censor_built(built, where="night answer")
+            await router._service.update_components(surface.surface_id, built.components)
+        except Exception as exc:
+            logger.warning("Night result delivery failed (%s)", type(exc).__name__)
+            return ActionResult(message="Answer recorded. Could not display the result.", resolve_surface=True)
+        return ActionResult()
+
+    router.register("memory.answer", handle, mutating=True, owner_proof=True)
+    router.register("memory.skip", handle, mutating=True, owner_proof=True)
 
 
 def _register_memory_write_health_handlers(router: ActionRouter) -> None:
