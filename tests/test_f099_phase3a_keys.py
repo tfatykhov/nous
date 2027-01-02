@@ -134,6 +134,7 @@ def test_only_the_orchestrator_may_pass_reserved_key_ok():
         "goals/chat_drafts.py",  # owner-only Start card, with its own reserved namespace
         "handlers/continuation_publisher.py",
         "handlers/continuation_runner.py",
+        "heart/night_question.py",  # the server binds a night-question: key to a stored question
     }
 
 
