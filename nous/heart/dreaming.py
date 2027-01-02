@@ -364,15 +364,16 @@ class Dreaming:
 
     async def _pick(self, notes, message, today, wide_model=None):
         prompt = f"{PICK}\n\nToday: {today:%A}, {today}\nMessage: {message}\nNotes:\n{_notes(notes)}"
-        reply = await self.client.call(
-            _payload(wide_model, prompt, 4096, "low") if wide_model else _payload(PICKER, prompt, 512),
-            **context_kwargs(
-                self.client,
-                CallContext(purpose="wide_picker", effort="low")
-                if wide_model
-                else CallContext(purpose="dream_picker", effort="medium"),
-            ),
-        )
+        if wide_model:
+            reply = await self.client.call(
+                _payload(wide_model, prompt, 4096, "low"),
+                **context_kwargs(self.client, CallContext(purpose="wide_picker", effort="low")),
+            )
+        else:
+            reply = await self.client.call(
+                _payload(PICKER, prompt, 512),
+                **context_kwargs(self.client, CallContext(purpose="dream_picker", effort="medium")),
+            )
         indices = _answer(reply, "notes")
         if any(type(i) is not int for i in indices):
             raise ValueError("Invalid note selection")
