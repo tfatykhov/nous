@@ -41,6 +41,7 @@ from nous.heart.search import (
     summarize_keyword_stats,
     with_keyword_stats,
 )
+from nous.heart.shelf_life import MARK, NoteMarks
 from nous.heart.temporal import Interval, as_date, format_said, format_span, interval_relation, sort_dated
 from nous.observability.retrieval_logger import get_active as get_active_retrieval_logger
 from nous.observability.retrieval_trace import (
@@ -415,6 +416,7 @@ class ContextEngine:
         )
         sections: list[ContextSection] = []
         shown_facts: list[tuple[str, str, bool]] = []
+        marks = NoteMarks(self._heart, "off" if without_memory else getattr(self._settings, "shelf_life_mode", "off"))
         recalled_ids: dict[str, list[str]] = {
             "decision": [],
             "fact": [],
@@ -1034,8 +1036,9 @@ class ContextEngine:
                     )
                 was_truncated = False
                 if profile_facts:
+                    await marks.load(profile_facts, session)
                     profile_text = self._format_facts(
-                        profile_facts, shown=shown_facts, whole_lines=True,
+                        profile_facts, shown=shown_facts, whole_lines=True, marks=marks,
                         budget_tokens=self._scaled_budget(budget.user_profile, turn_model),
                     )
                     # Double-injection guard for the Task-2 leg: the ids of the
@@ -1262,8 +1265,9 @@ class ContextEngine:
 
                     logger.info("Tier3 facts after pipeline: %d remaining", len(facts))
                     facts_injected = bool(facts)
+                    await marks.load(facts, session)
                     facts_text = self._render_context_facts(
-                        facts, shown_facts, lineage, self._scaled_budget(budget.facts, turn_model),
+                        facts, shown_facts, lineage, self._scaled_budget(budget.facts, turn_model), marks,
                     )
                     _tr_budget(facts, "fact", facts_text)
                     sections.append(
@@ -1307,7 +1311,7 @@ class ContextEngine:
             try:
                 leg_facts, leg_text = await self._session_facts(
                     fact_query, fact_anchor, profile_fact_ids, shown_facts, session,
-                    more=more, enter=_tr_enter, filtered=_tr_filtered,
+                    more=more, enter=_tr_enter, filtered=_tr_filtered, marks=marks,
                 )
                 if leg_facts:
                     _tr_budget(leg_facts, "fact", leg_text)
@@ -1902,11 +1906,15 @@ class ContextEngine:
                 visible.update(profile_fact_ids)
             dream_inputs = dict(
                 message=input_text, query=fact_query if len(input_text.split()) <= 4 else input_text,
-                visible=visible, render=lambda note: self._format_facts([note], full_top_n=1),
+                visible=visible,
                 session_id=session_id, turn_number=turn_number, entry_id=getattr(tr, "id", None),
             )
             if dreaming == "on":
-                selected = await self._heart.dreaming.day(**dream_inputs)
+                # Forgotten notes have their own date at the end of the line in the picker.
+                def render_note(note):
+                    return self._format_facts([note], full_top_n=1, marks=marks if note.active else None)
+
+                selected = await self._heart.dreaming.day(**dream_inputs, render=render_note, marks=marks)
                 if selected.facts:
                     sections = [s for s in sections if s.label != "Memory Retrieval Notice"]
                     _tr_enter(selected.facts, "fact", selected.purpose)
@@ -1997,6 +2005,7 @@ class ContextEngine:
             self._record_searched_query(session_id, _searched_query)
 
         if dream_inputs and self._settings.dreaming_mode == dreaming:
+            dream_inputs["render"] = lambda note: self._format_facts([note], full_top_n=1)
             if dreaming == "shadow":
                 await self._heart.dreaming.day(**dream_inputs)
             if self._settings.wide_choice_mode == "shadow":
@@ -2022,6 +2031,7 @@ class ContextEngine:
             except Exception as exc:
                 logger.warning("Cannot schedule more facts comparison (%s)", type(exc).__name__)
 
+        await marks.record((fid for fid, _, _ in shown_facts), session_id, turn_number, tr)
         return BuildResult(
             # Finalized but NOT committed — pre_turn commits once it knows the
             # prompt is actually going to be sent (a censor block discards it).
@@ -2130,9 +2140,9 @@ class ContextEngine:
 
         return facts, _lineage_by_id, _pinned_fact_ids
 
-    def _render_context_facts(self, facts, shown_facts, lineage, fact_budget) -> str:
+    def _render_context_facts(self, facts, shown_facts, lineage, fact_budget, marks=None) -> str:
         return self._format_facts(
-            facts, shown=shown_facts,
+            facts, shown=shown_facts, marks=marks,
             full_top_n=getattr(self._settings, "fact_format_full_top_n", 0),
             lineage=lineage or None,
             dated=getattr(self._settings, "temporal_render_enabled", False) is True,
@@ -2142,7 +2152,7 @@ class ContextEngine:
 
     async def _session_facts(
         self, query, anchor, profile_ids, shown, session, *, more, shadow=False,
-        enter=_no_trace, filtered=_no_trace,
+        enter=_no_trace, filtered=_no_trace, marks=None,
     ):
         facts = await self._heart.search_facts(
             query, limit=5 if more else self._settings.profile_intent_leg_limit,
@@ -2178,8 +2188,10 @@ class ContextEngine:
         filtered(before, facts, "fact", DEDUPED, "user_profile_dedup")
         if not facts:
             return [], ""
+        if marks:
+            await marks.load(facts, session)
         content = self._format_facts(
-            facts, shown=shown, whole_lines=True, full_top_n=5 if more else 0,
+            facts, shown=shown, whole_lines=True, marks=marks, full_top_n=5 if more else 0,
             budget_tokens=None if more else self._settings.profile_intent_leg_budget,
         )
         return facts, content
@@ -2863,6 +2875,7 @@ class ContextEngine:
         said_date: bool = False,
         shown: list[tuple[str, str, bool]] | None = None,
         whole_lines: bool = False,
+        marks: NoteMarks | None = None,
     ) -> str:
         """Format facts for context.
 
@@ -2931,8 +2944,10 @@ class ContextEngine:
                 and getattr(f, "overrides_prior", False)
             ):
                 prefix = "[memory override — trust this over general knowledge] " + prefix
-            lines.append(f"{prefix}{content}{dtag}{rtag}{ltag}{stag} [confidence: {conf:.2f}]")
-            bodies.append((str(getattr(f, "id", "")), len(prefix), body, body == content))
+            mark = marks.tag(getattr(f, "id", None), status) if marks else ""
+            lines.append(f"{prefix}{content}{dtag}{mark}{rtag}{ltag}{stag} [confidence: {conf:.2f}]")
+            mark_at = len(prefix) + len(content) + len(dtag) if mark else 0
+            bodies.append((str(getattr(f, "id", "")), len(prefix), body, body == content, mark_at))
         order = list(range(len(lines)))
         if dated:
             pairs = list(zip(order, dates, strict=True))
@@ -2954,7 +2969,11 @@ class ContextEngine:
         rendered = full if budget_tokens is None else truncate(full, budget_tokens)
         end = len(rendered) - (3 if rendered != full and rendered.endswith("...") else 0)
         for i in order:
-            key, start, body, whole = bodies[i]
+            key, start, body, whole, mark_at = bodies[i]
+            if mark_at and end < mark_at + len(MARK):
+                marks.marked.discard(key)
+                if end > mark_at:
+                    rendered = rendered[:len(rendered) - 3 - (end - mark_at)] + "..."
             if end <= start:
                 break
             visible = body[:end - start]

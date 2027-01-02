@@ -249,7 +249,7 @@ class TestPhasesCompleted:
         assert len(emitted.data["phases_completed"]) == 10
 
     @pytest.mark.asyncio
-    async def test_all_phases_succeed_all_in_phases_completed(self):
+    async def test_all_phases_succeed_all_in_phases_completed(self, monkeypatch):
         handler, brain, heart, bus, _ = _make_sleep_handler()
         handler._phase_review_decisions = AsyncMock(return_value=True)
         handler._phase_prune = AsyncMock(return_value=True)
@@ -277,6 +277,19 @@ class TestPhasesCompleted:
         stats = bus.emit.call_args[0][0].data
         assert stats["phases_completed"][-2:] == ["entity_profile", "dreaming"]
         assert stats["dreaming"]["calls"] == 1
+        assert "shelf_life" not in stats
+
+        label = AsyncMock(return_value={"outcome": "ok", "calls": 1})
+        monkeypatch.setattr("nous.heart.shelf_life.label_during_sleep", label)
+        handler._settings.shelf_life_mode = "shadow"
+        await handler._run_sleep(_make_event("sleep_started"))
+        stats = bus.emit.call_args[0][0].data
+        assert stats["phases_completed"][-2:] == ["dreaming", "shelf_life"]
+        handler._settings.dreaming_mode = "off"
+        await handler._run_sleep(_make_event("sleep_started"))
+        stats = bus.emit.call_args[0][0].data
+        assert stats["phases_completed"][-2:] == ["entity_profile", "shelf_life"]
+        assert stats["shelf_life"]["calls"] == 1 and label.await_count == 2
 
 
 # ===========================================================================

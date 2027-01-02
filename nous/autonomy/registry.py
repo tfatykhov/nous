@@ -1943,6 +1943,7 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("profile_card_writer_enabled",),
         ),
         Setting("more_facts_mode", "Show more relevant facts"),
+        Setting("shelf_life_mode", "Mark notes that may be outdated", advanced=False),
         Setting("dreaming_mode", "Dreaming"),
         Setting("wide_choice_mode", "Wider memory choice", depends_on=("dreaming_mode",), advanced=False),
         Setting("wide_choice_notes", "Notes to choose from", depends_on=("wide_choice_mode",), advanced=False),

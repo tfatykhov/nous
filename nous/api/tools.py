@@ -83,6 +83,7 @@ from nous.heart.schemas import (
     fact_source_marker,
     is_job_lesson,
 )
+from nous.heart.shelf_life import NoteMarks
 from nous.heart.subtasks import INLINE_WORKER_ID
 from nous.heart.temporal import as_date, format_said, format_span, sort_dated
 from nous.integrations.command_accounts import command_account
@@ -1384,6 +1385,7 @@ def _format_pipeline_text(
     source_marker: bool = False,
     section_order: list[str] | None = None,
     said_date: bool = False,
+    marks: NoteMarks | None = None,
 ) -> str:
     """Format ``run_recall_pipeline`` output into legacy ``recall_deep`` text.
 
@@ -1578,9 +1580,10 @@ def _format_pipeline_text(
     # filter expression yields the same membership). So the gate matches.
 
     def _heart_line(i: int, result: Any) -> str:
+        mark = marks.tag(result.id, result.metadata.get("recency_status")) if marks and result.type == "fact" else ""
         return (
             f"{i}. [{result.type}] {_via_tag(result)}{result.description}"
-            f"{_date_tag(result)}{_recency_tag(result)}{_source_tag(result)} "
+            f"{_date_tag(result)}{mark}{_recency_tag(result)}{_source_tag(result)} "
             f"(id: {result.id}, score: {result.score:.3f} {_score_tag(result)})"
         )
 
@@ -2584,6 +2587,8 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
             # the same trace id, which merely collided on the primary key.
             # Collected on every call: F055 below records only rendered rows.
             _emitted: list[tuple[Any, str]] = []
+            marks = NoteMarks(heart, getattr(settings, "shelf_life_mode", "off"))
+            await marks.load(r for r in results if r.type == "fact")
             text = _format_pipeline_text(
                 results,
                 stats,
@@ -2591,11 +2596,12 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                 parent_episodes=parent_episodes,
                 session_group_heart=getattr(settings, "session_group_heart_section", False),
                 source_marker=getattr(settings, "fact_source_marker_enabled", False) is True,
-                emitted_out=_emitted,
+                emitted_out=_emitted, marks=marks,
                 temporal_render=getattr(settings, "temporal_render_enabled", False) is True,
                 section_order=getattr(settings, "recall_deep_section_order", None),
                 said_date=RuntimeConfig.get().get_said_date_enabled(settings),
             )
+            await marks.record((fid for fid, kind in _emitted if kind == "fact"), _session_id, _turn_number, _tr)
             # F091: attribute the formatter's scope filter from what it REPORTED
             # emitting, not from a re-derivation of its section rules.
             #

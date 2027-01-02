@@ -211,6 +211,21 @@ describe('Stored retrieval text', () => {
   });
 
   it.each([
+    ['shadow', 'would be marked'],
+    ['on', 'may have changed'],
+  ])('explains the %s warning outside the recorded request', async (mode, label) => {
+    install({ ...sent, note_marks: [{ mode, fact_id: 'f', note: 'Old price', life: 'months', age: 129 }] });
+    render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    const summary = (await screen.findByText(label)).closest('summary')!;
+    expect(summary.textContent).toContain('Old price');
+    await fireEvent.click(summary);
+    expect(screen.getByText('Good for months, 129 days old')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Final text' }));
+    expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it.each([
     ['shadow', 'would have been added, forgotten note'],
     ['on', 'forgotten'],
   ])('labels %s forgotten notes without including the mark in Final text', async (mode, label) => {

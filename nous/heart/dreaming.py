@@ -534,6 +534,7 @@ class Dreaming:
         query=None,
         visible=(),
         render=None,
+        marks=None,
         selection=None,
         deadline=None,
         include_forgotten=None,
@@ -583,9 +584,11 @@ class Dreaming:
         async with transaction():
             if (await slot(session, agent_id, vector)).generation != live.generation:
                 return result
-            return await self._checked_notes(session, agent_id, chosen, notes, forgotten, origins, render, result)
+            return await self._checked_notes(
+                session, agent_id, chosen, notes, forgotten, origins, render, result, marks,
+            )
 
-    async def _checked_notes(self, session, agent_id, chosen, notes, forgotten, origins, render, result):
+    async def _checked_notes(self, session, agent_id, chosen, notes, forgotten, origins, render, result, marks):
         original = {n.id: n.content for n in notes}
         eligible = Fact.active.is_(True)
         if forgotten:
@@ -597,6 +600,7 @@ class Dreaming:
                 Fact.id,
                 Fact.content,
                 Fact.learned_at,
+                Fact.active,
                 Fact.confidence,
                 Fact.subject,
                 Fact.source,
@@ -605,6 +609,8 @@ class Dreaming:
             ).where(Fact.agent_id == agent_id, Fact.superseded_by.is_(None), eligible, Fact.id.in_(chosen))
         )
         current = {row.id: row for row in rows if row.content == original[row.id]}
+        if marks:
+            await marks.load(current.values(), session)
         for fid in chosen:
             if fid not in current:
                 continue
@@ -613,6 +619,8 @@ class Dreaming:
             if fid in forgotten:
                 result.forgotten.add(fid)
                 line += f" ({note.learned_at.date()})"
+                if marks:
+                    line += marks.tag(fid)
             text_with_note = "\n".join([*result.lines, line])
             if len(text_with_note) > 800 * 4:
                 continue
@@ -636,7 +644,8 @@ class Dreaming:
         return task
 
     async def day(
-        self, *, message, query, visible, render, session_id, turn_number, entry_id, comparison=False, watch_wide=False
+        self, *, message, query, visible, render, session_id, turn_number, entry_id,
+        comparison=False, watch_wide=False, marks=None,
     ):
         dreaming = self.settings.dreaming_mode
         if dreaming == "off" or self._closed:
@@ -722,6 +731,7 @@ class Dreaming:
                         query=query,
                         visible=visible,
                         render=render,
+                        marks=marks,
                         selection=selection,
                         deadline=deadline,
                         include_forgotten=include_forgotten,
