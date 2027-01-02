@@ -1581,6 +1581,9 @@ export type PickerNotes = {
 };
 
 export type RetrievalSent = PickerNotes & {
+  later_news?: {
+    mode: 'shadow' | 'on'; present: boolean; dependent_id: string; old: string; news_id: string; news: string;
+  }[];
   note_marks?: { mode: 'shadow' | 'on'; fact_id: string; note: string; life: string; age: number }[];
   pickers?: (PickerNotes & {
     way: 'wide' | 'usual'; mode: 'shadow' | 'on'; model: string; outcome: string;

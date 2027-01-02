@@ -89,6 +89,7 @@ PURPOSES: frozenset[str] = frozenset(
         "dream_picker",
         "wide_picker",
         "shelf_life",
+        "later_news",
         "promise_repeat_check",  # F111: one promise repeated across workflow reports?
         "promise_backing_check",  # F111: does one later call cover an overdue promise?
         "promise_gate_classifier",  # F111 stage 2: is one flagged sentence a promise (promise_classifier.py)
@@ -103,7 +104,7 @@ PURPOSES: frozenset[str] = frozenset(
 )
 # The purposes whose calls' text is never stored, whatever the setting.
 # file_analysis: a workspace file read for read_file's question, its text or pages, is never kept as text.
-DREAM_PURPOSES = frozenset({"dream_night", "dream_picker", "wide_picker", "shelf_life"})
+DREAM_PURPOSES = frozenset({"dream_night", "dream_picker", "wide_picker", "shelf_life", "later_news"})
 PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge", "file_analysis"}) | DREAM_PURPOSES
 # The runner's own calls: what /context/log*, /dashboard/cache and /dashboard/observability list.
 MAIN_LOOP_PURPOSES: frozenset[str] = frozenset(

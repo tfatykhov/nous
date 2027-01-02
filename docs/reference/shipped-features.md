@@ -206,3 +206,13 @@ The memory setting starts Off. Watch only estimates how long individual notes st
 After Dreaming, even when Dreaming is disabled, Haiku 5.5 estimates shelf life during sleep. Each request takes up to 40 eligible notes, newest first, with up to 400 characters each. A separate rolling limit allows 300 requests per agent in 24 hours. Interruptions count. Missing or invalid answers can be tried on up to three UTC days per version. Editing a note invalidates its estimate. The model call log omits the request and response text.
 
 Warnings begin **after** 7 days for days, 30 for weeks, 90 for months or 730 for years. Always means no warning. Age starts at the statement date, falling back to the date learned. A later confirmation restarts that clock. Rules, preferences, profile core notes, superseded facts and notes with an event date or end date are excluded. Combined profile summaries stay unchanged. Each retrieval records a `note_marks` event with counts, note IDs, estimates and ages, without the note text.
+
+### Later news
+
+**Show later news beside old notes** starts Off in the memory settings. Watch only finds connections during sleep and records possible additions. On also shows the updates as ordinary facts in interactive chat and its `recall_deep` results. This setting works independently of Dreaming and shelf life.
+
+During sleep, Haiku 5.5 checks active notes learned in the past 30 days against up to 40 older notes. For each detected change or known replacement it checks which other notes relied on the old information. Each question has its own checkpoint. Together they can use up to 400 requests per agent in any 24 hours. A note is tried on at most three days. A chat interrupts the work and three consecutive failures stop it. The model's explanations are discarded and the model call log excludes the request and response text.
+
+When a dependent note appears, Nous checks the original versions and follows replacements of its latest news to an active note. It adds each update once, in order of the notes that prompted it. The separate allowance holds up to six whole notes and 400 estimated tokens. It leaves search and ranking unchanged.
+
+The Retrieval page shows which news was added, would be added or was already visible. In Memory only and Final text, buttons jump to added lines that can be located unambiguously. Labels showing how the notes arrived belong to the page. Copy uses the stored text.

@@ -72,17 +72,92 @@
     return warnings.join(' ');
   }
 
+  // The server identifies the exact result in the last tool exchange. In Final text
+  // its JSON representation is still intact, including the escaped line breaks.
+  function encoded(text: string) {
+    return JSON.stringify(text).slice(1, -1);
+  }
+
+  const toolStart = $derived.by(() => {
+    if (!sent?.result || !messages.length) return -1;
+    const last = messages.at(-1)!.text;
+    const quoted = JSON.stringify(sent.result);
+    const pos = last.indexOf(quoted);
+    return pos >= 0 && pos === last.lastIndexOf(quoted) ? pos + 1 : -1;
+  });
+
+  type Match = { section: string; start: number; end: number; label: string };
+  function locate(note: string, label = ''): Match | null {
+    if (!note || notices(note) || (final && sent?.result != null && toolStart < 0)) return null;
+    let found: Match | null = null;
+    for (const s of memory) {
+      if (label && s.name !== 'relevant_facts' && s.name !== 'recall_deep') continue;
+      const text = s.text;
+      const pos = text.indexOf(note);
+      if (pos < 0) continue;
+      if (found || pos !== text.lastIndexOf(note)) return null;
+      let start = pos;
+      let end = pos + note.length;
+      if (label) {
+        start = text.lastIndexOf('\n', pos - 1) + 1;
+        const stop = text.indexOf('\n', end);
+        end = stop < 0 ? text.length : stop;
+        const line = text.slice(start, end);
+        if (notices(line) || !/^(?:\[memory override .*?\] )?- (?:\[.*?\] )?$/.test(text.slice(start, pos))
+          || !/^(?: \[.*?\])*(?: \(\d{4}-\d\d-\d\d\))?$/.test(text.slice(pos + note.length, end))) return null;
+        if (s.name === 'recall_deep' && !text.slice(0, start).includes('=== Later news ===\n')) return null;
+      }
+      if (final && sent?.result != null) {
+        const offset = (n: number) => toolStart + encoded(text.slice(0, n)).length;
+        found = { section: messages.at(-1)!.text, start: offset(start), end: offset(end), label };
+      } else {
+        const heading = !final && entry.path === 'context' ? text.match(/^## [^\n]+\n/)?.[0].length ?? 0 : 0;
+        if (start < heading) return null;
+        found = { section: text.slice(heading), start: start - heading, end: end - heading, label };
+      }
+    }
+    return found;
+  }
+
+  const additions = $derived.by(() => {
+    const lines = new Map<string, Match>();
+    function add(note: string, label: string) {
+      const match = locate(note, label);
+      if (match) lines.set(note, match);
+    }
+    if (data) {
+      for (const group of [data, ...(data.pickers ?? [])]) {
+        for (const p of group.dreams ?? []) if (p.mode === 'on') add(p.note, 'through a dream');
+        for (const p of group.search ?? []) if (p.mode === 'on') add(p.note, 'through search');
+        for (const p of group.forgotten ?? []) if (p.mode === 'on') add(p.note, 'forgotten note');
+      }
+      for (const p of data.later_news ?? []) if (p.mode === 'on' && !p.present) add(p.news, 'later news');
+    }
+    return lines;
+  });
+
   export function canJump(snippet: string) {
-    return !!snippet && memory.some((section) => section.text.includes(snippet));
+    return !!locate(snippet);
+  }
+
+  const target = $derived(additions.get(highlight) ?? locate(highlight));
+
+  function passages(text: string) {
+    const lines = [...additions.values()].filter((m) => m.section === text);
+    if (target?.section === text && !lines.some((m) => m.start < target!.end && m.end > target!.start)) {
+      lines.push(target);
+    }
+    return lines.sort((a, b) => a.start - b.start);
   }
 
   export async function jump(snippet: string) {
-    final = false;
+    if (!canJump(snippet)) return;
     highlight = snippet;
     await tick();
-    const match = panel.querySelector('mark');
+    const match = panel.querySelector<HTMLElement>('mark[data-target]');
     const section = match?.closest('details');
     if (section) section.open = true;
+    match?.focus({ preventScroll: true });
     match?.scrollIntoView?.({ block: 'center' });
   }
 
@@ -110,25 +185,35 @@
   {#if note}<span class="notice">{note}</span>{/if}
 {/snippet}
 
-{#snippet passage(text: string)}
-  {@const i = highlight ? text.indexOf(highlight) : -1}
-  <pre>{#if i < 0}{text}{:else}{text.slice(0, i)}<mark>{highlight}</mark>{text.slice(i + highlight.length)}{/if}</pre>
+{#snippet passage(text: string, inMemory = true)}
+  {@const lines = passages(text)}
+  <pre class:memory={inMemory}>{#each lines as line, i}{text.slice(i ? lines[i - 1].end : 0, line.start)}<mark
+      tabindex="-1" data-target={target && line.start < target.end && line.end > target.start && target.section === text ? 'yes' : undefined}
+    >{text.slice(line.start, line.end)}{#if line.label}<span class="badge">{line.label}</span>{/if}</mark>{/each}{text.slice(lines.at(-1)?.end ?? 0)}</pre>
+{/snippet}
+
+{#snippet link(note: string, enabled: boolean, added = true)}
+  {#if enabled && (added ? additions.has(note) : canJump(note))}
+    <button class="note-link" onclick={(event) => { event.preventDefault(); jump(note); }}>{note}</button>
+  {:else}
+    {note}
+  {/if}
 {/snippet}
 
 {#snippet notes(group: PickerNotes)}
     {#each group.search ?? [] as fact (fact.fact_id)}
-      <p>{fact.note} <strong>{fact.mode === 'shadow'
+      <p>{@render link(fact.note, fact.mode === 'on')} <strong>{fact.mode === 'shadow'
         ? 'would have been added, through search' : 'added through search'}</strong></p>
     {/each}
     {#each group.dreams ?? [] as dream (dream.fact_id)}
       <details>
-        <summary>{dream.note} <strong>{dream.mode === 'shadow'
+        <summary>{@render link(dream.note, dream.mode === 'on')} <strong>{dream.mode === 'shadow'
           ? 'would have been added, through a dream' : 'added through a dream'}</strong></summary>
         <pre>Imagined situation: {dream.situation}</pre>
       </details>
     {/each}
     {#each group.forgotten ?? [] as fact (fact.fact_id)}
-      <p>{fact.note} <strong>{fact.mode === 'shadow'
+      <p>{@render link(fact.note, fact.mode === 'on')} <strong>{fact.mode === 'shadow'
         ? 'would have been added, forgotten note' : 'forgotten'}</strong></p>
     {/each}
 {/snippet}
@@ -160,6 +245,20 @@
         {#if picker.unavailable_model} · {picker.unavailable_model} unavailable{/if}
       </p>
       {@render notes(picker)}
+    {/each}
+  {/if}
+  {#if final && additions.size}
+    {#each [...additions] as [note, mark]}
+      {#if mark.label !== 'later news'}<p>{@render link(note, true)}</p>{/if}
+    {/each}
+  {/if}
+  {#if data?.later_news?.length}
+    <h4>Later news</h4>
+    {#each data.later_news as pair (pair.news_id)}
+      <p><strong>Earlier note</strong> {@render link(pair.old, pair.mode === 'on', false)}<br />
+        <strong>Update</strong> {@render link(pair.news, pair.mode === 'on', !pair.present)}
+        <strong>{pair.present ? 'already in view' : pair.mode === 'on' ? 'added' : 'would be added'}</strong>
+      </p>
     {/each}
   {/if}
   {#if failed}
@@ -201,12 +300,20 @@
         {#each sent.sections as s, i (i)}
           {#if !i || sent.sections[i - 1].block !== s.block}<h4>System</h4>{/if}
           {@render warning(s.text)}
-          <pre class:memory={s.memory}>{s.text}</pre>
+          {#if s.memory && sent.result === null}
+            {@render passage(s.text)}
+          {:else}
+            <pre class:memory={s.memory}>{s.text}</pre>
+          {/if}
         {/each}
         {#each messages as m, i (i)}
           <h4>{m.role}</h4>
           {@render warning(m.text)}
-          <pre>{m.text}</pre>
+          {#if i === messages.length - 1 && toolStart >= 0}
+            {@render passage(m.text, false)}
+          {:else}
+            <pre>{m.text}</pre>
+          {/if}
         {/each}
         {#if tools}
           {@render warning(tools)}
@@ -248,5 +355,12 @@
   .request pre { padding: 0 0.65rem; }
   .request pre.memory { background: var(--accent-glow); border-radius: var(--radius-sm); }
   .notice { display: block; color: var(--warn-text, var(--text)); font-size: 0.8rem; margin-bottom: 0.35rem; }
+  .note-link { text-align: left; color: var(--accent-text); text-decoration: underline; overflow-wrap: anywhere; }
+  .badge {
+    user-select: none; padding: 0.08rem 0.4rem; margin-inline-start: 0.55rem;
+    border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--accent-dim);
+    color: var(--accent-text); font: 600 0.75rem/1.6 var(--font-ui);
+  }
+  .note-link:focus-visible, mark:focus { outline: 2px solid var(--accent-text); outline-offset: 2px; }
   mark { background: var(--accent-glow); color: var(--accent-text); outline: 1px solid var(--accent-dim); }
 </style>

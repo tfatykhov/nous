@@ -174,6 +174,8 @@ async def test_all_tables_exist(db):
         ("heart", "dream_batches"),
         ("heart", "fact_shelf_life"),
         ("heart", "shelf_life_batches"),
+        ("heart", "later_news"),
+        ("heart", "later_news_attempts"),
         ("heart", "fact_entity_keys"),  # F085
         ("heart", "procedures"),
         # heart.episode_procedures dropped by migration 067 (never wired)

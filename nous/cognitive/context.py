@@ -34,6 +34,7 @@ from nous.heart.entity_profile import (
     use_mode,
 )
 from nous.heart.heart import Heart
+from nous.heart.later_news import retrieve as retrieve_news
 from nous.heart.profile_card import ProfileCardStore
 from nous.heart.schemas import always_marked, fact_source_marker, is_job_lesson, is_strategy_card
 from nous.heart.search import (
@@ -1305,6 +1306,7 @@ class ContextEngine:
             if _ep_section is not None and _ep_mode == "on":
                 sections.append(_ep_section)
 
+        regular_end = len(shown_facts)
         # 6a. Session Profile uses the same query as the regular fact search.
         _extra_fact_ids: set[str] = set()
         if search_profile:
@@ -1895,6 +1897,24 @@ class ContextEngine:
         if without_memory:
             sections = [s for s in sections if s.label in MEMORY_FREE_SECTIONS]
 
+        session_end = len(shown_facts)
+
+        def append_facts(selected, leg):
+            sections[:] = [s for s in sections if s.label != "Memory Retrieval Notice"]
+            _tr_enter(selected.facts, "fact", leg)
+            extra = "\n".join(selected.lines)
+            section = next((s for s in sections if s.label == "Relevant Facts"), None)
+            if section is None:
+                section = ContextSection(priority=6, label="Relevant Facts", content="", token_estimate=0)
+                sections.append(section)
+            section.content = f"{section.content}\n{extra}" if section.content else extra
+            section.token_estimate = self._estimate_tokens(section.content)
+            for note in selected.facts:
+                fid = str(note.id)
+                shown_facts.append((fid, note.content, True))
+                _extra_fact_ids.add(fid)
+                _tr_budget_cut.discard((fid, "fact"))
+
         # Only a real chat with ordinary note recall can use the picker. Both modes use
         # the same visible IDs, search input, whole-line formatting and independent budget.
         dreaming = getattr(self._settings, "dreaming_mode", "off")
@@ -1916,20 +1936,18 @@ class ContextEngine:
 
                 selected = await self._heart.dreaming.day(**dream_inputs, render=render_note, marks=marks)
                 if selected.facts:
-                    sections = [s for s in sections if s.label != "Memory Retrieval Notice"]
-                    _tr_enter(selected.facts, "fact", selected.purpose)
-                    extra = "\n".join(selected.lines)
-                    section = next((s for s in sections if s.label == "Relevant Facts"), None)
-                    if section is None:
-                        section = ContextSection(priority=6, label="Relevant Facts", content="", token_estimate=0)
-                        sections.append(section)
-                    section.content = f"{section.content}\n{extra}" if section.content else extra
-                    section.token_estimate = self._estimate_tokens(section.content)
-                    for note in selected.facts:
-                        fid = str(note.id)
-                        shown_facts.append((fid, note.content, True))
-                        _extra_fact_ids.add(fid)
-                        _tr_budget_cut.discard((fid, "fact"))
+                    append_facts(selected, selected.purpose)
+
+        news_mode = getattr(self._settings, "later_news_mode", "off")
+        if news_mode in ("on", "shadow") and not background and not without_memory:
+            # Picker lines follow the regular facts, ahead of the separate Session Profile.
+            visible = [fid for fid, _, _ in shown_facts]
+            visible = visible[:regular_end] + visible[session_end:] + visible[regular_end:session_end]
+            news = await retrieve_news(
+                self._heart, news_mode, visible, self.render_news, session_id, turn_number, tr,
+            )
+            if news.facts:
+                append_facts(news, "later_news")
 
         # Assemble system prompt with markdown headers
         parts: list[str] = []
@@ -2139,6 +2157,13 @@ class ContextEngine:
                 logger.debug("Supersession lineage fetch failed", exc_info=True)
 
         return facts, _lineage_by_id, _pinned_fact_ids
+
+    def render_news(self, note) -> str:
+        return self._format_facts(
+            [note], full_top_n=1,
+            dated=getattr(self._settings, "temporal_render_enabled", False) is True,
+            said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
+        )
 
     def _render_context_facts(self, facts, shown_facts, lineage, fact_budget, marks=None) -> str:
         return self._format_facts(

@@ -191,6 +191,43 @@ async def _note_marks(session, agent, entry_id, row):
     ]
 
 
+async def _later_news(session, agent, entry_id, row):
+    from nous.cognitive.ledger_store import redact_output
+
+    rows = await session.execute(
+        text("""
+            SELECT e.data->>'mode' AS mode, a.item->'present' AS present, d.id AS dependent_id, d.content AS old,
+                   n.id AS news_id, n.content AS news
+            FROM nous_system.events e
+            CROSS JOIN LATERAL jsonb_array_elements(e.data->'links') WITH ORDINALITY AS a(item,ord)
+            JOIN heart.facts d ON d.id=(a.item->>'dependent_id')::uuid AND d.agent_id=e.agent_id
+                AND d.superseded_by IS NULL AND (d.active OR d.deactivation_reason='stale')
+            JOIN heart.facts n ON n.id=(a.item->>'news_id')::uuid AND n.agent_id=e.agent_id
+                AND n.active AND n.superseded_by IS NULL
+            WHERE e.event_type='later_news' AND e.agent_id=:agent AND e.session_id IS NOT DISTINCT FROM :sid
+              AND e.data->>'retrieval_id'=:entry AND e.data->>'turn_number' IS NOT DISTINCT FROM :turn
+            ORDER BY a.ord
+        """),
+        dict(
+            agent=agent,
+            sid=row.session_id,
+            entry=entry_id,
+            turn=str(row.turn_number) if row.turn_number is not None else None,
+        ),
+    )
+    return [
+        dict(
+            mode=r.mode,
+            present=r.present,
+            dependent_id=str(r.dependent_id),
+            old=redact_output(r.old),
+            news_id=str(r.news_id),
+            news=redact_output(r.news),
+        )
+        for r in rows
+    ]
+
+
 async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) -> dict[str, Any] | None:
     async with database.session() as session:
         await _set_timeout(session)
@@ -206,6 +243,8 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
         marks = await _dream_marks(session, agent, entry_id, row) if row.path == "context" else {}
         if warnings := await _note_marks(session, agent, entry_id, row):
             marks["note_marks"] = warnings
+        if news := await _later_news(session, agent, entry_id, row):
+            marks["later_news"] = news
         if not store:
             return {**marks, "reason": "off"}
         # Older rows used the background INSERT time. Only a context may need to

@@ -101,6 +101,7 @@ class CallOutcome:
     picture: Callable[[str], Awaitable[bool]] | None = None
     # Only run_python gets a publisher bound to this turn's compose_surface permission.
     publish_app: Callable[[dict], Awaitable[dict]] | None = None
+    interactive_recall: bool = False  # Set by dispatch, never taken from the model.
     facts: list[tuple[str, str]] | None = None  # Typed recall rows, still subject to output limits.
 
 

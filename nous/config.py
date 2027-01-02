@@ -563,6 +563,13 @@ class Settings(BaseSettings):
         ge=0,
         description="Untagged tier-1 facts learned within this many days join the core as probation (0 disables probation).",
     )
+    later_news_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description=(
+            "At night Nous finds notes that relied on something that changed. When one comes up in chat, "
+            "Nous also sees the news. Watch only records what would be added without changing answers."
+        ),
+    )
     shelf_life_mode: Literal["off", "shadow", "on"] = Field(
         default="off",
         description=(

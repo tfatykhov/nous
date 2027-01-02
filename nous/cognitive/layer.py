@@ -735,6 +735,7 @@ class CognitiveLayer:
         if interactive and (
             getattr(self._settings, "dreaming_mode", "off") in ("shadow", "on")
             or getattr(self._settings, "shelf_life_mode", "off") in ("shadow", "on")
+            or getattr(self._settings, "later_news_mode", "off") in ("shadow", "on")
         ):
             # Stop background memory calls even before the sleep bus sees this chat.
             if self._heart.dreaming is not None:
