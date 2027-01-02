@@ -206,7 +206,7 @@ class Directory:
 
     def stays_home(self, job, profile=None, probes=None):
         p = profile or self.profile
-        if job in {"dream_night", "dream_picker", "wide_picker"}:
+        if job in {"dream_night", "dream_picker", "wide_picker", "shelf_life"}:
             return p.choice("Memory").local_only
         own, group = p.choice(job), p.choice(JOBS.get(job, ""))
         if own.local_only or group.local_only:

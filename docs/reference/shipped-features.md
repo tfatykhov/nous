@@ -198,3 +198,11 @@ Choose 100 or 200 distinct notes. Search and dream matches take turns, starting 
 The chosen connected model defaults to Sonnet 5.6. One shuffled list goes to the model at low effort with up to 4,096 output tokens. The usual ten-note and 800-token limits still apply. Both pickers release their database connection before calling the model and check each note again before adding it.
 
 Retrieval shows the model, time, counts and source of each eligible note. Watch only labels what would have been added. Wider comparisons use `wide_facts` and live selections use `dream_facts`. The `wide_picker` purpose records call measurements without request or response text.
+
+### Note shelf life
+
+The memory setting starts Off. Watch only estimates how long individual notes stay reliable and records which ones would get a warning. On adds `[may have changed]` after the date on qualifying notes in chat and `recall_deep`. The extra words use the normal text budget. Search scores, ranking and the note itself stay unchanged. Retrieval shows the estimate and age separately from the recorded text.
+
+After Dreaming, even when Dreaming is disabled, Haiku 5.5 estimates shelf life during sleep. Each request takes up to 40 eligible notes, newest first, with up to 400 characters each. A separate rolling limit allows 300 requests per agent in 24 hours. Interruptions count. Missing or invalid answers can be tried on up to three UTC days per version. Editing a note invalidates its estimate. The model call log omits the request and response text.
+
+Warnings begin **after** 7 days for days, 30 for weeks, 90 for months or 730 for years. Always means no warning. Age starts at the statement date, falling back to the date learned. A later confirmation restarts that clock. Rules, preferences, profile core notes, superseded facts and notes with an event date or end date are excluded. Combined profile summaries stay unchanged. Each retrieval records a `note_marks` event with counts, note IDs, estimates and ages, without the note text.

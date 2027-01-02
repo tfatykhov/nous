@@ -150,6 +150,47 @@ async def _dream_marks(session, agent, entry_id, row):
     return marks
 
 
+async def _note_marks(session, agent, entry_id, row):
+    from nous.cognitive.ledger_store import redact_output
+
+    event = (
+        await session.execute(
+            text("""
+            SELECT data, created_at FROM nous_system.events
+            WHERE event_type='note_marks' AND agent_id=:agent AND session_id IS NOT DISTINCT FROM :sid
+              AND data->>'retrieval_id'=:entry AND data->>'turn_number' IS NOT DISTINCT FROM :turn
+        """),
+            dict(
+                agent=agent,
+                sid=row.session_id,
+                entry=entry_id,
+                turn=str(row.turn_number) if row.turn_number is not None else None,
+            ),
+        )
+    ).first()
+    if not event or not event.data.get("marks"):
+        return []
+
+    # A later edit or a replacement must not be presented as the original text.
+    items = event.data["marks"]
+    rows = await session.execute(
+        text("""
+            SELECT f.id, f.content FROM heart.facts f
+            JOIN heart.fact_shelf_life l ON l.fact_id=f.id AND l.agent_id=f.agent_id AND l.created_at<=:at
+                AND l.content_hash=sha256(convert_to(f.content,'UTF8'))
+            WHERE f.agent_id=:agent AND f.id=ANY(:ids) AND f.superseded_by IS NULL
+                AND (f.active OR f.deactivation_reason='stale')
+        """),
+        dict(agent=agent, ids=[i["fact_id"] for i in items], at=event.created_at),
+    )
+    notes = {str(r.id): redact_output(r.content) for r in rows}
+    return [
+        dict(fact_id=i["fact_id"], note=notes[i["fact_id"]], life=i["life"], age=i["age"], mode=event.data["mode"])
+        for i in items
+        if i["fact_id"] in notes
+    ]
+
+
 async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) -> dict[str, Any] | None:
     async with database.session() as session:
         await _set_timeout(session)
@@ -163,6 +204,8 @@ async def retrieval_sent(database, agent: str, entry_id: str, store, days: int) 
         if row is None:
             return None
         marks = await _dream_marks(session, agent, entry_id, row) if row.path == "context" else {}
+        if warnings := await _note_marks(session, agent, entry_id, row):
+            marks["note_marks"] = warnings
         if not store:
             return {**marks, "reason": "off"}
         # Older rows used the background INSERT time. Only a context may need to

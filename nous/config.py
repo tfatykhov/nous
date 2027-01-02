@@ -563,6 +563,13 @@ class Settings(BaseSettings):
         ge=0,
         description="Untagged tier-1 facts learned within this many days join the core as probation (0 disables probation).",
     )
+    shelf_life_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description=(
+            'Nous estimates once how long each note holds. “May have changed” prompts a check on older notes, '
+            'never rules or preferences. Watch only records which notes qualify without changing answers.'
+        ),
+    )
     dreaming_mode: Literal["off", "shadow", "on"] = Field(
         default="off",
         description="Watch only measures which notes could help. On also includes those notes in chat.",

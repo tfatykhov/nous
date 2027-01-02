@@ -3856,3 +3856,38 @@ async def test_wide_retrieval_shows_both_pickers_and_timeouts(mct_client, db, ag
             for row in [fact, *rows]:
                 await s.delete(row)
             await s.commit()
+
+
+@pytest.mark.parametrize("kind", ["context", "pipeline"])
+async def test_shelf_life_only_for_the_matching_retrieval_and_note_version(mct_client, db, agent_id, cleanup, kind):
+    from nous.storage.models import Event, Fact
+
+    path = await retrieval_path(db, agent_id, datetime.now(UTC), kind)
+    other = await retrieval_path(db, agent_id, datetime.now(UTC), kind)
+    fid = uuid.uuid4()
+    item = dict(fact_id=str(fid), life="months", age=129)
+    async with db.session() as s:
+        fact = Fact(id=fid, agent_id=agent_id, content="Old price")
+        event = Event(
+            agent_id=agent_id, event_type="note_marks", session_id="test-session",
+            data=dict(mode="shadow", retrieval_id=path.split("/")[-2], turn_number=3, written=1, marks=[item]),
+        )
+        s.add_all([fact, event])
+        await s.flush()
+        await s.execute(
+            text("""INSERT INTO heart.fact_shelf_life (agent_id,fact_id,content_hash,life,model)
+                    SELECT agent_id,id,sha256(convert_to(content,'UTF8')),'months','test'
+                    FROM heart.facts WHERE id=:id"""), {"id": fid},
+        )
+        await s.commit()
+        try:
+            expected = [dict(item, mode="shadow", note="Old price")]
+            assert (await mct_client.get(path)).json()["note_marks"] == expected
+            assert "note_marks" not in (await mct_client.get(other)).json()
+            fact.content = "New price"
+            await s.commit()
+            assert "note_marks" not in (await mct_client.get(path)).json()
+        finally:
+            await s.delete(fact)
+            await s.delete(event)
+            await s.commit()

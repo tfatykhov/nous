@@ -140,6 +140,15 @@
       <button class="copy" onclick={copy} aria-live="polite">{copied || 'Copy'}</button>
     {/if}
   </header>
+  {#if !final && data?.note_marks?.length}
+    <h4>Note age</h4>
+    {#each data.note_marks as mark (mark.fact_id)}
+      <details>
+        <summary>{mark.note} <strong>{mark.mode === 'shadow' ? 'would be marked' : 'may have changed'}</strong></summary>
+        <p>Good for {mark.life}, {mark.age} days old</p>
+      </details>
+    {/each}
+  {/if}
   {#if !final && (data?.pickers?.length || data?.dreams?.length || data?.forgotten?.length)}
     <h4>Dreaming</h4>
     {@render notes(data)}
