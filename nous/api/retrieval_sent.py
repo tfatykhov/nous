@@ -108,29 +108,45 @@ async def _dream_marks(session, agent, entry_id, row):
 
     rows = await session.execute(
         text("""
-            SELECT e.data->>'mode' AS mode, f.id, f.content, d.situation, a.item->>'source' AS source
+            SELECT e.id AS event_id, e.data->>'mode' AS mode, f.id, f.content, d.situation,
+                a.item->>'source' AS source, e.data->>'way' AS way, e.data->>'model' AS model,
+                e.data->>'unavailable_model' AS unavailable_model, e.data->>'outcome' AS outcome,
+                e.data->'candidates' AS candidates, e.data->'picks' AS picks,
+                e.data->'elapsed_ms' AS elapsed_ms, e.data->'picker_ms' AS picker_ms
             FROM nous_system.events e
-            CROSS JOIN LATERAL jsonb_array_elements(e.data->'added') WITH ORDINALITY AS a(item,ord)
+            LEFT JOIN LATERAL jsonb_array_elements(e.data->'added') WITH ORDINALITY AS a(item,ord)
+                ON e.data->>'outcome'='ok'
             LEFT JOIN heart.fact_dreams d ON a.item->>'source'='dream'
                 AND d.id=(a.item->>'dream_id')::uuid AND d.agent_id=e.agent_id
-            JOIN heart.facts f ON f.id=(a.item->>'fact_id')::uuid AND f.agent_id=e.agent_id
+            LEFT JOIN heart.facts f ON f.id=(a.item->>'fact_id')::uuid AND f.agent_id=e.agent_id
                 AND f.superseded_by IS NULL
-            WHERE e.event_type IN ('dream_facts', 'forgotten_facts') AND e.agent_id=:agent AND e.session_id=:sid
+                AND ((f.active AND (a.item->>'source'='search' OR d.fact_id=f.id OR f.id=ANY(d.also)))
+                     OR (a.item->>'source'='forgotten' AND NOT f.active AND f.deactivation_reason='stale'))
+            WHERE e.event_type IN ('dream_facts', 'forgotten_facts', 'wide_facts')
+              AND e.agent_id=:agent AND e.session_id=:sid
               AND e.data->>'retrieval_id'=:entry AND e.data->>'turn_number'=:turn
-              AND e.data->>'outcome'='ok'
-              AND ((f.active AND (d.fact_id=f.id OR f.id=ANY(d.also)))
-                   OR (a.item->>'source'='forgotten' AND NOT f.active AND f.deactivation_reason='stale'))
             ORDER BY e.created_at, a.ord
         """),
         dict(agent=agent, sid=row.session_id, entry=entry_id, turn=str(row.turn_number)),
     )
     marks = {}
+    pickers = {}
     for r in rows:
+        group = marks  # Older events have no picker details.
+        if r.way:
+            group = pickers.setdefault(r.event_id, dict(
+                way=r.way, mode=r.mode, model=r.model, outcome=r.outcome, unavailable_model=r.unavailable_model,
+                candidates=r.candidates, picks=r.picks, picker_ms=r.picker_ms, elapsed_ms=r.elapsed_ms,
+            ))
+        if r.id is None:
+            continue
         note = dict(mode=r.mode, fact_id=str(r.id), note=redact_output(r.content))
-        if r.source == "forgotten":
-            marks.setdefault("forgotten", []).append(note)
+        if r.source in ("forgotten", "search"):
+            group.setdefault(r.source, []).append(note)
         else:
-            marks.setdefault("dreams", []).append({**note, "situation": redact_output(r.situation)})
+            group.setdefault("dreams", []).append({**note, "situation": redact_output(r.situation)})
+    if pickers:
+        marks["pickers"] = list(pickers.values())
     return marks
 
 

@@ -3824,3 +3824,35 @@ async def test_retrieval_marks_only_still_stale_notes(mct_client, db, agent_id, 
             await s.delete(fact)
             await s.delete(event)
             await s.commit()
+
+
+async def test_wide_retrieval_shows_both_pickers_and_timeouts(mct_client, db, agent_id, cleanup):
+    from nous.storage.models import Event, Fact
+
+    path = await retrieval_path(db, agent_id, datetime.now(UTC))
+    fid = uuid.uuid4()
+    fact = Fact(id=fid, agent_id=agent_id, content="Search note")
+    common = dict(retrieval_id=path.split("/")[-2], turn_number=3, outcome="ok", picker_ms=80,
+                  elapsed_ms=95, candidates=100, picks=1, added=[dict(fact_id=str(fid), source="search")])
+    rows = [
+        Event(agent_id=agent_id, event_type=kind, session_id="test-session",
+              data=dict(common, mode=mode, way=way, model="scripted"))
+        for kind, mode, way in (("dream_facts", "on", "usual"), ("wide_facts", "shadow", "wide"))
+    ]
+    async with db.session() as s:
+        s.add_all([fact, *rows])
+        await s.commit()
+        try:
+            pickers = (await mct_client.get(path)).json()["pickers"]
+            assert {p["way"] for p in pickers} == {"usual", "wide"}
+            assert all(p["search"][0]["note"] == "Search note" and p["picker_ms"] == 80 for p in pickers)
+            rows[1].data = dict(rows[1].data, outcome="timeout", elapsed_ms=8000, added=[], picks=0)
+            fact.active = False
+            await s.commit()
+            pickers = (await mct_client.get(path)).json()["pickers"]
+            assert all("search" not in p for p in pickers)
+            assert any(p["outcome"] == "timeout" and p["elapsed_ms"] == 8000 for p in pickers)
+        finally:
+            for row in [fact, *rows]:
+                await s.delete(row)
+            await s.commit()

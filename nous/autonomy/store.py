@@ -1214,7 +1214,7 @@ class AutonomyStore:
         problem = setting_problem(setting, value)
         if problem is not None:
             raise AutonomyRefused(400, problem)
-        if key == "dream_model" and value not in self.dream_models():
+        if key in {"dream_model", "wide_choice_model"} and value not in self.dream_models():
             raise AutonomyRefused(400, "Choose a connected dream model.")
         return await asyncio.shield(self._write_setting(setting, value, actor, expected))
 

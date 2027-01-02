@@ -1574,9 +1574,17 @@ export interface RetrievalData {
   sampled_count: number;
 }
 
-export type RetrievalSent = {
+export type PickerNotes = {
+  search?: { mode: 'shadow' | 'on'; fact_id: string; note: string }[];
   forgotten?: { mode: 'shadow' | 'on'; fact_id: string; note: string }[];
   dreams?: { mode: 'shadow' | 'on'; fact_id: string; note: string; situation: string }[];
+};
+
+export type RetrievalSent = PickerNotes & {
+  pickers?: (PickerNotes & {
+    way: 'wide' | 'usual'; mode: 'shadow' | 'on'; model: string; outcome: string;
+    candidates: number; picks: number; picker_ms: number; elapsed_ms: number; unavailable_model: string | null;
+  })[];
 } & ({
   reason: 'off' | 'not_found' | 'expired' | 'private_mail' | 'not_recorded';
 } | {

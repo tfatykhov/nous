@@ -567,6 +567,20 @@ class Settings(BaseSettings):
         default="off",
         description="Watch only measures which notes could help. On also includes those notes in chat.",
     )
+    wide_choice_mode: Literal["off", "shadow", "on"] = Field(
+        default="off",
+        description=(
+            "Requires Dreaming. Watch only compares without delaying the answer. "
+            "On takes about 3 seconds longer before the answer and costs more than today's choice."
+        ),
+    )
+    wide_choice_notes: Literal["100", "200"] = Field(
+        default="200", description="How many notes the wider choice can consider. The answer still gets at most ten.",
+    )
+    wide_choice_model: str = Field(
+        default="claude-sonnet-5-6",
+        description="Choose once at low effort. If the model is disconnected, use the usual picker for this turn.",
+    )
     forgotten_notes_mode: Literal["off", "shadow", "on"] = Field(
         default="off",
         description="Requires Dreaming. Watch only compares a second selection. On includes notes retired for disuse.",

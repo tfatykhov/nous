@@ -175,7 +175,7 @@ An empty result completes a note. Malformed results can be tried on another UTC 
 
 Situations are stored separately from facts and graph edges. They are excluded from ordinary recall. After a change of embedding model the hints are ignored until re-embedded during sleep. Neither the night request nor the picker request or their replies enter the model-call text store.
 
-On eligible chat turns, 20 notes come from cosine search. Up to 20 more come from nearby situations and their related notes. Search fills any remaining places up to 40. Haiku 5.5 receives two independent shuffles in parallel. Nous takes up to ten picks per answer and alternates them, skipping duplicates. It removes notes already in view before keeping up to ten new notes. If only one answer arrives in time, that selection stands. Events include the number of usable answers and the time to the last one used. The picker never sees situation text. The visible notes include those shown on the profile card. Only whole notes fitting a separate budget of 800 estimated tokens can be added.
+With the usual picker on eligible chat turns, 20 notes come from cosine search. Up to 20 more come from nearby situations and their related notes. Search fills any remaining places up to 40. Haiku 5.5 receives two independent shuffles in parallel. Nous takes up to ten picks per answer and alternates them, skipping duplicates. It removes notes already in view before keeping up to ten new notes. If only one answer arrives in time, that selection stands. Events include the number of usable answers and the time to the last one used. The picker never sees situation text. The visible notes include those shown on the profile card. Only whole notes fitting a separate budget of 800 estimated tokens can be added.
 
 Watch only runs after prompt assembly. On runs before assembly and adds notes to Relevant Facts. After three seconds or on failure the answer proceeds without additions. Neither mode runs on background turns or changes recall tools. Each attempt records identifiers, origin, timing, estimated tokens, outcome and whether Show more relevant facts was on in a `dream_facts` event. Open a note's mark on the owner's Retrieval page to inspect the imagined situation. The marks are excluded from Final text and Copy. Only an owner setting change switches modes.
 
@@ -183,4 +183,18 @@ Watch only runs after prompt assembly. On runs before assembly and adds notes to
 
 This optional setting starts off and requires Dreaming. It adds up to ten notes retired solely for disuse to the usual 40 candidates. An exact cosine search ranks that agent's eligible notes. They are shuffled together without labels. Selection still has the same three-second limit, ten picks and 800 estimated tokens. The date appears beside a selected forgotten note. Its active state, recall history and confirmations stay unchanged.
 
-Watch only runs a separate pair of picker requests after assembly and logs the forgotten additions in `forgotten_facts`. On uses one combined selection and records the source in `dream_facts`. Dreaming in Watch only keeps either result out of the answer. The events retain the selected forgotten IDs and timestamp for later review. The owner can see the marks on Retrieval. No note is automatically reactivated.
+With the usual picker, Watch only runs a separate pair of picker requests after assembly and logs the forgotten additions in `forgotten_facts`. On uses one combined selection and records the source in `dream_facts`. Dreaming in Watch only keeps either result out of the answer. The events retain the selected forgotten IDs and timestamp for later review. The owner can see the marks on Retrieval. No note is automatically reactivated.
+
+### Wider memory choice
+
+In the Dreaming settings, Wider memory choice starts Off. It needs Dreaming. Changes take effect on the next eligible chat turn. The wider choice costs more and can add about three seconds before the answer.
+
+- **Watch only** keeps the usual picker and compares the wider choice after the prompt is built. The answer never waits for the comparison.
+- **On** uses the wider choice alone. If the selected model is unavailable at the start, the usual picker handles that turn. Once a request starts, a failure or an eight-second deadline leaves the answer without extra notes. There is no retry.
+- When Dreaming itself is on Watch only, all selections are recorded for comparison and stay out of the answer. When Dreaming is Off, neither picker runs.
+
+Choose 100 or 200 distinct notes. Search and dream matches take turns, starting with search. Each dream contributes its original note followed by related notes. The remaining list fills any gaps. When Also look in forgotten notes is On, eligible stale notes compete by distance with active notes and can also come through a dream. Watch only for forgotten notes adds no separate comparison when wider choice is On.
+
+The chosen connected model defaults to Sonnet 5.6. One shuffled list goes to the model at low effort with up to 4,096 output tokens. The usual ten-note and 800-token limits still apply. Both pickers release their database connection before calling the model and check each note again before adding it.
+
+Retrieval shows the model, time, counts and source of each eligible note. Watch only labels what would have been added. Wider comparisons use `wide_facts` and live selections use `dream_facts`. The `wide_picker` purpose records call measurements without request or response text.

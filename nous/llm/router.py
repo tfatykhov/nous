@@ -301,7 +301,10 @@ class Router:
         d = self.directory
         ctx = scoped_call(ctx)
         job = ctx.job
-        choice = "medium" if ctx.single_attempt else d.profile.effort_for(job)
+        if ctx.single_attempt:
+            choice = "low" if job == "wide_picker" else "medium"
+        else:
+            choice = d.profile.effort_for(job)
         if choice:
             ctx = dataclasses.replace(ctx, effort=choice)
         target = payload["model"]
