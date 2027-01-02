@@ -434,6 +434,7 @@ REST_ROUTE_SET = {
     ("GET", "/dashboard/work/sessions/{session_id}"),
     ("GET", "/dashboard/work/calls/{call_id}/result"),
     ("GET", "/dashboard/retrieval/{entry_id}/sent"),
+    ("GET", "/dashboard/night-questions"),
     ("GET", "/dashboard/model-calls/{call_id}/blocks/{part}/{ord}"),
     ("GET", "/dashboard/execution/{entry_id}"),
     # F118: the outside judge's numbers, with the judge's sentence on each disagreement

@@ -946,6 +946,25 @@ class SleepHandler:
                 if await self._run_phase("later_news", later_news):
                     phases_completed.append("later_news")
 
+                if (
+                    not self._interrupted
+                    and sleep_stats.get("later_news", {}).get("outcome") != "interrupted"
+                    and getattr(self._settings, "night_question_mode", "off") in ("shadow", "on")
+                ):
+                    from nous.heart.night_question import ask_during_sleep
+
+                    async def night_question():
+                        try:
+                            outcome = await ask_during_sleep(self._heart.dreaming, lambda: self._interrupted)
+                        except Exception as exc:
+                            logger.warning("Night question stopped (%s)", type(exc).__name__)
+                            outcome = "failed"
+                        sleep_stats["night_question"] = outcome
+                        return outcome not in ("failed", "interrupted")
+
+                    if await self._run_phase("night_question", night_question):
+                        phases_completed.append("night_question")
+
             await self._bus.emit(
                 Event(
                     type="sleep_completed",

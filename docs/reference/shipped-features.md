@@ -207,6 +207,16 @@ After Dreaming, even when Dreaming is disabled, Haiku 5.5 estimates shelf life d
 
 Warnings begin **after** 7 days for days, 30 for weeks, 90 for months or 730 for years. Always means no warning. Age starts at the statement date, falling back to the date learned. A later confirmation restarts that clock. Rules, preferences, profile core notes, superseded facts and notes with an event date or end date are excluded. Combined profile summaries stay unchanged. Each retrieval records a `note_marks` event with counts, note IDs, estimates and ages, without the note text.
 
+### Night questions
+
+**Let Nous ask you questions** starts Off in Memory. Choose Watch only to see possible questions in **Memory / Night questions**, or On to get a companion card. Both choices need [later news](#later-news) in Watch only or On and a valid server time zone in `NOUS_GOALS_TIMEZONE`. Goal pacing can stay off.
+
+During sleep, Nous can ask Sonnet to pick one older note put in doubt by news from the past week. It can also pick none. Each local day allows one attempt, including failures. A completed review covers up to 30 notes. The rest stay eligible for another day. Nous reviews a note again only when newer news arrives or when a Watch only preview can be offered with the setting On. After three failed or interrupted attempts, the note waits for newer news. Once asked in On, that version of the note stays out of future selections. The model call log omits the text of both selection and answer calls.
+
+The companion checks for a question between 08:00 and 20:00 local time. Its notification leaves the question private. An open question blocks another and expires three days after selection. Changing a linked note or turning either setting down so that delivery is disabled retires the question. The server checks the notes again before using an answer.
+
+**Answer** lets Haiku interpret a short reply. Nous confirms the note, saves a correction with the owner as its source, or leaves the note alone if the answer is unclear. The card shows the result. **Skip** closes the card and leaves memory alone. That note version will not be asked about again.
+
 ### Later news
 
 **Show later news beside old notes** starts Off in the memory settings. Watch only finds connections during sleep and records possible additions. On also shows the updates as ordinary facts in interactive chat and its `recall_deep` results. This setting works independently of Dreaming and shelf life.

@@ -559,7 +559,9 @@ async def test_secret_masked_before_hash(db):
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("purpose", ["dream_picker", "dream_night", "wide_picker", "shelf_life", "later_news"])
+@pytest.mark.parametrize(
+    "purpose", ["dream_picker", "dream_night", "wide_picker", "shelf_life", "later_news", "night_question"]
+)
 async def test_dreaming_keeps_only_call_metadata(db, purpose):
     agent = _agent()
     writer, store, recorder = _stack(db, agent, text_on=True)

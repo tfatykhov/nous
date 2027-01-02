@@ -65,7 +65,10 @@ function install() {
     const path = url.split('?')[0];
     const body = path === '/facts' ? FACTS : path === '/episodes' ? EPISODES : path === '/decisions' ? DECISIONS
       : path === '/decisions/d-1' ? DECISION : path === '/procedures' ? PROCEDURES : path === '/censors' ? CENSORS
-      : path === '/chunks' ? CHUNKS : path === '/entity-profiles' ? PROFILES : null;
+      : path === '/chunks' ? CHUNKS : path === '/entity-profiles' ? PROFILES
+      : path === '/dashboard/night-questions' ? { questions: [
+        { day: '2026-11-02', mode: 'shadow', question: HOSTILE, state: 'closed', note: 'A note' },
+      ] } : null;
     if (!body) return { ok: false, status: 404, json: async () => ({}) } as Response;
     return { ok: true, status: 200, json: async () => body } as Response;
   }));
@@ -99,10 +102,21 @@ const bodyRows = (table: HTMLElement) => Array.from(table.querySelectorAll('tbod
 const fields = (panel: Element) => Array.from(panel.querySelectorAll('.dl')).map((d) => d.textContent?.trim());
 
 describe('Browse', () => {
-  it('seven tabs, each with every column header and every fixture row, inside a card', async () => {
+  it('shows private previews as plain text when the questions tab opens', async () => {
     install();
     render(Browser);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual(TABS.map(([n]) => n));
+    expect(fetch).not.toHaveBeenCalledWith('/dashboard/night-questions', expect.anything());
+    const table = await openTab('Night questions');
+    expect(headers(table)).toEqual(['Date', 'Question', 'State', 'Note']);
+    expect(within(table).getByText('Watch only')).toBeTruthy();
+    expect(within(table).getByText(HOSTILE)).toBeTruthy();
+    expect(within(table).getByText('A note')).toBeTruthy();
+  });
+
+  it('memory tables, each with every column header and every fixture row, inside a card', async () => {
+    install();
+    render(Browser);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual([...TABS.map(([n]) => n), 'Night questions']);
     for (const [name, cols, rows] of TABS) {
       const table = await openTab(name);
       expect(headers(table), name).toEqual(cols);

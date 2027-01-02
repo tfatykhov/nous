@@ -1115,7 +1115,7 @@ def test_a_verb_registered_without_saying_fails(router: ActionRouter) -> None:
 
 def test_every_verb_says_whether_it_needs_the_owners_proof(router: ActionRouter) -> None:
     # app.act needs the proof too. GATED is the set an approval card offers, so it is listed here on its own.
-    expected = dict.fromkeys([*GATED, "app.act"], True) | dict.fromkeys(
+    expected = dict.fromkeys([*GATED, "app.act", "memory.answer", "memory.skip"], True) | dict.fromkeys(
         [
             "approval.defer",
             "review.acknowledge",
@@ -1136,7 +1136,7 @@ def test_every_verb_says_whether_it_needs_the_owners_proof(router: ActionRouter)
         False,
     )
     assert {name: meta.owner_proof for name, meta in router._handlers.items()} == expected
-    assert len(expected) == 21
+    assert len(expected) == 23
 
 
 async def test_a_gated_verb_through_the_real_route_and_router_with_no_header_is_refused(

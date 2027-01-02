@@ -250,7 +250,7 @@ class SurfaceService:
         :class:`FallbackOverwriteRefused` instead, evaluated under the same
         per-surface lock as the replacement it protects.
         """
-        reserved = ("goal-draft:", "goal-resume:", "between:", "page:", "page-ask:")
+        reserved = ("goal-draft:", "goal-resume:", "between:", "page:", "page-ask:", "night-question:")
         if dedup_key and dedup_key.startswith(reserved) and not reserved_key_ok:
             raise ReservedDedupKeyError("This key is reserved for owner drafts")
         if dedup_key and dedup_key.startswith(_DAG_APPROVAL_PREFIX) and not reserved_key_ok:
