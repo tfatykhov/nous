@@ -796,7 +796,9 @@ async def test_the_app_login_is_refused_as_the_reader():
     assert "division by zero" not in out and app.db_password not in out
 
 
-@pytest.mark.parametrize("table", ["heart.fact_dreams", "heart.dream_batches"])
+@pytest.mark.parametrize(
+    "table", ["heart.fact_dreams", "heart.dream_batches", "heart.fact_shelf_life", "heart.shelf_life_batches"]
+)
 async def test_reader_cannot_read_private_dream_data(db, reader_role, table):
     [(readable,)] = await _rows(
         db, "SELECT has_any_column_privilege(:r, CAST(:t AS text), 'SELECT')", r=reader_role, t=table

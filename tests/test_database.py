@@ -164,7 +164,7 @@ async def test_all_tables_exist(db):
         ("brain", "goal_review_dispatches"),
         # the review's role runs (migration 152)
         ("brain", "goal_review_turns"),
-        # heart (23)
+        # heart
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;
         # episode <-> decision now derived from the shared session_id)
@@ -172,6 +172,8 @@ async def test_all_tables_exist(db):
         ("heart", "facts"),
         ("heart", "fact_dreams"),
         ("heart", "dream_batches"),
+        ("heart", "fact_shelf_life"),
+        ("heart", "shelf_life_batches"),
         ("heart", "fact_entity_keys"),  # F085
         ("heart", "procedures"),
         # heart.episode_procedures dropped by migration 067 (never wired)
