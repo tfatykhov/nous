@@ -606,9 +606,6 @@ class SleepHandler:
         self._sleeping = True
         self._currently_sleeping = True
         phases_completed: list[str] = []
-        label_enabled = getattr(self._settings, "shelf_life_mode", "off") in ("shadow", "on")
-        labeller = self._heart.dreaming if label_enabled else None
-        chat_count = labeller.chat_count if labeller is not None else None
 
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
         if current(self._heart._embeddings).watching:
@@ -908,14 +905,17 @@ class SleepHandler:
                 if await self._run_phase("dreaming", dream):
                     phases_completed.append("dreaming")
 
-            if not self._interrupted and labeller is not None:
+            if (
+                not self._interrupted
+                and sleep_stats.get("dreaming", {}).get("outcome") != "interrupted"
+                and getattr(self._settings, "shelf_life_mode", "off") in ("shadow", "on")
+                and self._heart.dreaming is not None
+            ):
                 from nous.heart.shelf_life import label_during_sleep
 
                 async def label():
                     try:
-                        stats = await label_during_sleep(
-                            labeller, lambda: self._interrupted or labeller.chat_count != chat_count,
-                        )
+                        stats = await label_during_sleep(self._heart.dreaming, lambda: self._interrupted)
                     except Exception as exc:
                         logger.warning("Shelf life stopped (%s)", type(exc).__name__)
                         stats = {"outcome": "error"}

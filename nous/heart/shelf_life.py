@@ -98,10 +98,17 @@ async def _reserve(db, agent, awake):
 
 
 async def label_during_sleep(service, interrupted):
-    stats = {"outcome": "ok", "calls": 0}
+    stats = {"outcome": "ok", "calls": 0, "failed": 0}
+    consecutive_failures = 0
+    chat_count = service.chat_count
 
     def awake():
-        return service._closed or interrupted() or service.settings.shelf_life_mode not in ("on", "shadow")
+        return (
+            service._closed
+            or interrupted()
+            or service.chat_count != chat_count
+            or service.settings.shelf_life_mode not in ("on", "shadow")
+        )
 
     while not awake():
         if not service.client.dream_available(PICKER):
@@ -115,19 +122,27 @@ async def label_during_sleep(service, interrupted):
                 labels = await label_notes(service.client, [row.content for row in rows])
         except Exception as exc:
             logger.warning("Shelf life call failed (%s)", type(exc).__name__)
-            return {**stats, "outcome": "failed"}
-        if labels:
-            async with service.db.session() as session:
-                await session.execute(
-                    _SAVE,
-                    [
-                        dict(agent=service.agent, id=rows[n - 1].id, hash=rows[n - 1].hash, life=life, model=PICKER)
-                        for n, life in labels.items()
-                    ],
-                )
-                await session.commit()
+            labels = {}
+        if not labels:
+            stats["failed"] += 1
+            consecutive_failures += 1
+            if consecutive_failures == 3:
+                break
+            continue
+        consecutive_failures = 0
+        async with service.db.session() as session:
+            await session.execute(
+                _SAVE,
+                [
+                    dict(agent=service.agent, id=rows[n - 1].id, hash=rows[n - 1].hash, life=life, model=PICKER)
+                    for n, life in labels.items()
+                ],
+            )
+            await session.commit()
     if awake():
         stats["outcome"] = "interrupted"
+    elif stats["failed"]:
+        stats["outcome"] = "failed"
     return stats
 
 

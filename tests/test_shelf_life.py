@@ -179,7 +179,11 @@ async def test_reservations_rolling_limit_interrupt_and_resume(night, engine):  
             )
 
         d.client.wait = chat
-        assert await shelf.label_during_sleep(d, lambda: d.chat_count) == {"outcome": "interrupted", "calls": 1}
+        assert await shelf.label_during_sleep(d, lambda: False) == {
+            "outcome": "interrupted",
+            "calls": 1,
+            "failed": 0,
+        }
         [call] = d.client.calls
         assert call == (
             PICKER,
@@ -252,3 +256,66 @@ async def test_forgotten_note_mark_follows_its_own_date(night, engine):  # noqa:
     assert result.system_prompt.count(shelf.MARK) == 1
     [event] = await events(d, "note_marks")
     assert event["marks"] == [dict(fact_id=fid, life="days", age=60)]
+
+
+async def test_failed_calls_move_on_until_three_in_a_row(night):
+    d = night
+    setting(d, "on")
+    await sql(
+        d,
+        """
+        INSERT INTO heart.facts(agent_id,content,learned_at)
+        SELECT :agent, 'Note ' || n, now()-n*interval '1 minute' FROM generate_series(1,241) n
+    """,
+    )
+
+    def answer(prompt):
+        if len(d.client.calls) == 3:
+            return {"notes": [{"n": 1, "life": "weeks"}]}
+        if len(d.client.calls) == 2:
+            return {"notes": "malformed"}
+        raise TimeoutError
+
+    d.client.result = answer
+    stats = await shelf.label_during_sleep(d, lambda: False)
+    assert stats == {"outcome": "failed", "calls": 6, "failed": 5}
+    assert [p.splitlines()[4] for _, p in d.client.calls] == [f"1. Note {n}" for n in range(1, 241, 40)]
+    assert (await sql(d, "SELECT count(*) FROM heart.shelf_life_batches WHERE agent_id=:agent")).scalar() == 6
+    saved = await sql(
+        d,
+        """
+        SELECT f.content FROM heart.fact_shelf_life l JOIN heart.facts f ON f.id=l.fact_id
+        WHERE l.agent_id=:agent
+    """,
+    )
+    assert saved.scalar_one() == "Note 81"
+
+
+@pytest.mark.parametrize("dream_outcome, expected_calls", [("ok", 1), ("interrupted", 0)])
+async def test_label_phase_uses_its_own_chat_count_but_honors_dream_interruptions(
+    night, monkeypatch, dream_outcome, expected_calls
+):
+    from unittest.mock import AsyncMock
+
+    from test_sleep_handler import _make_event, _make_sleep_handler, _mock_settings
+
+    d = night
+    setting(d, "on")
+    await populate(d, 1)
+    handler, _, heart, bus, _ = _make_sleep_handler(settings=_mock_settings(dreaming_mode="on", shelf_life_mode="on"))
+    heart.dreaming = d
+    monkeypatch.setattr(d, "sleep", AsyncMock(return_value={"outcome": dream_outcome}))
+
+    async def run_phase(name, work):
+        if name == "prune":
+            d.chat_count += 1
+        if name in ("dreaming", "shelf_life"):
+            return await work()
+        return False
+
+    monkeypatch.setattr(handler, "_run_phase", run_phase)
+    await handler._run_sleep(_make_event("sleep_started"))
+    stats = bus.emit.call_args[0][0].data
+    assert d.chat_count == 1 and stats["dreaming"]["outcome"] == dream_outcome
+    assert ("shelf_life" in stats) == bool(expected_calls)
+    assert len(d.client.calls) == expected_calls
