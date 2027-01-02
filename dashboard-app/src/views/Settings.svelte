@@ -167,7 +167,7 @@
           </label>
         {/each}
       </fieldset>
-    {:else if row.key === 'dream_model'}
+    {:else if row.key === 'dream_model' || row.key === 'wide_choice_model'}
       <select class="value" aria-label={row.label} aria-describedby={described} value={String(row.value)}
         disabled={busy !== null || killed} onchange={(event) => void pick(row, event.currentTarget.value)}>
         {#if !row.choices?.includes(row.value)}

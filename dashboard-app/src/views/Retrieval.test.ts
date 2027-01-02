@@ -192,6 +192,24 @@ const sent = {
 };
 
 describe('Stored retrieval text', () => {
+  it('separates a wider comparison from the notes in the answer', async () => {
+    install({ ...sent, pickers: [
+      { way: 'usual', mode: 'on', model: 'small', candidates: 40, picks: 1, elapsed_ms: 40, picker_ms: 33,
+        outcome: 'ok', search: [{ mode: 'on', fact_id: 'f', note: 'Note' }] },
+      { way: 'wide', mode: 'shadow', model: 'desk/model', candidates: 200, picks: 1, elapsed_ms: 4010, picker_ms: 3900,
+        outcome: 'ok', search: [{ mode: 'shadow', fact_id: 'f', note: 'Note' }] },
+    ] });
+    render(Retrieval);
+    await fireEvent.click(await screen.findByRole('button', { name: /reached the model/ }));
+    const group = (await screen.findByText('Wider memory choice')).closest('p')!;
+    expect(group.textContent).toContain('desk/model');
+    expect(group.textContent).toContain('4010 ms total');
+    expect(screen.getByText('would have been added, through search')).toBeTruthy();
+    expect(screen.getByText('added through search')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Final text' }));
+    expect(screen.queryByText('Wider memory choice')).toBeNull();
+  });
+
   it.each([
     ['shadow', 'would have been added, forgotten note'],
     ['on', 'forgotten'],

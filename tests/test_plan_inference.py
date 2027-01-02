@@ -66,11 +66,12 @@ async def app(issuer, monkeypatch):  # noqa: F811
     return router
 
 
-async def test_dreaming_obeys_the_memory_grant_before_spending_a_batch(app):
+@pytest.mark.parametrize("purpose", ["dream_night", "wide_picker"])
+async def test_dreaming_obeys_the_memory_grant_before_spending_a_batch(app, purpose):
     assert not app.dream_available(PLAN)
     await manage("consent", group="memory", allow=True)
     assert app.dream_available(PLAN)
-    await app.call(PAYLOAD, call_context=CallContext(purpose="dream_night"))
+    await app.call(PAYLOAD, call_context=CallContext(purpose=purpose))
     assert len(app.requests) == 1
     await manage("consent", group="memory", allow=False)
     assert not app.dream_available(PLAN)

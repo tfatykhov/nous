@@ -228,9 +228,18 @@ async def test_dream_settings_are_live_and_use_connected_models(db, agent_id, cl
     [parent] = forgotten["depends_on"]
     assert parent["key"] == "dreaming_mode" and not parent["on"]
     assert _row(data, "dream_model")["choices"] == [FIRST, SECOND]
+    assert _row(data, "wide_choice_mode")["value"] == "off"
+    assert _row(data, "wide_choice_notes")["value"] == "200"
+    assert _row(data, "wide_choice_model")["value"] == "claude-sonnet-5-6"
+    assert _row(data, "wide_choice_model")["choices"] == [FIRST, SECOND]
     for key, value, status in [
         ("dream_model", "missing/model", 400),
         ("dream_model", SECOND, 200),
+        ("wide_choice_model", "missing/model", 400),
+        ("wide_choice_model", FIRST, 200),
+        ("wide_choice_notes", "150", 400),
+        ("wide_choice_notes", "100", 200),
+        ("wide_choice_mode", "on", 200),
         ("dream_max_calls_per_day", 61, 400),
         ("dream_max_calls_per_day", 12, 200),
         ("dreaming_mode", "shadow", 200),
@@ -238,5 +247,7 @@ async def test_dream_settings_are_live_and_use_connected_models(db, agent_id, cl
     ]:
         response = await _send(app, "PUT", f"{path}/{key}", headers=OWNER, json={"value": value, "expected": None})
         assert response.status_code == status
+    assert settings.wide_choice_mode == "on"
+    assert settings.wide_choice_notes == "100" and settings.wide_choice_model == FIRST
     assert settings.dream_model == SECOND and settings.dream_max_calls_per_day == 12
     assert settings.dreaming_mode == "shadow" and settings.forgotten_notes_mode == "on"

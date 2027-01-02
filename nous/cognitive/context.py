@@ -1909,7 +1909,7 @@ class ContextEngine:
                 selected = await self._heart.dreaming.day(**dream_inputs)
                 if selected.facts:
                     sections = [s for s in sections if s.label != "Memory Retrieval Notice"]
-                    _tr_enter(selected.facts, "fact", "dream_picker")
+                    _tr_enter(selected.facts, "fact", selected.purpose)
                     extra = "\n".join(selected.lines)
                     section = next((s for s in sections if s.label == "Relevant Facts"), None)
                     if section is None:
@@ -1999,7 +1999,9 @@ class ContextEngine:
         if dream_inputs and self._settings.dreaming_mode == dreaming:
             if dreaming == "shadow":
                 await self._heart.dreaming.day(**dream_inputs)
-            if self._settings.forgotten_notes_mode == "shadow":
+            if self._settings.wide_choice_mode == "shadow":
+                await self._heart.dreaming.day(**dream_inputs, watch_wide=True)
+            if self._settings.forgotten_notes_mode == "shadow" and self._settings.wide_choice_mode != "on":
                 await self._heart.dreaming.day(**dream_inputs, comparison=True)
 
         if mode == "shadow" and (search_regular or search_profile):

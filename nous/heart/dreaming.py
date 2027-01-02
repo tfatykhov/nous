@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import random
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from itertools import zip_longest
@@ -56,13 +57,13 @@ def _notes(rows, start=1):
     return "\n".join(f"{n}. {row.content} ({row.learned_at.date()})" for n, row in enumerate(rows, start))
 
 
-def _payload(model, prompt, limit):
+def _payload(model, prompt, limit, effort="medium"):
     return {
         "model": model,
         "system": [{"type": "text", "text": CLAUDE_CODE_PREAMBLE}],
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": limit,
-        "output_config": {"effort": "medium"},
+        "output_config": {"effort": effort},
     }
 
 
@@ -108,12 +109,29 @@ class Selection:
     origins: dict[UUID, UUID | None] = field(default_factory=dict)
     forgotten: set[UUID] = field(default_factory=set)
     forgotten_ms: float = 0
+    purpose: str = "dream_picker"
+    picker_started: float | None = None
     picker_ms: int = 0
     picker_answers: int = 0
     candidates: int = 0
 
 
 _ACTIVE = "f.agent_id = :agent AND f.active AND f.superseded_by IS NULL"
+_WITH_STALE = "f.agent_id = :agent AND (f.active OR f.deactivation_reason = 'stale') AND f.superseded_by IS NULL"
+
+
+def _alternate(plain, hints, limit):
+    origins = {}
+    for fid, hint in zip_longest(plain, hints):
+        if fid is not None:
+            origins.setdefault(fid, None)
+        if hint is not None and len(origins) < limit:
+            origins.setdefault(hint[1], hint[0])
+        if len(origins) == limit:
+            break
+    return origins
+
+
 _NEXT = text(f"""
     WITH attempts AS (
         SELECT unnest(fact_ids) AS id, started_at, outcome FROM heart.dream_batches WHERE agent_id=:agent
@@ -344,12 +362,18 @@ class Dreaming:
             stats["outcome"] = "failed"
         return stats
 
-    async def _pick(self, notes, message, today):
+    async def _pick(self, notes, message, today, wide_model=None):
         prompt = f"{PICK}\n\nToday: {today:%A}, {today}\nMessage: {message}\nNotes:\n{_notes(notes)}"
-        reply = await self.client.call(
-            _payload(PICKER, prompt, 512),
-            **context_kwargs(self.client, CallContext(purpose="dream_picker", effort="medium")),
-        )
+        if wide_model:
+            reply = await self.client.call(
+                _payload(wide_model, prompt, 4096, "low"),
+                **context_kwargs(self.client, CallContext(purpose="wide_picker", effort="low")),
+            )
+        else:
+            reply = await self.client.call(
+                _payload(PICKER, prompt, 512),
+                **context_kwargs(self.client, CallContext(purpose="dream_picker", effort="medium")),
+            )
         indices = _answer(reply, "notes")
         if any(type(i) is not int for i in indices):
             raise ValueError("Invalid note selection")
@@ -398,30 +422,28 @@ class Dreaming:
         interleaved = (fid for pair in zip_longest(*answers) for fid in pair if fid is not None)
         return list(dict.fromkeys(interleaved))
 
-    async def choose(
-        self,
-        session,
-        agent_id: str,
-        message: str,
-        today: date,
-        *,
-        query=None,
-        visible=(),
-        render=None,
-        selection=None,
-        deadline=None,
-        include_forgotten=None,
-    ) -> Selection:
-        """Choose and budget real notes. No chat, counters, writes or retention of prompt text."""
-        if deadline is None:
-            deadline = asyncio.get_running_loop().time() + 3
-        result = selection if selection is not None else Selection()
-        if agent_id != self.agent:
-            raise ValueError("Wrong agent")
-        vector = await embed_query(self.embeddings, query or message)
-        if vector is None:
-            raise ValueError("No search vector")
-        live = await slot(session, agent_id, vector)
+    async def _hints(self, session, live, vector, *, wide=False, stale=False):
+        # Three situations per primary note. Resolve related ids too, without loading situation text.
+        eligible = _WITH_STALE if stale else _ACTIVE
+        limit = 600 if wide else 120
+        return await session.execute(
+            text(f"""
+            WITH nearest AS (
+                SELECT d.id, d.fact_id, d.also, d.embedding <=> :v AS distance
+                FROM heart.fact_dreams d JOIN heart.facts f ON f.id=d.fact_id
+                WHERE {eligible} AND d.agent_id=:agent AND d.generation=:generation AND d.embedding IS NOT NULL
+                ORDER BY d.embedding <=> :v LIMIT {limit}
+            )
+            SELECT n.id, f.id FROM nearest n
+            CROSS JOIN LATERAL unnest(array_prepend(n.fact_id,n.also)) WITH ORDINALITY AS a(fid,ord)
+            JOIN heart.facts f ON f.id=a.fid
+            WHERE {eligible} ORDER BY n.distance,n.id,a.ord
+        """).bindparams(bindparam("v", type_=Vector(1536))),
+            {"v": vector, "agent": self.agent, "generation": live.generation},
+        )
+
+    async def _usual_notes(self, session, live, vector, include_forgotten, result):
+        agent_id = self.agent
         active = (Fact.agent_id == agent_id, Fact.active.is_(True), Fact.superseded_by.is_(None))
         column = live.orm(Fact)
         plain = list(
@@ -429,23 +451,8 @@ class Dreaming:
                 select(Fact.id).where(*active, column.is_not(None)).order_by(column.cosine_distance(vector)).limit(40)
             )
         )
-        # Resolve both primary and related ids back to active facts. Never select situation text.
         await session.execute(text("SET LOCAL hnsw.ef_search = 120"))
-        hints = await session.execute(
-            text(f"""
-            WITH nearest AS (
-                SELECT d.id, d.fact_id, d.also, d.embedding <=> :v AS distance
-                FROM heart.fact_dreams d JOIN heart.facts f ON f.id=d.fact_id
-                WHERE {_ACTIVE} AND d.agent_id=:agent AND d.generation=:generation AND d.embedding IS NOT NULL
-                ORDER BY d.embedding <=> :v LIMIT 120
-            )
-            SELECT n.id, f.id FROM nearest n
-            CROSS JOIN LATERAL unnest(array_prepend(n.fact_id,n.also)) WITH ORDINALITY AS a(fid,ord)
-            JOIN heart.facts f ON f.id=a.fid
-            WHERE {_ACTIVE} ORDER BY n.distance,n.id,a.ord
-        """).bindparams(bindparam("v", type_=Vector(1536))),
-            {"v": vector, "agent": agent_id, "generation": live.generation},
-        )
+        hints = await self._hints(session, live, vector)
         origins = dict.fromkeys(plain[:20])
         extra = 0
         for dream_id, fid in hints:
@@ -465,8 +472,6 @@ class Dreaming:
         )
         # Preserve all active candidates. The extra query must rank the eligible
         # rows exactly, not filter the approximate index's shortlist after LIMIT.
-        if include_forgotten is None:
-            include_forgotten = self.settings.forgotten_notes_mode != "off"
         forgotten = set()
         stale = (
             Fact.agent_id == agent_id,
@@ -489,14 +494,98 @@ class Dreaming:
                         forgotten.add(note.id)
             finally:
                 result.forgotten_ms = round((asyncio.get_running_loop().time() - started) * 1000, 2)
-        if not notes:
-            return result
-        await slot(session, agent_id, vector)
+        return notes, origins, forgotten
+
+    async def _wide_notes(self, session, live, vector, include_forgotten, result, size):
+        # Use the same two ranked lists at either size so 100 is a prefix of 200.
+        await session.execute(text("SET LOCAL hnsw.ef_search = 800"))
+        column = live.orm(Fact)
+        distance = column.cosine_distance(vector)
+        base = (Fact.agent_id == self.agent, Fact.superseded_by.is_(None))
+        search = select(Fact.id, distance).where(*base, column.is_not(None))
+        ranked = list(await session.execute(search.where(Fact.active.is_(True)).order_by(distance).limit(200)))
+        eligible = Fact.active.is_(True)
+        if include_forgotten:
+            started = asyncio.get_running_loop().time()
+            stale = Fact.active.is_(False) & (Fact.deactivation_reason == "stale")
+            # The active index cannot rank retired notes. Force exact cosine order on the stale set.
+            ranked.extend(await session.execute(search.where(stale).order_by(distance + 0.0, Fact.id).limit(200)))
+            result.forgotten_ms = round((asyncio.get_running_loop().time() - started) * 1000, 2)
+            eligible |= stale
+        ranked.sort(key=lambda row: (row[1], row.id))
+        hints = await self._hints(session, live, vector, wide=True, stale=include_forgotten)
+        origins = _alternate((row.id for row in ranked), hints, size)
+        rows = await session.execute(
+            select(Fact.id, Fact.content, Fact.learned_at, Fact.active).where(
+                *base, eligible, Fact.id.in_(origins.keys())
+            )
+        )
+        by_id = {row.id: row for row in rows}
+        notes = [by_id[fid] for fid in origins if fid in by_id]
+        return notes, origins, {n.id for n in notes if not n.active}
+
+    async def choose(
+        self,
+        session,
+        agent_id: str,
+        message: str,
+        today: date,
+        *,
+        query=None,
+        visible=(),
+        render=None,
+        selection=None,
+        deadline=None,
+        include_forgotten=None,
+        wide=0,
+        model=None,
+    ) -> Selection:
+        """Use a fresh session to release the connection between reads. Pass wide=100 or 200 for one request."""
+        if wide not in (0, 100, 200):
+            raise ValueError("Choose 0 (usual), 100 or 200 notes")
+        if include_forgotten is None:
+            setting = self.settings.forgotten_notes_mode
+            include_forgotten = setting == "on" if wide else setting != "off"
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + (8 if wide else 3)
+        result = selection if selection is not None else Selection()
+        if agent_id != self.agent:
+            raise ValueError("Wrong agent")
+        vector = await embed_query(self.embeddings, query or message)
+        if vector is None:
+            raise ValueError("No search vector")
+        # A fresh session releases its connection between the two reads. Never commit a caller's own transaction.
+        transaction = nullcontext if session.in_transaction() else session.begin
+        async with transaction():
+            live = await slot(session, agent_id, vector)
+            if wide:
+                notes, origins, forgotten = await self._wide_notes(
+                    session, live, vector, include_forgotten, result, wide
+                )
+            else:
+                notes, origins, forgotten = await self._usual_notes(session, live, vector, include_forgotten, result)
+            if not notes:
+                return result
+            await slot(session, agent_id, vector)
         result.candidates = len(notes)
-        ranked = await self._pick_pair(notes, message, today, deadline, result)
+        if wide:
+            result.purpose = "wide_picker"
+            random.shuffle(notes)
+            result.picker_started = asyncio.get_running_loop().time()
+            async with asyncio.timeout_at(deadline):
+                ids, finished = await self._pick(notes, message, today, model or self.settings.wide_choice_model)
+            result.picker_ms = round((finished - result.picker_started) * 1000)
+            result.picker_answers = 1
+            ranked = dict.fromkeys(ids[:10])
+        else:
+            ranked = await self._pick_pair(notes, message, today, deadline, result)
         chosen = [fid for fid in ranked if str(fid) not in visible][:10]
-        # A retirement, edit, or generation switch while the picker ran must not leak a stale note.
-        await slot(session, agent_id, vector)
+        async with transaction():
+            if (await slot(session, agent_id, vector)).generation != live.generation:
+                return result
+            return await self._checked_notes(session, agent_id, chosen, notes, forgotten, origins, render, result)
+
+    async def _checked_notes(self, session, agent_id, chosen, notes, forgotten, origins, render, result):
         original = {n.id: n.content for n in notes}
         eligible = Fact.active.is_(True)
         if forgotten:
@@ -546,19 +635,46 @@ class Dreaming:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    async def day(self, *, message, query, visible, render, session_id, turn_number, entry_id, comparison=False):
+    async def day(
+        self, *, message, query, visible, render, session_id, turn_number, entry_id, comparison=False, watch_wide=False
+    ):
         dreaming = self.settings.dreaming_mode
         if dreaming == "off" or self._closed:
             return Selection()
         setting = self.settings.forgotten_notes_mode
-        if comparison and setting != "shadow":
+        wide_mode = self.settings.wide_choice_mode
+        if comparison and (setting != "shadow" or wide_mode == "on"):
+            return Selection()
+        if watch_wide and wide_mode != "shadow":
             return Selection()
         include_forgotten = comparison or setting == "on"
-        mode = "shadow" if comparison else dreaming
+        mode = "shadow" if comparison or watch_wide else dreaming
         event_type = "forgotten_facts" if comparison else "dream_facts"
+        wide = 0
+        model = PICKER
+        unavailable = None
+        if watch_wide or wide_mode == "on":
+            if mode == "shadow":
+                event_type = "wide_facts"
+            requested = self.settings.wide_choice_model
+            try:
+                available = self.client.dream_available(requested)
+            except Exception as exc:
+                logger.warning("Wide picker availability check failed (%s)", type(exc).__name__)
+                available = False
+            if available or watch_wide:
+                wide = int(self.settings.wide_choice_notes)
+                model = requested
+            if not available:
+                unavailable = requested
 
         def enabled():
-            return self.settings.dreaming_mode == dreaming and self.settings.forgotten_notes_mode == setting
+            return (
+                self.settings.dreaming_mode == dreaming
+                and self.settings.forgotten_notes_mode == setting
+                and self.settings.wide_choice_mode == wide_mode
+                and (not wide or self.settings.wide_choice_model == model)
+            )
 
         data = dict(
             session_id=session_id,
@@ -566,12 +682,22 @@ class Dreaming:
             retrieval_id=entry_id,
             mode=mode,
             more_facts=self.settings.more_facts_mode == "on",
+            way="wide" if wide else "usual",
+            model=model,
+            limit=wide or (50 if include_forgotten else 40),
+            candidates=0,
+            picks=0,
             added=[],
             tokens=0,
             picker_ms=0,
             picker_answers=0,
             elapsed_ms=0,
         )
+        if unavailable:
+            data["unavailable_model"] = unavailable
+            if watch_wide:  # Today's selection already ran. Do not repeat it for a missing comparison.
+                self._spawn(self._event(dict(data, outcome="unavailable"), event_type))
+                return Selection()
         if include_forgotten:
             data.update(forgotten_ms=0, picked_forgotten=[])
         if mode == "shadow" and len(self._tasks) >= 22:
@@ -579,7 +705,7 @@ class Dreaming:
             return Selection()
         loop = asyncio.get_running_loop()
         started = loop.time()
-        deadline = started + 3
+        deadline = started + (8 if wide else 3)
         today = datetime.now(UTC).date()
         selection = Selection()
 
@@ -599,6 +725,8 @@ class Dreaming:
                         selection=selection,
                         deadline=deadline,
                         include_forgotten=include_forgotten,
+                        wide=wide,
+                        model=model,
                     )
                 return enabled()
 
@@ -648,7 +776,14 @@ class Dreaming:
                     worker.cancel()
                     asyncio.gather(worker, return_exceptions=True)
                 data.update(
-                    picker_ms=selection.picker_ms,
+                    candidates=selection.candidates,
+                    picks=len(data["added"]),
+                    picker_ms=selection.picker_ms
+                    or (
+                        round((loop.time() - selection.picker_started) * 1000)
+                        if selection.picker_started is not None and not selection.picker_answers
+                        else 0
+                    ),
                     picker_answers=selection.picker_answers,
                     elapsed_ms=round((loop.time() - started) * 1000),
                 )

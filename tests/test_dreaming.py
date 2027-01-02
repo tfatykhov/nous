@@ -35,8 +35,9 @@ class Model:
 
     async def call(self, payload, call_context):
         assert payload["system"][0] == {"type": "text", "text": CLAUDE_CODE_PREAMBLE}
-        assert call_context.effort == "medium" and call_context.single_attempt
-        assert payload["output_config"]["effort"] == "medium" and "tools" not in payload
+        effort = "low" if call_context.purpose == "wide_picker" else "medium"
+        assert call_context.effort == effort and call_context.single_attempt
+        assert payload["output_config"]["effort"] == effort and "tools" not in payload
         prompt = payload["messages"][0]["content"]
         self.calls.append((payload["model"], prompt))
         if self.wait:
@@ -365,12 +366,14 @@ async def test_two_try_limit_covers_pairs(service):
     assert len(rows) == 3 and len(d.client.calls) == 6 and all(r["picker_answers"] == 2 for r in rows)
 
 
-async def test_no_other_agent_retirements_or_situations_in_recall(service, engine):  # noqa: F811
+@pytest.mark.parametrize("wide", [0, 200])
+async def test_no_other_agent_retirements_or_situations_in_recall(service, engine, wide):  # noqa: F811
     from nous.api.retrieval_pipeline import run_recall_pipeline
     from nous.storage.models import GraphEdge
 
     d = service
     enable(d, "on")
+    wide_choice(d, "on" if wide else "off")
     primary, retired, stale = await populate(d, 3)
     foreign = uuid4()
     async with d.db.session() as session:
@@ -395,7 +398,7 @@ async def test_no_other_agent_retirements_or_situations_in_recall(service, engin
         d.client.result = {"notes": [1, 2]}
         d.client.wait = retire_during_picker
         async with d.db.session() as s:
-            result = await d.choose(s, d.agent, "query", TODAY)
+            result = await d.choose(s, d.agent, "query", TODAY, wide=wide)
             assert list(result.origins) == [primary]
             with pytest.raises(ValueError):
                 await d.choose(s, "foreign-" + d.agent, "query", TODAY)
@@ -627,3 +630,222 @@ async def test_forgetting_cannot_revive_a_removed_note(service, engine, reason):
         assert (await s.get(Fact, fid)).deactivation_reason == reason
         await d.choose(s, d.agent, "query", TODAY, include_forgotten=True)
     assert len(d.client.calls) == 2
+
+
+def wide_choice(d, mode="on", size=200):
+    store = AutonomyStore(None, d.settings)
+    store._set("wide_choice_mode", mode)
+    store._set("wide_choice_notes", str(size))
+
+
+@pytest.mark.parametrize("dreaming", ["off", "shadow", "on"])
+@pytest.mark.parametrize("wide", ["off", "shadow", "on"])
+async def test_wide_modes(service, engine, dreaming, wide):  # noqa: F811
+    d = service
+    note = "The workshop has a step at the door."
+    await add(engine, note)
+    enable(d, dreaming)
+    wide_choice(d, wide, 100)
+    d.client.result = {"notes": [1]}
+    await turn(engine, background=True)
+    await turn(engine, without_memory=True)
+    assert not d.client.calls and not await events(d, "wide_facts")
+    answer = await turn(engine)
+    main, shadow = await events(d), await events(d, "wide_facts")
+    assert (note in answer.system_prompt) == (dreaming == "on")
+    if dreaming == "off":
+        assert not d.client.calls and not main and not shadow
+        return
+    models = [m for m, _ in d.client.calls]
+    assert models.count(PICKER) == (0 if wide == "on" else 2)
+    assert models.count("claude-sonnet-5-6") == int(wide != "off")
+    assert len(shadow) == int(wide == "shadow" or (wide == "on" and dreaming == "shadow"))
+    assert len(main) == int(dreaming == "on" or wide != "on")
+    for event in main + shadow:
+        assert event["outcome"] == "ok" and event["picks"] == event["candidates"] == 1
+        assert event["mode"] == ("shadow" if event in shadow else dreaming)
+        assert event["picker_ms"] <= event["elapsed_ms"] + 1
+        assert event["added"][0]["source"] == "search"
+        assert note not in json.dumps(event)
+        if event["way"] == "wide":
+            assert event["limit"] == 100 and event["picker_answers"] == 1
+            assert event["model"] == d.settings.wide_choice_model
+
+
+async def test_wide_watch_never_delays_or_changes_the_answer(service, engine):  # noqa: F811
+    d = service
+    await add(engine, "Current note")
+    enable(d, "on")
+    d.client.result = {"notes": [1]}
+    baseline = await turn(engine)
+    await events(d)
+    wide_choice(d, "shadow")
+    original = d.client.call
+    release = asyncio.Event()
+
+    async def call(payload, call_context):
+        if call_context.purpose == "wide_picker":
+            await release.wait()
+        return await original(payload, call_context)
+
+    d.client.call = call
+    try:
+        answer = await asyncio.wait_for(turn(engine), 3)
+        assert answer.system_prompt == baseline.system_prompt
+    finally:
+        release.set()
+    [wide] = await events(d, "wide_facts")
+    assert wide["outcome"] == "ok"
+
+
+async def test_wide_unavailable_before_call_only(service):
+    d = service
+    await populate(d, 1)
+    enable(d, "on")
+    wide_choice(d)
+    args = dict(message="query", query=None, visible=set(), render=None, session_id="s", turn_number=1, entry_id="x")
+    d.client.available = False
+    d.client.result = {"notes": [1]}
+    assert (await d.day(**args)).facts
+    [event] = await events(d)
+    assert event["unavailable_model"] == d.settings.wide_choice_model and event["way"] == "usual"
+    assert [m for m, _ in d.client.calls] == [PICKER, PICKER]
+    wide_choice(d, "shadow")
+    await d.day(**args, watch_wide=True)
+    [skipped] = await events(d, "wide_facts")
+    assert skipped["outcome"] == "unavailable" and skipped["way"] == "wide" and len(d.client.calls) == 2
+    wide_choice(d)
+    d.client.available = True
+    d.client.result = {"notes": "bad"}
+    assert not (await d.day(**args)).facts
+    assert len(d.client.calls) == 3 and (await events(d))[-1]["outcome"] == "failed"
+
+
+def test_alternating_lists_skip_duplicates_and_fill_from_either_side():
+    from nous.heart.dreaming import _alternate
+
+    assert list(_alternate([1, 2, 3, 4, 5], [(7, 5), (8, 2)], 5)) == [1, 5, 2, 3, 4]
+    assert _alternate([1], [(7, 1), (8, 2), (8, 3)], 3) == {1: None, 2: 8, 3: 8}
+    assert list(_alternate([1, 2], [(7, 3), (8, 4)], 3)) == [1, 3, 2]
+
+
+async def test_wide_real_lists_and_prefix(service, monkeypatch):
+    d = service
+    ids = await populate(d, 245)
+    enable(d, "on")
+    await d._finish(uuid4(), "model", [(ids[240], 0, HIDDEN, [ids[241], ids[242]])])
+    monkeypatch.setattr("nous.heart.dreaming.random.shuffle", lambda rows: None)
+    d.client.result = {"notes": [2, 4, 6, 6]}
+    async with d.db.session() as s:
+        for size in [100, 200]:
+            result = await d.choose(s, d.agent, "query", TODAY, wide=size)
+            assert result.candidates == size
+            assert list(result.origins) == ids[240:243]
+            assert all(result.origins.values())
+    small, large = [re.findall(r"Note (\d+) \(", p) for _, p in d.client.calls]
+    assert small == large[:100] and len(set(large)) == 200
+    assert large[:6] == ["0", "240", "1", "241", "2", "242"]
+    assert HIDDEN not in d.client.calls[0][1]
+
+
+async def test_wide_stale_search_and_dream_eligibility(service, engine, monkeypatch):  # noqa: F811
+    d = service
+    ids = await populate(d, 110)
+    enable(d, "on")
+    wide_choice(d, size=100)
+    await d._finish(uuid4(), "model", [(ids[-1], 0, HIDDEN, [ids[-2], *ids[1:3]])])
+    await stale_note(d)
+    async with d.db.session() as session:
+        for fid, reason in zip(
+            [*ids[1:6], ids[-1]], ["user", "removed", "merged", "superseded", "stale", "stale"], strict=True
+        ):
+            row = await session.get(Fact, fid)
+            row.active, row.deactivation_reason = False, reason
+            if fid == ids[5]:
+                row.superseded_by = ids[0]
+        await session.commit()
+    monkeypatch.setattr("nous.heart.dreaming.random.shuffle", lambda rows: None)
+    d.client.result = {"notes": list(range(1, 11))}
+    store = AutonomyStore(None, d.settings)
+    store._set("forgotten_notes_mode", "shadow")
+    await turn(engine)
+    assert len(d.client.calls) == 1 and not await events(d, "forgotten_facts")
+    assert "Old note" not in d.client.calls[0][1]
+    store._set("forgotten_notes_mode", "on")
+    async with d.db.session() as s:
+        result = await d.choose(s, d.agent, "query", TODAY, wide=100)
+    assert result.candidates == 100 and ids[-1] in result.forgotten and ids[-2] in result.origins
+    notes = d.client.calls[-1][1].split("\nNotes:\n")[1]
+    assert "Old note" in notes and "forgotten" not in notes and HIDDEN not in notes
+    assert not set(re.findall(r"Note (\d+) \(", notes)) & {"1", "2", "3", "4", "5"}
+
+
+@pytest.mark.parametrize("wide", [0, 200])
+async def test_picker_transport_and_recheck_on_a_fresh_transaction(service, wide):
+    import httpx
+
+    from nous.api.anthropic_client import HttpxAnthropicClient
+    from nous.llm.directory import Directory
+    from nous.llm.router import Router
+
+    d = service
+    ids = await populate(d, 3)
+    directory = Directory(d.settings, d.db)
+    directory.claude = True
+    client = HttpxAnthropicClient(d.settings)
+    d.client = Router(directory, client)
+    sent = []
+    held = []
+    async with d.db.session() as s:
+
+        async def reply(request):
+            held.append(s.in_transaction())
+            sent.append(json.loads(request.content))
+            if len(sent) == 1:
+                async with d.db.session() as changed:
+                    (await changed.get(Fact, ids[0])).content = "Edited"
+                    (await changed.get(Fact, ids[1])).active = False
+                    await changed.commit()
+            return httpx.Response(
+                200, json={"content": [{"type": "text", "text": '{"notes":[1,2,3]}'}], "stop_reason": "end_turn"}
+            )
+
+        async with httpx.AsyncClient(base_url="https://example.invalid", transport=httpx.MockTransport(reply)) as mock:
+            client._http = mock
+            result = await d.choose(s, d.agent, "query", TODAY, wide=wide)
+    assert list(result.origins) == [ids[2]]
+    assert held == ([False] if wide else [False, False])
+    for body in sent:
+        assert body["system"][0] == {"type": "text", "text": CLAUDE_CODE_PREAMBLE}
+        assert body["model"] == ("claude-sonnet-5-6" if wide else PICKER)
+        assert body["output_config"] == {"effort": "low" if wide else "medium"}
+        assert body["max_tokens"] == (4096 if wide else 512)
+        assert body["messages"][0]["content"].startswith(
+            PICK + "\n\nToday: Thursday, 2026-01-01\nMessage: query\nNotes:"
+        )
+        if not wide:
+            assert body["thinking"] == {"type": "disabled"}
+
+
+async def test_wide_deadline_does_not_wait_for_transport_cleanup(service):
+    d = service
+    await populate(d, 1)
+    enable(d, "on")
+    wide_choice(d)
+    cleanup = asyncio.Event()
+
+    async def wait():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await cleanup.wait()
+
+    d.client.wait = wait
+    args = dict(message="query", query=None, visible=set(), render=None, session_id="s", turn_number=1, entry_id="x")
+    try:
+        assert not (await asyncio.wait_for(d.day(**args), 9)).facts
+    finally:
+        cleanup.set()
+    [event] = await events(d)
+    assert event["outcome"] == "timeout" and event["elapsed_ms"] >= 7900
+    assert len(d.client.calls) == 1 and event["picks"] == 0 and event["picker_ms"] > 0

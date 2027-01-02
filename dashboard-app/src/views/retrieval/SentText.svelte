@@ -3,7 +3,7 @@
   import { apiGet } from '../../lib/api';
   import { fmtUtc } from '../../lib/harness';
   import { routeHref } from '../../lib/router';
-  import type { RetrievalEntry, RetrievalSent } from '../../lib/types/api';
+  import type { PickerNotes, RetrievalEntry, RetrievalSent } from '../../lib/types/api';
   import CallBlock from '../modelcalls/CallBlock.svelte';
 
   let { entry }: { entry: Pick<RetrievalEntry, 'id' | 'path'> } = $props();
@@ -115,6 +115,24 @@
   <pre>{#if i < 0}{text}{:else}{text.slice(0, i)}<mark>{highlight}</mark>{text.slice(i + highlight.length)}{/if}</pre>
 {/snippet}
 
+{#snippet notes(group: PickerNotes)}
+    {#each group.search ?? [] as fact (fact.fact_id)}
+      <p>{fact.note} <strong>{fact.mode === 'shadow'
+        ? 'would have been added, through search' : 'added through search'}</strong></p>
+    {/each}
+    {#each group.dreams ?? [] as dream (dream.fact_id)}
+      <details>
+        <summary>{dream.note} <strong>{dream.mode === 'shadow'
+          ? 'would have been added, through a dream' : 'added through a dream'}</strong></summary>
+        <pre>Imagined situation: {dream.situation}</pre>
+      </details>
+    {/each}
+    {#each group.forgotten ?? [] as fact (fact.fact_id)}
+      <p>{fact.note} <strong>{fact.mode === 'shadow'
+        ? 'would have been added, forgotten note' : 'forgotten'}</strong></p>
+    {/each}
+{/snippet}
+
 <section bind:this={panel} class="sent" aria-label="What the model got">
   <header>
     <h3>What the model got</h3>
@@ -122,18 +140,17 @@
       <button class="copy" onclick={copy} aria-live="polite">{copied || 'Copy'}</button>
     {/if}
   </header>
-  {#if !final && (data?.dreams?.length || data?.forgotten?.length)}
+  {#if !final && (data?.pickers?.length || data?.dreams?.length || data?.forgotten?.length)}
     <h4>Dreaming</h4>
-    {#each data.dreams ?? [] as dream (dream.fact_id)}
-      <details>
-        <summary>{dream.note} <strong>{dream.mode === 'shadow'
-          ? 'would have been added, through a dream' : 'added through a dream'}</strong></summary>
-        <pre>Imagined situation: {dream.situation}</pre>
-      </details>
-    {/each}
-    {#each data.forgotten ?? [] as fact (fact.fact_id)}
-      <p>{fact.note} <strong>{fact.mode === 'shadow'
-        ? 'would have been added, forgotten note' : 'forgotten'}</strong></p>
+    {@render notes(data)}
+    {#each data.pickers ?? [] as picker}
+      <p><strong>{picker.way === 'wide' ? 'Wider memory choice' : 'Usual choice'}</strong>
+        · {picker.mode === 'shadow' ? 'Watch only' : 'On'} · {picker.model}
+        · {picker.picks} of {picker.candidates} notes · {picker.picker_ms} ms choosing · {picker.elapsed_ms} ms total
+        {#if picker.outcome !== 'ok'} · {picker.outcome}{/if}
+        {#if picker.unavailable_model} · {picker.unavailable_model} unavailable{/if}
+      </p>
+      {@render notes(picker)}
     {/each}
   {/if}
   {#if failed}

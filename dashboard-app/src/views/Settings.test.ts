@@ -150,11 +150,11 @@ describe('Settings: the list', () => {
 });
 
 describe('Settings: saving', () => {
-  it('shows an unavailable dream model and saves a connected one', async () => {
-    const choice = row({ key: 'dream_model', label: 'Dream model', type: 'choice',
+  it.each(['dream_model', 'wide_choice_model'])('shows an unavailable %s and saves a connected one', async (key) => {
+    const choice = row({ key, label: 'Dream model', type: 'choice',
       value: 'gone', choices: ['desk/tiny', 'spare/large'] });
     rows = [choice];
-    handlers['PUT /autonomy/settings/dream_model'] = () =>
+    handlers['PUT /autonomy/settings/' + key] = () =>
       [200, { enabled: true, changed: true, setting: { ...choice, value: 'desk/tiny' } }];
     await shown();
     const select = await screen.findByLabelText('Dream model') as HTMLSelectElement;

@@ -280,7 +280,7 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
     running = store.entry_value(setting.key)
     literal = get_origin(field.annotation) is Literal
     choices = list(get_args(field.annotation)) if literal else list(setting.choices) or None
-    if setting.key == "dream_model":
+    if setting.key in {"dream_model", "wide_choice_model"}:
         choices = store.dream_models()
     parents = []
     for key in setting.depends_on:

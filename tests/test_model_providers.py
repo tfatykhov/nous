@@ -69,7 +69,7 @@ def profile():
 
 def test_all_purposes_known():
     assert set(JOBS) - {"goal_review", "team_lead"} | {
-        "browser_task", "embedding", "rerank", "unlabelled", "dream_night", "dream_picker",
+        "browser_task", "embedding", "rerank", "unlabelled", "dream_night", "dream_picker", "wide_picker",
     } == PURPOSES
 
 
@@ -232,7 +232,8 @@ async def test_write_only_owner_choices_and_live_reload(db, tmp_path, fake, capl
 
 
 @pytest.mark.postgres_only
-async def test_dream_call_never_retries_or_falls_back(db, fake):
+@pytest.mark.parametrize("purpose", ["dream_night", "wide_picker"])
+async def test_dream_call_never_retries_or_falls_back(db, fake, purpose):
     _, install = fake
     seen = []
 
@@ -247,7 +248,7 @@ async def test_dream_call_never_retries_or_falls_back(db, fake):
     client = create_client(d.settings)
     try:
         with pytest.raises(compat.ProviderError):
-            await client.call({**SAMPLE, "model": SECOND}, call_context=CallContext(purpose="dream_night"))
+            await client.call({**SAMPLE, "model": SECOND}, call_context=CallContext(purpose=purpose))
         assert seen == ["10.4.0.3"]
     finally:
         await client.close()
